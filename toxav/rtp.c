@@ -687,7 +687,7 @@ void rtp_receive_packet(RTPSession *session, const uint8_t *data, size_t length)
 {
     const Logger *log = session->log;
 
-    if (length < RTP_HEADER_SIZE + 1) {
+    if (length < RTP_HEADER_SIZE + 1 || length > UINT16_MAX) {
         LOGGER_WARNING(log, "Invalid length of received buffer!");
         return;
     }
@@ -695,7 +695,6 @@ void rtp_receive_packet(RTPSession *session, const uint8_t *data, size_t length)
     // Get the packet type.
     const uint8_t packet_type = data[0];
     const uint8_t *payload = &data[1];
-    assert(length - 1 < UINT16_MAX);
     const uint16_t payload_size = (uint16_t)length - 1;
 
     // Unpack the header.

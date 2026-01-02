@@ -852,8 +852,8 @@ void msi_handle_packet(MSISession *session, const Logger *log, uint32_t friend_n
         return;
     }
 
-    if (length < 1) {
-        LOGGER_ERROR(log, "MSI packet is empty");
+    if (length < 1 || length > UINT16_MAX) {
+        LOGGER_ERROR(log, "MSI packet has invalid length");
         return;
     }
 
@@ -861,7 +861,7 @@ void msi_handle_packet(MSISession *session, const Logger *log, uint32_t friend_n
 
     MSIMessage msg;
 
-    if (msg_parse_in(log, &msg, data, length) == -1) {
+    if (msg_parse_in(log, &msg, data, (uint16_t)length) == -1) {
         LOGGER_WARNING(log, "Error parsing message");
         send_error(log, session, friend_number, MSI_E_INVALID_MESSAGE);
         return;

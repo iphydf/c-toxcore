@@ -534,6 +534,27 @@ TEST_F(MsiTest, InvalidPackets)
     msi_handle_packet(session, log, friend_number, no_request, sizeof(no_request));
 }
 
+TEST_F(MsiTest, RejectsOversizedPacket)
+{
+    const std::uint32_t friend_number = 123;
+    MSICall *call = nullptr;
+    ASSERT_EQ(msi_invite(log, session, &call, friend_number, MSI_CAP_S_AUDIO), 0);
+    mock.sent_packets.clear();
+
+    // A 65540-byte malformed packet whose lower 16 bits (4) would look like a valid REQU_POP.
+    std::vector<std::uint8_t> oversized(65536 + 4, 0xFF);
+    oversized[0] = 1;  // ID_REQUEST
+    oversized[1] = 1;
+    oversized[2] = 2;  // REQU_POP
+    oversized[3] = 0;  // end byte at offset 3 (last byte is 0xFF)
+
+    msi_handle_packet(session, log, friend_number, oversized.data(), oversized.size());
+
+    EXPECT_EQ(mock.stats.end, 0);
+    EXPECT_EQ(mock.stats.error, 0);
+    EXPECT_EQ(session->calls, call);
+}
+
 TEST_F(MsiTest, ErrorPopOnCrossedCallDoesNotSendExtraPop)
 {
     MSICall *call = nullptr;

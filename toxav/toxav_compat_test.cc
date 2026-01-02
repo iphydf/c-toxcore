@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <memory>
 #include <thread>
+#include <vector>
 
 #include "../testing/support/public/simulation.hh"
 #include "../testing/support/public/tox_network.hh"
@@ -163,6 +164,77 @@ TEST(ToxAV, IteratesOftenWhileACallIsRinging)
         toxav_iterate(av);
         EXPECT_LE(toxav_iteration_interval(av), 20);
     }
+}
+
+TEST(ToxAV, HangupAndDisconnectInSameIterationReportsFinished)
+{
+    tox::test::Simulation sim{1};
+    const auto alice_node = sim.create_node();
+    const auto bob_node = sim.create_node();
+    const auto alice = alice_node->create_tox();
+    const auto bob = bob_node->create_tox();
+    ASSERT_TRUE(tox::test::connect_friends(sim, *alice_node, alice.get(), *bob_node, bob.get()));
+
+    const std::unique_ptr<ToxAV, decltype(&toxav_kill)> alice_av(
+        toxav_new(alice.get(), nullptr), toxav_kill);
+    const std::unique_ptr<ToxAV, decltype(&toxav_kill)> bob_av(
+        toxav_new(bob.get(), nullptr), toxav_kill);
+    ASSERT_NE(alice_av, nullptr);
+    ASSERT_NE(bob_av, nullptr);
+
+    const auto noop_audio = [](ToxAV *, std::uint32_t, const std::int16_t *, std::size_t,
+                                std::uint8_t, std::uint32_t, void *) { };
+    toxav_callback_audio_receive_frame(alice_av.get(), noop_audio, nullptr);
+    toxav_callback_audio_receive_frame(bob_av.get(), noop_audio, nullptr);
+
+    bool bob_invited = false;
+    toxav_callback_call(
+        bob_av.get(),
+        [](ToxAV *, std::uint32_t, bool, bool, void *ud) { *static_cast<bool *>(ud) = true; },
+        &bob_invited);
+
+    std::vector<std::uint32_t> alice_states;
+    toxav_callback_call_state(
+        alice_av.get(),
+        [](ToxAV *, std::uint32_t, std::uint32_t state, void *ud) {
+            static_cast<std::vector<std::uint32_t> *>(ud)->push_back(state);
+        },
+        &alice_states);
+
+    ASSERT_TRUE(toxav_call(alice_av.get(), 0, 48, 0, nullptr));
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), nullptr);
+            tox_iterate(bob.get(), nullptr);
+            return bob_invited;
+        },
+        5000);
+    ASSERT_TRUE(bob_invited);
+
+    ASSERT_TRUE(toxav_answer(bob_av.get(), 0, 48, 0, nullptr));
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), nullptr);
+            tox_iterate(bob.get(), nullptr);
+            return !alice_states.empty();
+        },
+        5000);
+    ASSERT_FALSE(alice_states.empty());
+    alice_states.clear();
+
+    // Bob hangs up and immediately goes offline before Alice's next tox_iterate,
+    // so both the MSI hangup packet and the disconnect arrive in the same iteration.
+    ASSERT_TRUE(toxav_call_control(bob_av.get(), 0, TOXAV_CALL_CONTROL_CANCEL, nullptr));
+    ASSERT_TRUE(tox_friend_delete(bob.get(), 0, nullptr));
+    tox_iterate(bob.get(), nullptr);
+    sim.advance_time(100);
+
+    tox_iterate(alice.get(), nullptr);
+    ASSERT_EQ(tox_friend_get_connection_status(alice.get(), 0, nullptr), TOX_CONNECTION_NONE);
+    toxav_iterate(alice_av.get());
+
+    ASSERT_EQ(alice_states.size(), 1u);
+    EXPECT_EQ(alice_states[0], TOXAV_FRIEND_CALL_STATE_FINISHED);
 }
 
 }  // namespace
