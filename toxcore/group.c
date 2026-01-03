@@ -3080,7 +3080,7 @@ static int lossy_packet_not_received(const Mono_Time *_Nonnull mono_time, const 
     }
 
     if (top_distance >= MAX_LOSSY_COUNT) {
-        crypto_memzero(peer->recv_lossy, sizeof(peer->recv_lossy));
+        memset(peer->recv_lossy, 0, sizeof(peer->recv_lossy));
     } else {  // top_distance < MAX_LOSSY_COUNT
         for (unsigned int i = peer->bottom_lossy_number;
                 i != (unsigned int)peer->bottom_lossy_number + top_distance;
