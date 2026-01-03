@@ -28,6 +28,8 @@ static_assert(CRYPTO_MAC_SIZE == crypto_box_MACBYTES,
               "CRYPTO_MAC_SIZE should be equal to crypto_box_MACBYTES");
 static_assert(CRYPTO_NONCE_SIZE == crypto_box_NONCEBYTES,
               "CRYPTO_NONCE_SIZE should be equal to crypto_box_NONCEBYTES");
+static_assert(CRYPTO_NOISE_NONCE_SIZE == crypto_stream_chacha20_ietf_NONCEBYTES,
+              "CRYPTO_NOISE_NONCE_SIZE should be equal to crypto_stream_chacha20_ietf_NONCEBYTES");
 static_assert(CRYPTO_HMAC_SIZE == crypto_auth_BYTES,
               "CRYPTO_HMAC_SIZE should be equal to crypto_auth_BYTES");
 static_assert(CRYPTO_HMAC_KEY_SIZE == crypto_auth_KEYBYTES,
@@ -47,6 +49,14 @@ static_assert(EXT_KEY_SEED_SIZE == crypto_sign_SEEDBYTES,
               "EXT_KEY_SEED_SIZE should be equal to crypto_sign_SEEDBYTES");
 static_assert(CRYPTO_SIGN_SECRET_KEY_SIZE == crypto_sign_SECRETKEYBYTES,
               "CRYPTO_SIGN_SECRET_KEY_SIZE should be equal to crypto_sign_SECRETKEYBYTES");
+
+
+static_assert(CRYPTO_MAC_SIZE == crypto_aead_chacha20poly1305_IETF_ABYTES,
+              "CRYPTO_MAC_SIZE should be equal to crypto_aead_chacha20poly1305_IETF_ABYTES");
+static_assert(CRYPTO_MAC_SIZE == crypto_aead_xchacha20poly1305_ietf_ABYTES,
+              "CRYPTO_MAC_SIZE should be equal to crypto_aead_xchacha20poly1305_ietf_ABYTES");
+static_assert(CRYPTO_SHARED_KEY_SIZE == CRYPTO_SYMMETRIC_KEY_SIZE,
+              "CRYPTO_SHARED_KEY_SIZE should be equal to CRYPTO_SYMMETRIC_KEY_SIZE");
 
 bool create_extended_keypair(Extended_Public_Key *pk, Extended_Secret_Key *sk, const Random *rng)
 {
@@ -118,6 +128,10 @@ void crypto_memzero(void *data, size_t length)
     memset(data, 0, length);
 #else
     sodium_memzero(data, length);
+#ifdef TOX_MEMORY_SANITIZER
+    /* sodium_memzero may use explicit_bzero, which MSan does not unpoison. */
+    memset(data, 0, length);
+#endif /* TOX_MEMORY_SANITIZER */
 #endif /* FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION */
 }
 
@@ -397,3 +411,96 @@ void random_bytes(const Random *rng, uint8_t *bytes, size_t length)
 {
     rng_bytes(rng, bytes, length);
 }
+
+// Necessary functions for Noise, cf. https://noiseprotocol.org/noise.html (Revision 34)
+
+int32_t encrypt_data_symmetric_aead(const uint8_t shared_key[CRYPTO_SHARED_KEY_SIZE], const uint8_t nonce[CRYPTO_NOISE_NONCE_SIZE],
+                                    const uint8_t *plain, size_t plain_length, uint8_t *encrypted,
+                                    const uint8_t *ad, size_t ad_length)
+{
+    if (plain_length == 0 || plain_length >= INT32_MAX - CRYPTO_MAC_SIZE
+            || shared_key == nullptr || nonce == nullptr || plain == nullptr || encrypted == nullptr
+            || (ad == nullptr && ad_length > 0)) {
+        return -1;
+    }
+
+#ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
+    memcpy(encrypted, plain, plain_length);
+    memzero(encrypted + plain_length, CRYPTO_MAC_SIZE);
+#else
+    if (crypto_aead_chacha20poly1305_ietf_encrypt(encrypted, nullptr, plain, plain_length,
+            ad, ad_length, nullptr, nonce, shared_key) != 0) {
+        return -1;
+    }
+#endif /* FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION */
+
+    return (int32_t)(plain_length + CRYPTO_MAC_SIZE);
+}
+
+int32_t decrypt_data_symmetric_aead(const uint8_t shared_key[CRYPTO_SHARED_KEY_SIZE], const uint8_t nonce[CRYPTO_NOISE_NONCE_SIZE],
+                                    const uint8_t *encrypted, size_t encrypted_length, uint8_t *plain,
+                                    const uint8_t *ad, size_t ad_length)
+{
+    if (encrypted_length <= CRYPTO_MAC_SIZE || encrypted_length >= INT32_MAX
+            || shared_key == nullptr || nonce == nullptr || encrypted == nullptr || plain == nullptr
+            || (ad == nullptr && ad_length > 0)) {
+        return -1;
+    }
+
+#ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
+    memcpy(plain, encrypted, encrypted_length - CRYPTO_MAC_SIZE);
+#else
+    if (crypto_aead_chacha20poly1305_ietf_decrypt(plain, nullptr, nullptr, encrypted,
+            encrypted_length, ad, ad_length, nonce, shared_key) != 0) {
+        return -1;
+    }
+#endif /* FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION */
+
+    return (int32_t)(encrypted_length - CRYPTO_MAC_SIZE);
+}
+
+int32_t encrypt_data_symmetric_xaead(const uint8_t shared_key[CRYPTO_SHARED_KEY_SIZE], const uint8_t nonce[CRYPTO_NONCE_SIZE],
+                                     const uint8_t *plain, size_t plain_length, uint8_t *encrypted,
+                                     const uint8_t *ad, size_t ad_length)
+{
+    if (plain_length == 0 || plain_length >= INT32_MAX - CRYPTO_MAC_SIZE
+            || shared_key == nullptr || nonce == nullptr || plain == nullptr || encrypted == nullptr
+            || (ad == nullptr && ad_length > 0)) {
+        return -1;
+    }
+
+#ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
+    memcpy(encrypted, plain, plain_length);
+    memzero(encrypted + plain_length, CRYPTO_MAC_SIZE);
+#else
+    if (crypto_aead_xchacha20poly1305_ietf_encrypt(encrypted, nullptr, plain, plain_length,
+            ad, ad_length, nullptr, nonce, shared_key) != 0) {
+        return -1;
+    }
+#endif /* FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION */
+
+    return (int32_t)(plain_length + CRYPTO_MAC_SIZE);
+}
+
+int32_t decrypt_data_symmetric_xaead(const uint8_t shared_key[CRYPTO_SHARED_KEY_SIZE], const uint8_t nonce[CRYPTO_NONCE_SIZE],
+                                     const uint8_t *encrypted, size_t encrypted_length, uint8_t *plain,
+                                     const uint8_t *ad, size_t ad_length)
+{
+    if (encrypted_length <= CRYPTO_MAC_SIZE || encrypted_length >= INT32_MAX
+            || shared_key == nullptr || nonce == nullptr || encrypted == nullptr || plain == nullptr
+            || (ad == nullptr && ad_length > 0)) {
+        return -1;
+    }
+
+#ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
+    memcpy(plain, encrypted, encrypted_length - CRYPTO_MAC_SIZE);
+#else
+    if (crypto_aead_xchacha20poly1305_ietf_decrypt(plain, nullptr, nullptr, encrypted,
+            encrypted_length, ad, ad_length, nonce, shared_key) != 0) {
+        return -1;
+    }
+#endif /* FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION */
+
+    return (int32_t)(encrypted_length - CRYPTO_MAC_SIZE);
+}
+

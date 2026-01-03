@@ -82,6 +82,34 @@ typedef enum Tox_Savedata_Type {
 const char *_Nonnull tox_savedata_type_to_string(Tox_Savedata_Type value);
 
 /**
+ * @brief Handshake mode for crypto connections.
+ */
+typedef enum Tox_Options_Handshake_Mode {
+    /**
+     * Prefer Noise IK, but accept legacy handshakes and fall back to the
+     * legacy handshake when the peer does not support Noise (or after
+     * unanswered Noise tries). Because legacy handshakes are still accepted
+     * and used as a fallback, this mode does not protect against
+     * key-compromise impersonation or downgrade attacks. This is the default.
+     */
+    TOX_OPTIONS_HANDSHAKE_MODE_NOISE_AND_LEGACY,
+
+    /**
+     * Only use the Noise IK handshake. Connections with peers that
+     * do not support Noise will fail. Only this mode protects against
+     * key-compromise impersonation and downgrade attacks.
+     */
+    TOX_OPTIONS_HANDSHAKE_MODE_NOISE_ONLY,
+
+    /**
+     * Only use the legacy handshake. Noise is completely disabled.
+     */
+    TOX_OPTIONS_HANDSHAKE_MODE_LEGACY_ONLY,
+} Tox_Options_Handshake_Mode;
+
+const char *_Nonnull tox_options_handshake_mode_to_string(Tox_Options_Handshake_Mode value);
+
+/**
  * @brief This event is triggered when Tox logs an internal message.
  *
  * This is mostly useful for debugging. This callback can be called from any
@@ -330,6 +358,16 @@ struct Tox_Options {
      * @private
      */
     char *_Nullable owned_proxy_host;
+
+    /**
+     * @brief Handshake mode for crypto connections.
+     *
+     * Controls whether Noise IK, legacy, or both handshake protocols
+     * are used when establishing encrypted connections with peers.
+     *
+     * Default: TOX_OPTIONS_HANDSHAKE_MODE_NOISE_AND_LEGACY.
+     */
+    Tox_Options_Handshake_Mode handshake_mode;
 };
 #endif /* TOX_HIDE_DEPRECATED */
 
@@ -412,6 +450,10 @@ bool tox_options_get_experimental_groups_persistence(const Tox_Options *_Nonnull
 
 void tox_options_set_experimental_groups_persistence(
     Tox_Options *_Nonnull options, bool experimental_groups_persistence);
+
+Tox_Options_Handshake_Mode tox_options_get_handshake_mode(const Tox_Options *_Nonnull options);
+
+void tox_options_set_handshake_mode(Tox_Options *_Nonnull options, Tox_Options_Handshake_Mode handshake_mode);
 
 bool tox_options_get_experimental_disable_dns(const Tox_Options *_Nonnull options);
 

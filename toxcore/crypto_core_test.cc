@@ -390,4 +390,64 @@ TEST(CryptoCore, AsymmetricEncryption)
     EXPECT_EQ(memcmp(plaintext.data(), decrypted.data(), plaintext.size()), 0);
 }
 
+TEST(CryptoCore, AEAD_ChaCha20Poly1305)
+{
+    SimulatedEnvironment env{12345};
+    auto c_rng = env.fake_random().c_random();
+
+    uint8_t shared_key[CRYPTO_SHARED_KEY_SIZE];
+    new_symmetric_key(&c_rng, shared_key);
+
+    uint8_t nonce[CRYPTO_NOISE_NONCE_SIZE];  // 12 bytes
+    random_bytes(&c_rng, nonce, sizeof(nonce));
+
+    const std::string plaintext = "AEAD Test Data";
+    const std::string ad = "Associated Data";
+    std::vector<uint8_t> encrypted(plaintext.size() + CRYPTO_MAC_SIZE);
+    std::vector<uint8_t> decrypted(plaintext.size());
+
+    int len = encrypt_data_symmetric_aead(shared_key, nonce,
+        reinterpret_cast<const uint8_t *>(plaintext.data()), plaintext.size(), encrypted.data(),
+        reinterpret_cast<const uint8_t *>(ad.data()), ad.size());
+    EXPECT_EQ(len, plaintext.size() + CRYPTO_MAC_SIZE);
+
+    len = decrypt_data_symmetric_aead(shared_key, nonce, encrypted.data(), encrypted.size(),
+        decrypted.data(), reinterpret_cast<const uint8_t *>(ad.data()), ad.size());
+    EXPECT_EQ(len, plaintext.size());
+    EXPECT_EQ(memcmp(plaintext.data(), decrypted.data(), plaintext.size()), 0);
+
+    // Fail with wrong AD
+    const std::string wrong_ad = "Wrong Data";
+    len = decrypt_data_symmetric_aead(shared_key, nonce, encrypted.data(), encrypted.size(),
+        decrypted.data(), reinterpret_cast<const uint8_t *>(wrong_ad.data()), wrong_ad.size());
+    EXPECT_EQ(len, -1);
+}
+
+TEST(CryptoCore, AEAD_XChaCha20Poly1305)
+{
+    SimulatedEnvironment env{12345};
+    auto c_rng = env.fake_random().c_random();
+
+    uint8_t shared_key[CRYPTO_SHARED_KEY_SIZE];
+    new_symmetric_key(&c_rng, shared_key);
+
+    uint8_t nonce[CRYPTO_NONCE_SIZE];  // 24 bytes
+    random_nonce(&c_rng, nonce);
+
+    const std::string plaintext = "XAEAD Test Data";
+    const std::string ad = "X Associated Data";
+    std::vector<uint8_t> encrypted(plaintext.size() + CRYPTO_MAC_SIZE);
+    std::vector<uint8_t> decrypted(plaintext.size());
+
+    int len = encrypt_data_symmetric_xaead(shared_key, nonce,
+        reinterpret_cast<const uint8_t *>(plaintext.data()), plaintext.size(), encrypted.data(),
+        reinterpret_cast<const uint8_t *>(ad.data()), ad.size());
+    EXPECT_EQ(len, plaintext.size() + CRYPTO_MAC_SIZE);
+
+    len = decrypt_data_symmetric_xaead(shared_key, nonce, encrypted.data(), encrypted.size(),
+        decrypted.data(), reinterpret_cast<const uint8_t *>(ad.data()), ad.size());
+    EXPECT_EQ(len, plaintext.size());
+    EXPECT_EQ(memcmp(plaintext.data(), decrypted.data(), plaintext.size()), 0);
+}
+
 }  // namespace

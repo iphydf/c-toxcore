@@ -73,6 +73,12 @@
 #endif /* !static_assert */
 #endif /* !__cplusplus */
 
+#ifdef __has_feature
+#if __has_feature(memory_sanitizer)
+#define TOX_MEMORY_SANITIZER 1
+#endif
+#endif
+
 //!TOKSTYLE+
 
 #endif /* C_TOXCORE_TOXCORE_CCOMPAT_H */
