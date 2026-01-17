@@ -7,6 +7,7 @@
 #include <memory>
 #include <vector>
 
+#include "../testing/support/doubles/fake_event.hh"
 #include "../testing/support/doubles/fake_network_stack.hh"
 #include "../testing/support/public/simulated_environment.hh"
 #include "../testing/support/public/simulation.hh"
@@ -15,6 +16,7 @@
 #include "TCP_server.h"
 #include "attributes.h"
 #include "crypto_core.h"
+#include "ev.h"
 #include "logger.h"
 #include "mono_time.h"
 #include "net_crypto.h"
@@ -226,7 +228,7 @@ protected:
         crypto_new_keypair(&phone_->c_random, public_key, secret_key);
         const TCP_Proxy_Info proxy_info = {{}, TCP_PROXY_NONE};
         tcp_c_ = new_tcp_connections(log_, &phone_->c_memory, &phone_->c_random, &phone_ns_,
-            mono_time_, secret_key, &proxy_info, net_profile_);
+            mono_time_, ev_, secret_key, &proxy_info, net_profile_);
         ASSERT_NE(tcp_c_, nullptr);
 
         crypto_new_keypair(&relay_node_->c_random, relay_public_key_, relay_secret_key_);
@@ -240,6 +242,8 @@ protected:
     {
         kill_tcp_connections(tcp_c_);
         stop_relay();
+        ev_kill(ev_);
+        ev_kill(relay_ev_);
         netprof_kill(&phone_->c_memory, net_profile_);
         mono_time_free(&phone_->c_memory, mono_time_);
         logger_kill(log_);
@@ -248,7 +252,8 @@ protected:
     void start_relay(std::uint16_t port)
     {
         relay_ = new_tcp_server(log_, &relay_node_->c_memory, &relay_node_->c_random,
-            &relay_node_->c_network, false, 1, &port, relay_secret_key_, nullptr, nullptr);
+            &relay_node_->c_network, mono_time_, relay_ev_, false, 1, &port, relay_secret_key_,
+            nullptr, nullptr);
         ASSERT_NE(relay_, nullptr);
     }
 
@@ -274,9 +279,11 @@ protected:
     {
         for (std::uint64_t time = 0; time < ms; time += 50) {
             mono_time_update(mono_time_);
+            num_events_ += ev_run(ev_, 0);
             do_tcp_connections(log_, tcp_c_, nullptr);
             if (relay_ != nullptr) {
-                do_tcp_server(relay_, mono_time_);
+                ev_run(relay_ev_, 0);
+                do_tcp_server(relay_);
             }
             env_.advance_time(50);
         }
@@ -291,8 +298,12 @@ protected:
     Net_Profile *_Nonnull net_profile_ = REQUIRE_NOT_NULL(netprof_new(log_, &phone_->c_memory));
     PhoneNetworkStack phone_network_{env_.simulation().net(), phone_->node->ip};
     Network phone_ns_ = phone_network_.c_network();
+    Ev *_Nonnull ev_ = FakeEvent::create(phone_network_, &phone_->c_memory);
     TCP_Connections *_Nullable tcp_c_ = nullptr;
+    int num_events_ = 0;
 
+    Ev *_Nonnull relay_ev_
+        = FakeEvent::create(relay_node_->node->fake_network(), &relay_node_->c_memory);
     TCP_Server *_Nullable relay_ = nullptr;
     std::uint8_t relay_public_key_[CRYPTO_PUBLIC_KEY_SIZE];
     std::uint8_t relay_secret_key_[CRYPTO_SECRET_KEY_SIZE];
@@ -335,6 +346,16 @@ TEST_F(TcpRelayTest, TriesAgainAtRandomTimes)
     }
     ASSERT_GE(waits.size(), 4);
     EXPECT_FALSE(waits[0] == waits[1] && waits[1] == waits[2]);
+}
+
+TEST_F(TcpRelayTest, SleepsWhileThereIsNoNetwork)
+{
+    phone_network_.has_network = false;
+    restart_relay();
+    num_events_ = 0;
+    run(30000);
+    // One for every time we try to connect.
+    EXPECT_LT(num_events_, 40);
 }
 
 TEST_F(TcpRelayTest, TriesANewAddressAfterItLostTheRelay)
