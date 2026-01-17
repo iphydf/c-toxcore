@@ -13,6 +13,8 @@
 #include <cstddef>
 #include <cstring>
 
+#include "../testing/support/doubles/fake_event.hh"
+#include "ev.h"
 #include "logger.h"
 #include "net.h"
 #include "network_test_util.hh"
@@ -48,9 +50,11 @@ TEST(NewNetworking, LetsRoutersSplitLargePackets)
     Logger *log = logger_new(&node->c_memory);
     IP ip;
     ip_init(&ip, false);
-    Networking_Core *core = new_networking_ex(log, &node->c_memory, &net, &ip, 0, 0, nullptr);
+    Ev *ev = tox::test::FakeEvent::create(node->node->fake_network(), &node->c_memory);
+    Networking_Core *core = new_networking_ex(log, &node->c_memory, &net, ev, &ip, 0, 0, nullptr);
     ASSERT_NE(core, nullptr);
     kill_networking(core);
+    ev_kill(ev);
     logger_kill(log);
 
     EXPECT_EQ(last_mtu_discover, IP_PMTUDISC_DONT);
@@ -254,9 +258,13 @@ TEST(NetworkingPoll, OpensANewSocketWhenTheSystemTakesOurs)
     Logger *log = logger_new(&phone->c_memory);
     IP ip;
     ip_init(&ip, false);
-    Networking_Core *ours = new_networking_ex(log, &phone->c_memory, &net, &ip, 0, 0, nullptr);
-    Networking_Core *theirs
-        = new_networking_ex(log, &computer->c_memory, &computer->c_network, &ip, 0, 0, nullptr);
+    Ev *our_ev = tox::test::FakeEvent::create(phone->node->fake_network(), &phone->c_memory);
+    Ev *their_ev
+        = tox::test::FakeEvent::create(computer->node->fake_network(), &computer->c_memory);
+    Networking_Core *ours
+        = new_networking_ex(log, &phone->c_memory, &net, our_ev, &ip, 0, 0, nullptr);
+    Networking_Core *theirs = new_networking_ex(
+        log, &computer->c_memory, &computer->c_network, their_ev, &ip, 0, 0, nullptr);
     ASSERT_NE(ours, nullptr);
     ASSERT_NE(theirs, nullptr);
     const std::uint16_t port = net_port(ours);
@@ -280,6 +288,8 @@ TEST(NetworkingPoll, OpensANewSocketWhenTheSystemTakesOurs)
 
     kill_networking(ours);
     kill_networking(theirs);
+    ev_kill(our_ev);
+    ev_kill(their_ev);
     logger_kill(log);
 }
 
