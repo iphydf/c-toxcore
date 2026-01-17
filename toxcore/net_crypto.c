@@ -137,6 +137,7 @@ struct Net_Crypto {
     const Random *_Nonnull rng;
     Mono_Time *_Nonnull mono_time;
     const Network *_Nonnull ns;
+    Ev *_Nonnull ev;
     Networking_Core *_Nonnull net;
 
     Net_Crypto_DHT dht;
@@ -2975,7 +2976,7 @@ void load_secret_key(Net_Crypto *c, const uint8_t *sk)
  * Sets all the global connection variables to their default values.
  */
 Net_Crypto *new_net_crypto(const Logger *log, const Memory *mem, const Random *rng, const Network *ns,
-                           Mono_Time *mono_time, Networking_Core *net, const Net_Crypto_DHT *dht, const TCP_Proxy_Info *proxy_info, Net_Profile *tcp_np)
+                           Mono_Time *mono_time, Ev *ev, Networking_Core *net, const Net_Crypto_DHT *dht, const TCP_Proxy_Info *proxy_info, Net_Profile *tcp_np)
 {
     if (dht == nullptr || dht->obj == nullptr || dht->funcs == nullptr || dht->funcs->get_shared_key_sent == nullptr || dht->funcs->get_self_public_key == nullptr
             || dht->funcs->get_self_secret_key == nullptr) {
@@ -2993,11 +2994,12 @@ Net_Crypto *new_net_crypto(const Logger *log, const Memory *mem, const Random *r
     temp->rng = rng;
     temp->mono_time = mono_time;
     temp->ns = ns;
+    temp->ev = ev;
     temp->net = net;
 
     temp->dht = *dht;
 
-    TCP_Connections *const tcp_c = new_tcp_connections(log, mem, rng, ns, mono_time, dht->funcs->get_self_secret_key(dht->obj), proxy_info, tcp_np);
+    TCP_Connections *const tcp_c = new_tcp_connections(log, mem, rng, ns, mono_time, ev, dht->funcs->get_self_secret_key(dht->obj), proxy_info, tcp_np);
 
     if (tcp_c == nullptr) {
         mem_delete(mem, temp);
