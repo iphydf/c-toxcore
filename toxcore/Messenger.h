@@ -19,6 +19,7 @@
 #include "announce.h"
 #include "attributes.h"
 #include "crypto_core.h"
+#include "ev.h"
 #include "forwarding.h"
 #include "friend_connection.h"
 #include "friend_requests.h"
@@ -95,6 +96,8 @@ typedef struct Messenger_Options {
     uint8_t state_plugins_length;
 
     bool dns_enabled;
+
+    Ev *_Nonnull ev;
 } Messenger_Options;
 
 struct Receipts {
@@ -254,6 +257,7 @@ struct Messenger {
     const Memory *_Nonnull secure_mem;
     const Random *_Nonnull rng;
     const Network *_Nonnull ns;
+    Ev *_Nonnull ev;
 
     Networking_Core *_Nonnull net;
     Net_Crypto *_Nonnull net_crypto;
@@ -303,6 +307,7 @@ struct Messenger {
     m_friend_connection_status_cb *_Nullable friend_connectionstatuschange;
 
     struct Group_Chats *_Nullable conferences_object;
+    struct Tox_Events_State *_Nonnull events_state;
     m_conference_invite_cb *_Nullable conference_invite;
 
     m_group_invite_cb *_Nullable group_invite;

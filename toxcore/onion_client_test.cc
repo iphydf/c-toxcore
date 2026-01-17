@@ -52,7 +52,8 @@ public:
         const Net_Crypto_DHT nc_dht = {&DHTWrapper::funcs, dht_wrapper_.get_dht()};
         net_crypto_.reset(new_net_crypto(dht_wrapper_.logger(), &dht_wrapper_.node().c_memory,
             &dht_wrapper_.node().c_random, &dht_wrapper_.node().c_network, dht_wrapper_.mono_time(),
-            dht_wrapper_.networking(), &nc_dht, &proxy_info, net_profile_.get()));
+            dht_wrapper_.ev(), dht_wrapper_.networking(), &nc_dht, &proxy_info,
+            net_profile_.get()));
 
         // Setup Onion Client
         onion_client_.reset(new_onion_client(dht_wrapper_.logger(), &dht_wrapper_.node().c_memory,
@@ -86,6 +87,7 @@ public:
     IP_Port get_ip_port() const { return dht_wrapper_.get_ip_port(); }
     tox::test::ScopedToxSystem &node() { return dht_wrapper_.node(); }
     const Mono_Time *_Nonnull get_mono_time() { return dht_wrapper_.mono_time(); }
+    Ev *_Nonnull get_ev() { return dht_wrapper_.ev(); }
     Onion *_Nonnull get_onion() { return REQUIRE_NOT_NULL(onion_server_.get()); }
     Onion_Announce *_Nonnull get_onion_announce()
     {
@@ -128,6 +130,107 @@ public:
 
 protected:
     SimulatedEnvironment env{12345};
+
+    void InterceptAndRespondMaliciously(const std::vector<std::uint8_t> &data, const IP_Port &from,
+        bool &triggered, const std::uint8_t *bob_sk, const Memory *mem, FakeUdpSocket *bob_socket,
+        const Random *alice_random)
+    {
+        if (triggered)
+            return;
+        if (data.size() < 1 + CRYPTO_NONCE_SIZE + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_MAC_SIZE)
+            return;
+
+        if (data[0] != NET_PACKET_ONION_SEND_INITIAL)
+            return;
+
+        std::uint8_t shared_key[CRYPTO_SHARED_KEY_SIZE];
+        std::uint8_t nonce[CRYPTO_NONCE_SIZE];
+        std::memcpy(nonce, data.data() + 1, CRYPTO_NONCE_SIZE);
+        const std::uint8_t *ephem_pk = data.data() + 1 + CRYPTO_NONCE_SIZE;
+
+        encrypt_precompute(ephem_pk, bob_sk, shared_key);
+
+        std::vector<std::uint8_t> decrypted1(
+            data.size() - (1 + CRYPTO_NONCE_SIZE + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_MAC_SIZE));
+        int dlen = decrypt_data_symmetric(mem, shared_key, nonce,
+            data.data() + 1 + CRYPTO_NONCE_SIZE + CRYPTO_PUBLIC_KEY_SIZE,
+            data.size() - (1 + CRYPTO_NONCE_SIZE + CRYPTO_PUBLIC_KEY_SIZE), decrypted1.data());
+        if (dlen <= 0)
+            return;
+
+        std::size_t offset = SIZE_IPPORT + CRYPTO_PUBLIC_KEY_SIZE;
+        if (static_cast<std::size_t>(dlen) <= offset + CRYPTO_MAC_SIZE)
+            return;
+        ephem_pk = decrypted1.data() + SIZE_IPPORT;
+
+        encrypt_precompute(ephem_pk, bob_sk, shared_key);
+
+        std::vector<std::uint8_t> decrypted2(dlen - offset - CRYPTO_MAC_SIZE);
+        dlen = decrypt_data_symmetric(
+            mem, shared_key, nonce, decrypted1.data() + offset, dlen - offset, decrypted2.data());
+        if (dlen <= 0)
+            return;
+
+        if (static_cast<std::size_t>(dlen) <= offset + CRYPTO_MAC_SIZE)
+            return;
+        ephem_pk = decrypted2.data() + SIZE_IPPORT;
+        encrypt_precompute(ephem_pk, bob_sk, shared_key);
+
+        std::vector<std::uint8_t> decrypted3(dlen - offset - CRYPTO_MAC_SIZE);
+        dlen = decrypt_data_symmetric(
+            mem, shared_key, nonce, decrypted2.data() + offset, dlen - offset, decrypted3.data());
+        if (dlen <= 0)
+            return;
+
+        std::size_t data_offset = SIZE_IPPORT;
+        if (static_cast<std::size_t>(dlen) <= data_offset)
+            return;
+        std::uint8_t *req = decrypted3.data() + data_offset;
+        std::size_t req_len = dlen - data_offset;
+
+        if (req[0] != 0x87 && req[0] != 0x83)
+            return;
+
+        std::uint8_t req_nonce[CRYPTO_NONCE_SIZE];
+        std::memcpy(req_nonce, req + 1, CRYPTO_NONCE_SIZE);
+        std::uint8_t alice_pk[CRYPTO_PUBLIC_KEY_SIZE];
+        std::memcpy(alice_pk, req + 1 + CRYPTO_NONCE_SIZE, CRYPTO_PUBLIC_KEY_SIZE);
+
+        std::uint8_t *req_enc = req + 1 + CRYPTO_NONCE_SIZE + CRYPTO_PUBLIC_KEY_SIZE;
+        std::size_t req_enc_len = req_len - (1 + CRYPTO_NONCE_SIZE + CRYPTO_PUBLIC_KEY_SIZE);
+
+        std::vector<std::uint8_t> req_plain(req_enc_len - CRYPTO_MAC_SIZE);
+        int plen = decrypt_data(
+            mem, alice_pk, bob_sk, req_nonce, req_enc, req_enc_len, req_plain.data());
+
+        if (plen <= 0)
+            return;
+
+        std::size_t sendback_offset = 32 + 32 + 32;
+        if (static_cast<std::size_t>(plen) < sendback_offset + ONION_ANNOUNCE_SENDBACK_DATA_LENGTH)
+            return;
+        std::uint8_t *sendback = req_plain.data() + sendback_offset;
+        std::size_t sendback_len = ONION_ANNOUNCE_SENDBACK_DATA_LENGTH;
+
+        std::vector<std::uint8_t> resp;
+        resp.push_back(NET_PACKET_ANNOUNCE_RESPONSE);
+        resp.insert(resp.end(), sendback, sendback + sendback_len);
+
+        std::uint8_t resp_nonce[CRYPTO_NONCE_SIZE];
+        random_nonce(alice_random, resp_nonce);
+        resp.insert(resp.end(), resp_nonce, resp_nonce + CRYPTO_NONCE_SIZE);
+
+        std::vector<std::uint8_t> payload(33, 0);
+
+        std::vector<std::uint8_t> ciphertext(payload.size() + CRYPTO_MAC_SIZE);
+        encrypt_data(
+            mem, alice_pk, bob_sk, resp_nonce, payload.data(), payload.size(), ciphertext.data());
+
+        resp.insert(resp.end(), ciphertext.begin(), ciphertext.end());
+
+        bob_socket->sendto(resp.data(), resp.size(), &from);
+        triggered = true;
+    }
 };
 
 TEST_F(OnionClientTest, CreationAndDestruction)
@@ -309,110 +412,8 @@ TEST_F(OnionClientTest, OOBReadInHandleAnnounceResponse)
     // Observer
     bool triggered = false;
     bob_socket->set_recv_observer([&](const std::vector<std::uint8_t> &data, const IP_Port &from) {
-        if (triggered)
-            return;
-        if (data.size() < 1 + CRYPTO_NONCE_SIZE + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_MAC_SIZE)
-            return;
-
-        // Layer 1
-        if (data[0] != NET_PACKET_ONION_SEND_INITIAL)
-            return;
-
-        std::uint8_t shared_key[CRYPTO_SHARED_KEY_SIZE];
-        std::uint8_t nonce[CRYPTO_NONCE_SIZE];
-        std::memcpy(nonce, data.data() + 1, CRYPTO_NONCE_SIZE);
-        const std::uint8_t *ephem_pk = data.data() + 1 + CRYPTO_NONCE_SIZE;
-
-        encrypt_precompute(ephem_pk, bob_sk, shared_key);
-
-        std::vector<std::uint8_t> decrypted1(
-            data.size() - (1 + CRYPTO_NONCE_SIZE + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_MAC_SIZE));
-        int dlen = decrypt_data_symmetric(mem, shared_key, nonce,
-            data.data() + 1 + CRYPTO_NONCE_SIZE + CRYPTO_PUBLIC_KEY_SIZE,
-            data.size() - (1 + CRYPTO_NONCE_SIZE + CRYPTO_PUBLIC_KEY_SIZE), decrypted1.data());
-        if (dlen <= 0)
-            return;
-
-        // Decrypted 1: [IP] [PK] [Encrypted 2]
-        std::size_t offset = SIZE_IPPORT + CRYPTO_PUBLIC_KEY_SIZE;
-        if (static_cast<std::size_t>(dlen) <= offset + CRYPTO_MAC_SIZE)
-            return;
-        ephem_pk = decrypted1.data() + SIZE_IPPORT;
-
-        encrypt_precompute(ephem_pk, bob_sk, shared_key);
-
-        std::vector<std::uint8_t> decrypted2(dlen - offset - CRYPTO_MAC_SIZE);
-        dlen = decrypt_data_symmetric(
-            mem, shared_key, nonce, decrypted1.data() + offset, dlen - offset, decrypted2.data());
-        if (dlen <= 0)
-            return;
-
-        // Decrypted 2: [IP] [PK] [Encrypted 3]
-        if (static_cast<std::size_t>(dlen) <= offset + CRYPTO_MAC_SIZE)
-            return;
-        ephem_pk = decrypted2.data() + SIZE_IPPORT;
-        encrypt_precompute(ephem_pk, bob_sk, shared_key);
-
-        std::vector<std::uint8_t> decrypted3(dlen - offset - CRYPTO_MAC_SIZE);
-        dlen = decrypt_data_symmetric(
-            mem, shared_key, nonce, decrypted2.data() + offset, dlen - offset, decrypted3.data());
-        if (dlen <= 0)
-            return;
-
-        // Decrypted 3: [IP] [Data]
-        std::size_t data_offset = SIZE_IPPORT;
-        if (static_cast<std::size_t>(dlen) <= data_offset)
-            return;
-        std::uint8_t *req = decrypted3.data() + data_offset;
-        std::size_t req_len = dlen - data_offset;
-
-        // Announce Request: [131] [Nonce] [Alice PK] [Encrypted]
-        if (req[0] != 0x87 && req[0] != 0x83)
-            return;
-
-        std::uint8_t req_nonce[CRYPTO_NONCE_SIZE];
-        std::memcpy(req_nonce, req + 1, CRYPTO_NONCE_SIZE);
-        std::uint8_t alice_pk[CRYPTO_PUBLIC_KEY_SIZE];
-        std::memcpy(alice_pk, req + 1 + CRYPTO_NONCE_SIZE, CRYPTO_PUBLIC_KEY_SIZE);
-
-        std::uint8_t *req_enc = req + 1 + CRYPTO_NONCE_SIZE + CRYPTO_PUBLIC_KEY_SIZE;
-        std::size_t req_enc_len = req_len - (1 + CRYPTO_NONCE_SIZE + CRYPTO_PUBLIC_KEY_SIZE);
-
-        std::vector<std::uint8_t> req_plain(req_enc_len - CRYPTO_MAC_SIZE);
-        int plen = decrypt_data(
-            mem, alice_pk, bob_sk, req_nonce, req_enc, req_enc_len, req_plain.data());
-
-        if (plen <= 0)
-            return;
-
-        // Payload: [Ping ID (32)] [Search ID (32)] [Data PK (32)] [Sendback (Rest)]
-        std::size_t sendback_offset = 32 + 32 + 32;
-        if (static_cast<std::size_t>(plen) < sendback_offset + ONION_ANNOUNCE_SENDBACK_DATA_LENGTH)
-            return;
-        std::uint8_t *sendback = req_plain.data() + sendback_offset;
-        std::size_t sendback_len = ONION_ANNOUNCE_SENDBACK_DATA_LENGTH;
-
-        // Construct Malicious Response
-        std::vector<std::uint8_t> resp;
-        resp.push_back(NET_PACKET_ANNOUNCE_RESPONSE);
-        resp.insert(resp.end(), sendback, sendback + sendback_len);
-
-        std::uint8_t resp_nonce[CRYPTO_NONCE_SIZE];
-        random_nonce(alice.get_random(), resp_nonce);
-        resp.insert(resp.end(), resp_nonce, resp_nonce + CRYPTO_NONCE_SIZE);
-
-        // Encrypted Payload: [is_stored (1)] [ping_id (32)]
-        // Total 33 bytes. OMIT count.
-        std::vector<std::uint8_t> payload(33, 0);
-
-        std::vector<std::uint8_t> ciphertext(33 + CRYPTO_MAC_SIZE);
-        encrypt_data(mem, alice_pk, bob_sk, resp_nonce, payload.data(), 33, ciphertext.data());
-
-        resp.insert(resp.end(), ciphertext.begin(), ciphertext.end());
-
-        // Send to Alice
-        bob_socket->sendto(resp.data(), resp.size(), &from);
-        triggered = true;
+        InterceptAndRespondMaliciously(
+            data, from, triggered, bob_sk, mem, bob_socket, alice.get_random());
     });
 
     // Run simulation
@@ -508,103 +509,8 @@ TEST_F(OnionClientTest, OnionAnnounceResponse_TooShort)
     const Memory *mem = &mem_struct;
 
     bob_socket->set_recv_observer([&](const std::vector<std::uint8_t> &data, const IP_Port &from) {
-        if (triggered)
-            return;
-        if (data.size() < 1 + CRYPTO_NONCE_SIZE + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_MAC_SIZE)
-            return;
-
-        if (data[0] != NET_PACKET_ONION_SEND_INITIAL)
-            return;
-
-        std::uint8_t shared_key[CRYPTO_SHARED_KEY_SIZE];
-        std::uint8_t nonce[CRYPTO_NONCE_SIZE];
-        std::memcpy(nonce, data.data() + 1, CRYPTO_NONCE_SIZE);
-        const std::uint8_t *ephem_pk = data.data() + 1 + CRYPTO_NONCE_SIZE;
-
-        encrypt_precompute(ephem_pk, bob_sk, shared_key);
-
-        std::vector<std::uint8_t> decrypted1(
-            data.size() - (1 + CRYPTO_NONCE_SIZE + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_MAC_SIZE));
-        int dlen = decrypt_data_symmetric(mem, shared_key, nonce,
-            data.data() + 1 + CRYPTO_NONCE_SIZE + CRYPTO_PUBLIC_KEY_SIZE,
-            data.size() - (1 + CRYPTO_NONCE_SIZE + CRYPTO_PUBLIC_KEY_SIZE), decrypted1.data());
-        if (dlen <= 0)
-            return;
-
-        std::size_t offset = SIZE_IPPORT + CRYPTO_PUBLIC_KEY_SIZE;
-        if (static_cast<std::size_t>(dlen) <= offset + CRYPTO_MAC_SIZE)
-            return;
-        ephem_pk = decrypted1.data() + SIZE_IPPORT;
-
-        encrypt_precompute(ephem_pk, bob_sk, shared_key);
-
-        std::vector<std::uint8_t> decrypted2(dlen - offset - CRYPTO_MAC_SIZE);
-        dlen = decrypt_data_symmetric(
-            mem, shared_key, nonce, decrypted1.data() + offset, dlen - offset, decrypted2.data());
-        if (dlen <= 0)
-            return;
-
-        if (static_cast<std::size_t>(dlen) <= offset + CRYPTO_MAC_SIZE)
-            return;
-        ephem_pk = decrypted2.data() + SIZE_IPPORT;
-        encrypt_precompute(ephem_pk, bob_sk, shared_key);
-
-        std::vector<std::uint8_t> decrypted3(dlen - offset - CRYPTO_MAC_SIZE);
-        dlen = decrypt_data_symmetric(
-            mem, shared_key, nonce, decrypted2.data() + offset, dlen - offset, decrypted3.data());
-        if (dlen <= 0)
-            return;
-
-        std::size_t data_offset = SIZE_IPPORT;
-        if (static_cast<std::size_t>(dlen) <= data_offset)
-            return;
-        std::uint8_t *req = decrypted3.data() + data_offset;
-        std::size_t req_len = dlen - data_offset;
-
-        if (req[0] != 0x87 && req[0] != 0x83)
-            return;
-
-        std::uint8_t req_nonce[CRYPTO_NONCE_SIZE];
-        std::memcpy(req_nonce, req + 1, CRYPTO_NONCE_SIZE);
-        std::uint8_t alice_pk[CRYPTO_PUBLIC_KEY_SIZE];
-        std::memcpy(alice_pk, req + 1 + CRYPTO_NONCE_SIZE, CRYPTO_PUBLIC_KEY_SIZE);
-
-        std::uint8_t *req_enc = req + 1 + CRYPTO_NONCE_SIZE + CRYPTO_PUBLIC_KEY_SIZE;
-        std::size_t req_enc_len = req_len - (1 + CRYPTO_NONCE_SIZE + CRYPTO_PUBLIC_KEY_SIZE);
-
-        std::vector<std::uint8_t> req_plain(req_enc_len - CRYPTO_MAC_SIZE);
-        int plen = decrypt_data(
-            mem, alice_pk, bob_sk, req_nonce, req_enc, req_enc_len, req_plain.data());
-
-        if (plen <= 0)
-            return;
-
-        std::size_t sendback_offset = 32 + 32 + 32;
-        if (static_cast<std::size_t>(plen) < sendback_offset + ONION_ANNOUNCE_SENDBACK_DATA_LENGTH)
-            return;
-        std::uint8_t *sendback = req_plain.data() + sendback_offset;
-        std::size_t sendback_len = ONION_ANNOUNCE_SENDBACK_DATA_LENGTH;
-
-        std::vector<std::uint8_t> resp;
-        resp.push_back(NET_PACKET_ANNOUNCE_RESPONSE);
-        resp.insert(resp.end(), sendback, sendback + sendback_len);
-
-        std::uint8_t resp_nonce[CRYPTO_NONCE_SIZE];
-        random_nonce(alice.get_random(), resp_nonce);
-        resp.insert(resp.end(), resp_nonce, resp_nonce + CRYPTO_NONCE_SIZE);
-
-        // PAYLOAD SIZE 33 (1 + 32)
-        // This is exactly what triggers the missing byte read for nodes_count
-        std::vector<std::uint8_t> payload(33, 0);
-
-        std::vector<std::uint8_t> ciphertext(payload.size() + CRYPTO_MAC_SIZE);
-        encrypt_data(
-            mem, alice_pk, bob_sk, resp_nonce, payload.data(), payload.size(), ciphertext.data());
-
-        resp.insert(resp.end(), ciphertext.begin(), ciphertext.end());
-
-        bob_socket->sendto(resp.data(), resp.size(), &from);
-        triggered = true;
+        InterceptAndRespondMaliciously(
+            data, from, triggered, bob_sk, mem, bob_socket, alice.get_random());
     });
 
     for (int i = 0; i < 200; ++i) {
@@ -1290,8 +1196,9 @@ protected:
         for (int i = 0; i < num_relays; ++i) {
             relays.emplace_back(
                 new_tcp_server(nodes[i]->get_logger(), &nodes[i]->node().c_memory,
-                    nodes[i]->get_random(), &nodes[i]->node().c_network, false, 1, &kRelayPort,
-                    nodes[i]->dht_secret_key(), nodes[i]->get_onion(), nullptr),
+                    nodes[i]->get_random(), &nodes[i]->node().c_network, nodes[i]->get_mono_time(),
+                    nodes[i]->get_ev(), false, 1, &kRelayPort, nodes[i]->dht_secret_key(),
+                    nodes[i]->get_onion(), nullptr),
                 kill_tcp_server);
             IP_Port ip_port = nodes[i]->get_ip_port();
             ip_port.port = net_htons(kRelayPort);
@@ -1325,7 +1232,8 @@ protected:
                 nodes[j]->poll(false);
             }
             for (int j = 0; j < num_relays; ++j) {
-                do_tcp_server(relays[j].get(), nodes[j]->get_mono_time());
+                ev_run(nodes[j]->get_ev(), 0);
+                do_tcp_server(relays[j].get());
             }
             alice.poll();
             env.advance_time(100);
@@ -1391,8 +1299,9 @@ TEST_F(OnionRelayTest, ConnectsWhenRelaysHaveBlockedInboundUdp)
         relays.push_back(std::make_unique<OnionNode>(env, 33445));
         tcp_servers.emplace_back(
             new_tcp_server(relays.back()->get_logger(), &relays.back()->node().c_memory,
-                relays.back()->get_random(), &relays.back()->node().c_network, false, 1,
-                &kRelayPort, relays.back()->dht_secret_key(), relays.back()->get_onion(), nullptr),
+                relays.back()->get_random(), &relays.back()->node().c_network,
+                relays.back()->get_mono_time(), relays.back()->get_ev(), false, 1, &kRelayPort,
+                relays.back()->dht_secret_key(), relays.back()->get_onion(), nullptr),
             kill_tcp_server);
     }
     for (std::size_t i = 0; i < kNumHealthy; ++i) {
@@ -1451,7 +1360,8 @@ TEST_F(OnionRelayTest, ConnectsWhenRelaysHaveBlockedInboundUdp)
             r->poll(false);
         }
         for (std::size_t i = 0; i < kNumRelays; ++i) {
-            do_tcp_server(tcp_servers[i].get(), relays[i]->get_mono_time());
+            ev_run(relays[i]->get_ev(), 0);
+            do_tcp_server(tcp_servers[i].get());
         }
         for (auto &h : healthy) {
             h->poll(false);
@@ -1482,9 +1392,9 @@ TEST_F(OnionRelayTest, MultipleRelaysAreNotExitHopOnStartup)
             relay_ips.insert(nodes.back()->get_ip_port().ip.value.v4.uint32);
             relays.emplace_back(
                 new_tcp_server(nodes.back()->get_logger(), &nodes.back()->node().c_memory,
-                    nodes.back()->get_random(), &nodes.back()->node().c_network, false, 1,
-                    &kRelayPort, nodes.back()->dht_secret_key(), nodes.back()->get_onion(),
-                    nullptr),
+                    nodes.back()->get_random(), &nodes.back()->node().c_network,
+                    nodes.back()->get_mono_time(), nodes.back()->get_ev(), false, 1, &kRelayPort,
+                    nodes.back()->dht_secret_key(), nodes.back()->get_onion(), nullptr),
                 kill_tcp_server);
         }
     }
@@ -1538,7 +1448,8 @@ TEST_F(OnionRelayTest, MultipleRelaysAreNotExitHopOnStartup)
             n->poll(false);
         }
         for (std::size_t i = 0; i < kNumRelays; ++i) {
-            do_tcp_server(relays[i].get(), nodes[i]->get_mono_time());
+            ev_run(nodes[i]->get_ev(), 0);
+            do_tcp_server(relays[i].get());
         }
         alice.poll();
         env.advance_time(100);
@@ -1560,8 +1471,8 @@ TEST_F(OnionRelayTest, SingleOnlineRelayStaysOnlineFindsFriendsAndRecoversPrivac
     }
     std::unique_ptr<TCP_Server, decltype(&kill_tcp_server)> relay(
         new_tcp_server(nodes[0]->get_logger(), &nodes[0]->node().c_memory, nodes[0]->get_random(),
-            &nodes[0]->node().c_network, false, 1, &kRelayPort, nodes[0]->dht_secret_key(),
-            nodes[0]->get_onion(), nullptr),
+            &nodes[0]->node().c_network, nodes[0]->get_mono_time(), nodes[0]->get_ev(), false, 1,
+            &kRelayPort, nodes[0]->dht_secret_key(), nodes[0]->get_onion(), nullptr),
         kill_tcp_server);
 
     OnionNode alice(env, 33445);
@@ -1596,7 +1507,8 @@ TEST_F(OnionRelayTest, SingleOnlineRelayStaysOnlineFindsFriendsAndRecoversPrivac
                     nodes[i]->poll(false);
                 }
             }
-            do_tcp_server(relay.get(), nodes[0]->get_mono_time());
+            ev_run(nodes[0]->get_ev(), 0);
+            do_tcp_server(relay.get());
             alice.poll();
             bob.poll();
             env.advance_time(100);
@@ -1670,9 +1582,9 @@ TEST_F(OnionRelayTest, OnlineRelaysWithOfflineBootstrapListConnectFastAndRecover
             relay_ips.insert(nodes.back()->get_ip_port().ip.value.v4.uint32);
             relays.emplace_back(
                 new_tcp_server(nodes.back()->get_logger(), &nodes.back()->node().c_memory,
-                    nodes.back()->get_random(), &nodes.back()->node().c_network, false, 1,
-                    &kRelayPort, nodes.back()->dht_secret_key(), nodes.back()->get_onion(),
-                    nullptr),
+                    nodes.back()->get_random(), &nodes.back()->node().c_network,
+                    nodes.back()->get_mono_time(), nodes.back()->get_ev(), false, 1, &kRelayPort,
+                    nodes.back()->dht_secret_key(), nodes.back()->get_onion(), nullptr),
                 kill_tcp_server);
         }
     }
@@ -1695,7 +1607,8 @@ TEST_F(OnionRelayTest, OnlineRelaysWithOfflineBootstrapListConnectFastAndRecover
                 nodes[i]->poll(false);
             }
             for (std::size_t i = 0; i < kNumRelays; ++i) {
-                do_tcp_server(relays[i].get(), nodes[i]->get_mono_time());
+                ev_run(nodes[i]->get_ev(), 0);
+                do_tcp_server(relays[i].get());
             }
             alice.poll();
             env.advance_time(100);
@@ -1759,9 +1672,9 @@ TEST_F(OnionRelayTest, LateSecondRelayStillTriesNonRelayExitsFirst)
             relay_ips.insert(nodes.back()->get_ip_port().ip.value.v4.uint32);
             relays.emplace_back(
                 new_tcp_server(nodes.back()->get_logger(), &nodes.back()->node().c_memory,
-                    nodes.back()->get_random(), &nodes.back()->node().c_network, false, 1,
-                    &kRelayPort, nodes.back()->dht_secret_key(), nodes.back()->get_onion(),
-                    nullptr),
+                    nodes.back()->get_random(), &nodes.back()->node().c_network,
+                    nodes.back()->get_mono_time(), nodes.back()->get_ev(), false, 1, &kRelayPort,
+                    nodes.back()->dht_secret_key(), nodes.back()->get_onion(), nullptr),
                 kill_tcp_server);
         }
     }
@@ -1777,7 +1690,8 @@ TEST_F(OnionRelayTest, LateSecondRelayStillTriesNonRelayExitsFirst)
     // TCP handshake before the next do_onion_client() announce tick.
     for (int step = 0; step < 101; ++step) {
         nodes[0]->poll(false);
-        do_tcp_server(relays[0].get(), nodes[0]->get_mono_time());
+        ev_run(nodes[0]->get_ev(), 0);
+        do_tcp_server(relays[0].get());
         alice.poll();
         env.advance_time(100);
     }
@@ -1827,7 +1741,8 @@ TEST_F(OnionRelayTest, LateSecondRelayStillTriesNonRelayExitsFirst)
             n->poll(false);
         }
         for (std::size_t i = 0; i < kNumRelays; ++i) {
-            do_tcp_server(relays[i].get(), nodes[i]->get_mono_time());
+            ev_run(nodes[i]->get_ev(), 0);
+            do_tcp_server(relays[i].get());
         }
         alice.poll();
         env.advance_time(100);
@@ -1847,7 +1762,8 @@ TEST_F(OnionRelayTest, SingleLiveNonRelayPathNodeUsedAsExitWithoutStalling)
     OnionNode r0(env, 33445);
     std::unique_ptr<TCP_Server, decltype(&kill_tcp_server)> r0_server(
         new_tcp_server(r0.get_logger(), &r0.node().c_memory, r0.get_random(), &r0.node().c_network,
-            false, 1, &kRelayPort, r0.dht_secret_key(), r0.get_onion(), nullptr),
+            r0.get_mono_time(), r0.get_ev(), false, 1, &kRelayPort, r0.dht_secret_key(),
+            r0.get_onion(), nullptr),
         kill_tcp_server);
     OnionNode live_exit(env, 33445);
 
@@ -1861,7 +1777,8 @@ TEST_F(OnionRelayTest, SingleLiveNonRelayPathNodeUsedAsExitWithoutStalling)
     // Phase 1: Come online with only live_exit in path_nodes (path_nodes_index == 1).
     for (int step = 0; step < 30 * 10; ++step) {
         r0.poll(false);
-        do_tcp_server(r0_server.get(), r0.get_mono_time());
+        ev_run(r0.get_ev(), 0);
+        do_tcp_server(r0_server.get());
         live_exit.poll(false);
         alice.poll();
         env.advance_time(100);
@@ -1881,7 +1798,8 @@ TEST_F(OnionRelayTest, SingleLiveNonRelayPathNodeUsedAsExitWithoutStalling)
         relay_ips.insert(new_relays.back()->get_ip_port().ip.value.v4.uint32);
         new_servers.emplace_back(
             new_tcp_server(new_relays.back()->get_logger(), &new_relays.back()->node().c_memory,
-                new_relays.back()->get_random(), &new_relays.back()->node().c_network, false, 1,
+                new_relays.back()->get_random(), &new_relays.back()->node().c_network,
+                new_relays.back()->get_mono_time(), new_relays.back()->get_ev(), false, 1,
                 &kRelayPort, new_relays.back()->dht_secret_key(), new_relays.back()->get_onion(),
                 nullptr),
             kill_tcp_server);
@@ -1918,7 +1836,8 @@ TEST_F(OnionRelayTest, SingleLiveNonRelayPathNodeUsedAsExitWithoutStalling)
     for (int step = 0; step < 120 * 10; ++step) {
         for (std::size_t i = 0; i < new_relays.size(); ++i) {
             new_relays[i]->poll(false);
-            do_tcp_server(new_servers[i].get(), new_relays[i]->get_mono_time());
+            ev_run(new_relays[i]->get_ev(), 0);
+            do_tcp_server(new_servers[i].get());
         }
         live_exit.poll(false);
         alice.poll();
@@ -1947,6 +1866,7 @@ public:
                          },
                          &sim.clock()),
               [mem = &node_->c_memory](Mono_Time *t) { mono_time_free(mem, t); })
+        , ev_(FakeEvent::create(node_->fake_network(), &node_->c_memory), ev_kill)
         , net_(nullptr, [](Networking_Core *n) { kill_networking(n); })
         , dht_(nullptr, [](DHT *d) { kill_dht(d); })
         , net_profile_(netprof_new(log_.get(), &node_->c_memory),
@@ -1959,15 +1879,16 @@ public:
         IP bind_ip;
         ip_init(&bind_ip, false);
         unsigned int err = 0;
-        net_.reset(new_networking_ex(
-            log_.get(), &node_->c_memory, &node_->c_network, &bind_ip, port, port + 1, &err));
+        net_.reset(new_networking_ex(log_.get(), &node_->c_memory, &node_->c_network, ev_.get(),
+            &bind_ip, port, port + 1, &err));
         assert(err == 0);
         dht_.reset(new_dht(log_.get(), &node_->c_memory, &node_->c_memory, &node_->c_random,
             &node_->c_network, mono_time_.get(), net_.get(), true, false));
         TCP_Proxy_Info proxy = {{}, TCP_PROXY_NONE};
         const Net_Crypto_DHT nc_dht = {&WrappedDHT::funcs, dht_.get()};
         net_crypto_.reset(new_net_crypto(log_.get(), &node_->c_memory, &node_->c_random,
-            &node_->c_network, mono_time_.get(), net_.get(), &nc_dht, &proxy, net_profile_.get()));
+            &node_->c_network, mono_time_.get(), ev_.get(), net_.get(), &nc_dht, &proxy,
+            net_profile_.get()));
         onion_client_.reset(new_onion_client(log_.get(), &node_->c_memory, &node_->c_random,
             mono_time_.get(), net_crypto_.get(), dht_.get(), net_.get()));
         onion_.reset(new_onion(log_.get(), &node_->c_memory, &node_->c_memory, mono_time_.get(),
@@ -2004,6 +1925,7 @@ private:
     std::unique_ptr<SimulatedNode> node_;
     std::unique_ptr<Logger, void (*)(Logger *)> log_;
     std::unique_ptr<Mono_Time, std::function<void(Mono_Time *)>> mono_time_;
+    std::unique_ptr<Ev, void (*)(Ev *)> ev_;
     std::unique_ptr<Networking_Core, void (*)(Networking_Core *)> net_;
     std::unique_ptr<DHT, void (*)(DHT *)> dht_;
     std::unique_ptr<Net_Profile, std::function<void(Net_Profile *)>> net_profile_;
@@ -2028,8 +1950,9 @@ TEST_F(OnionClientTest, WanTcpWithSixLanPeersStaysOnline)
         relays.push_back(std::make_unique<OnionNode>(env, 33445));
         servers.emplace_back(
             new_tcp_server(relays.back()->get_logger(), &relays.back()->node().c_memory,
-                relays.back()->get_random(), &relays.back()->node().c_network, false, 1,
-                &kRelayPort, relays.back()->dht_secret_key(), relays.back()->get_onion(), nullptr),
+                relays.back()->get_random(), &relays.back()->node().c_network,
+                relays.back()->get_mono_time(), relays.back()->get_ev(), false, 1, &kRelayPort,
+                relays.back()->dht_secret_key(), relays.back()->get_onion(), nullptr),
             kill_tcp_server);
     }
     for (std::size_t i = 0; i < relays.size(); ++i) {
@@ -2061,7 +1984,8 @@ TEST_F(OnionClientTest, WanTcpWithSixLanPeersStaysOnline)
     for (int step = 0; step < 60 * 10; ++step) {
         for (std::size_t i = 0; i < relays.size(); ++i) {
             relays[i]->poll(false);
-            do_tcp_server(servers[i].get(), relays[i]->get_mono_time());
+            ev_run(relays[i]->get_ev(), 0);
+            do_tcp_server(servers[i].get());
         }
         for (auto &lp : lan_peers) {
             lp->poll(false);
@@ -2097,8 +2021,9 @@ TEST_F(OnionClientTest, TransitionsFromLanOnlyToExternalTcpRelayPromptly)
         relays.push_back(std::make_unique<OnionNode>(env, 33445));
         servers.emplace_back(
             new_tcp_server(relays.back()->get_logger(), &relays.back()->node().c_memory,
-                relays.back()->get_random(), &relays.back()->node().c_network, false, 1,
-                &kRelayPort, relays.back()->dht_secret_key(), relays.back()->get_onion(), nullptr),
+                relays.back()->get_random(), &relays.back()->node().c_network,
+                relays.back()->get_mono_time(), relays.back()->get_ev(), false, 1, &kRelayPort,
+                relays.back()->dht_secret_key(), relays.back()->get_onion(), nullptr),
             kill_tcp_server);
     }
     OnionNode bob(env, 33445);
@@ -2148,7 +2073,8 @@ TEST_F(OnionClientTest, TransitionsFromLanOnlyToExternalTcpRelayPromptly)
         for (int s = 0; s < seconds * 10; ++s) {
             for (std::size_t i = 0; i < relays.size(); ++i) {
                 relays[i]->poll(false);
-                do_tcp_server(servers[i].get(), relays[i]->get_mono_time());
+                ev_run(relays[i]->get_ev(), 0);
+                do_tcp_server(servers[i].get());
             }
             for (auto &lp : lan_peers) {
                 lp->poll(false);
@@ -2192,8 +2118,9 @@ TEST_F(OnionClientTest, BriefWanRelayDropWithoutLanDoesNotResetOnionState)
         relays.push_back(std::make_unique<OnionNode>(env, 33445));
         servers.emplace_back(
             new_tcp_server(relays.back()->get_logger(), &relays.back()->node().c_memory,
-                relays.back()->get_random(), &relays.back()->node().c_network, false, 1,
-                &kRelayPort, relays.back()->dht_secret_key(), relays.back()->get_onion(), nullptr),
+                relays.back()->get_random(), &relays.back()->node().c_network,
+                relays.back()->get_mono_time(), relays.back()->get_ev(), false, 1, &kRelayPort,
+                relays.back()->dht_secret_key(), relays.back()->get_onion(), nullptr),
             kill_tcp_server);
     }
     for (std::size_t i = 0; i < relays.size(); ++i) {
@@ -2217,7 +2144,8 @@ TEST_F(OnionClientTest, BriefWanRelayDropWithoutLanDoesNotResetOnionState)
         for (std::size_t i = 0; i < relays.size(); ++i) {
             relays[i]->poll(false);
             if (servers[i] != nullptr) {
-                do_tcp_server(servers[i].get(), relays[i]->get_mono_time());
+                ev_run(relays[i]->get_ev(), 0);
+                do_tcp_server(servers[i].get());
             }
         }
         alice.poll();
@@ -2258,8 +2186,9 @@ TEST_F(OnionClientTest, BriefWanRelayDropWithoutLanDoesNotResetOnionState)
     // Bring relays back up and reconnect.
     for (std::size_t i = 0; i < relays.size(); ++i) {
         servers[i].reset(new_tcp_server(relays[i]->get_logger(), &relays[i]->node().c_memory,
-            relays[i]->get_random(), &relays[i]->node().c_network, false, 1, &kRelayPort,
-            relays[i]->dht_secret_key(), relays[i]->get_onion(), nullptr));
+            relays[i]->get_random(), &relays[i]->node().c_network, relays[i]->get_mono_time(),
+            relays[i]->get_ev(), false, 1, &kRelayPort, relays[i]->dht_secret_key(),
+            relays[i]->get_onion(), nullptr));
         IP_Port ip = relays[i]->get_ip_port();
         ip.port = net_htons(kRelayPort);
         add_tcp_relay(alice.get_net_crypto(), &ip, relays[i]->dht_public_key());

@@ -329,7 +329,8 @@ typedef struct GC_Chat {
     IP_Port         self_ip_port;
 
     Networking_Core *_Nonnull net;
-    TCP_Connections *_Nonnull tcp_conn;
+    TCP_Connections *_Nullable tcp_conn;
+    TCP_Connections *_Nullable polling_tcp_conn;  // non-null while do_tcp_connections is polling it
 
     uint64_t        last_checked_tcp_relays;
     Group_Handshake_Join_Type join_type;

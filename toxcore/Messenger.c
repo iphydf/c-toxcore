@@ -2501,8 +2501,10 @@ static bool self_announce_group(const Messenger *_Nonnull m, GC_Chat *_Nonnull c
     GC_Public_Announce announce = {{{{{0}}}}};
 
     const bool ip_port_is_set = chat->self_udp_status != SELF_UDP_STATUS_NONE;
-    const int tcp_num = tcp_copy_connected_relays(chat->tcp_conn, announce.base_announce.tcp_relays,
-                        GCA_MAX_ANNOUNCED_TCP_RELAYS);
+    const int tcp_num = chat->tcp_conn != nullptr
+                        ? tcp_copy_connected_relays(chat->tcp_conn, announce.base_announce.tcp_relays,
+                                GCA_MAX_ANNOUNCED_TCP_RELAYS)
+                        : 0;
 
     if (tcp_num == 0 && !ip_port_is_set) {
         onion_friend_set_gc_data(onion_friend, nullptr, 0);
@@ -2511,7 +2513,8 @@ static bool self_announce_group(const Messenger *_Nonnull m, GC_Chat *_Nonnull c
 
     // Wait for a relay before the first one. Some nodes tell others about it for a long time, even if
     // we announce the group again.
-    if (tcp_num == 0 && chat->last_time_self_announce == 0 && tcp_connections_count(chat->tcp_conn) > 0) {
+    if (tcp_num == 0 && chat->last_time_self_announce == 0
+            && chat->tcp_conn != nullptr && tcp_connections_count(chat->tcp_conn) > 0) {
         return false;
     }
 
@@ -2605,7 +2608,7 @@ void do_messenger(Messenger *m, void *userdata)
     }
 
     if (m->tcp_server != nullptr) {
-        do_tcp_server(m->tcp_server, m->mono_time);
+        do_tcp_server(m->tcp_server);
     }
 
     do_net_crypto(m->net_crypto, userdata);
@@ -3471,6 +3474,7 @@ Messenger *new_messenger(Mono_Time *mono_time, const Memory *mem, const Memory *
     m->secure_mem = secure_mem;
     m->rng = rng;
     m->ns = ns;
+    m->ev = options->ev;
     m->forwarding = nullptr;
     m->announce = nullptr;
     m->tcp_server = nullptr;
@@ -3492,11 +3496,11 @@ Messenger *new_messenger(Mono_Time *mono_time, const Memory *mem, const Memory *
 
     Networking_Core *net;
     if (options->udp_disabled) {
-        net = new_networking_no_udp(m->log, m->mem, m->ns);
+        net = new_networking_no_udp(m->log, m->mem, m->ns, m->ev);
     } else {
         IP ip;
         ip_init(&ip, options->ipv6enabled);
-        net = new_networking_ex(m->log, m->mem, m->ns, &ip, options->port_range[0], options->port_range[1], &net_err);
+        net = new_networking_ex(m->log, m->mem, m->ns, m->ev, &ip, options->port_range[0], options->port_range[1], &net_err);
     }
 
     if (net == nullptr) {
@@ -3533,7 +3537,7 @@ Messenger *new_messenger(Mono_Time *mono_time, const Memory *mem, const Memory *
     m->tcp_np = tcp_np;
 
     const Net_Crypto_DHT nc_dht = {&m_dht_funcs, m->dht};
-    Net_Crypto *net_crypto = new_net_crypto(m->log, m->mem, m->rng, m->ns, m->mono_time, m->net, &nc_dht, &options->proxy_info, m->tcp_np);
+    Net_Crypto *net_crypto = new_net_crypto(m->log, m->mem, m->rng, m->ns, m->mono_time, m->ev, m->net, &nc_dht, &options->proxy_info, m->tcp_np);
 
     if (net_crypto == nullptr) {
         LOGGER_WARNING(m->log, "net_crypto initialisation failed");
@@ -3625,7 +3629,7 @@ Messenger *new_messenger(Mono_Time *mono_time, const Memory *mem, const Memory *
     m->group_handler = group_handler;
 
     if (options->tcp_server_port != 0) {
-        m->tcp_server = new_tcp_server(m->log, m->mem, m->rng, m->ns, options->ipv6enabled, 1,
+        m->tcp_server = new_tcp_server(m->log, m->mem, m->rng, m->ns, m->mono_time, m->ev, options->ipv6enabled, 1,
                                        &options->tcp_server_port, dht_get_self_secret_key(m->dht),
                                        m->onion, m->forwarding);
 

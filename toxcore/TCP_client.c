@@ -33,6 +33,9 @@ typedef struct TCP_Client_Conn {
 
 struct TCP_Client_Connection {
     TCP_Connection con;
+    const Logger *_Nonnull logger;
+    Ev *_Nonnull ev;
+    Ev_Watch *_Nullable watch;
     TCP_Client_Status status;
     uint8_t self_public_key[CRYPTO_PUBLIC_KEY_SIZE]; /* our public key */
     uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE]; /* public key of the server */
@@ -164,7 +167,7 @@ static int proxy_http_generate_connection_request(TCP_Client_Connection *_Nonnul
  *
  * @retval 1 if a byte was read.
  * @retval 0 if no byte is available yet.
- * @retval -1 on error (answer too long).
+ * @retval -1 on error (connection closed or answer too long).
  */
 static int proxy_read_byte(const Logger *_Nonnull logger, TCP_Client_Connection *_Nonnull tcp_conn)
 {
@@ -174,9 +177,14 @@ static int proxy_read_byte(const Logger *_Nonnull logger, TCP_Client_Connection 
         return -1;
     }
 
-    if (read_tcp_packet(logger, con->mem, con->ns, con->sock, con->last_packet + tcp_conn->proxy_answer_length, 1,
-                        &con->ip_port) == -1) {
+    const int ret = read_tcp_packet(logger, con, con->last_packet + tcp_conn->proxy_answer_length, 1);
+
+    if (ret == -1) {
         return 0;
+    }
+
+    if (ret != 1) {
+        return -1;
     }
 
     ++tcp_conn->proxy_answer_length;
@@ -255,14 +263,17 @@ static void proxy_socks5_generate_greetings(TCP_Client_Connection *_Nonnull tcp_
  * @retval 0 if no data received.
  * @retval -1 on failure (connection refused).
  */
-static int socks5_read_handshake_response(const Logger *_Nonnull logger, const TCP_Client_Connection *_Nonnull tcp_conn)
+static int socks5_read_handshake_response(const Logger *_Nonnull logger, TCP_Client_Connection *_Nonnull tcp_conn)
 {
     uint8_t data[2];
-    const TCP_Connection *con = &tcp_conn->con;
-    const int ret = read_tcp_packet(logger, con->mem, con->ns, con->sock, data, sizeof(data), &con->ip_port);
+    const int ret = read_tcp_packet(logger, &tcp_conn->con, data, sizeof(data));
 
     if (ret == -1) {
         return 0;
+    }
+
+    if (ret != sizeof(data)) {
+        return -1;
     }
 
     if (data[0] == TCP_SOCKS5_PROXY_HS_VERSION_SOCKS5 && data[1] == TCP_SOCKS5_PROXY_HS_COMM_REQUEST_GRANTED) {
@@ -417,6 +428,35 @@ static int handle_handshake(TCP_Client_Connection *_Nonnull tcp_conn, const uint
     return ret;
 }
 
+static bool tcp_client_has_pending_write(const TCP_Client_Connection *_Nonnull conn)
+{
+    return conn->con.last_packet_length > 0 || conn->con.priority_queue_start != nullptr;
+}
+
+static void tcp_client_update_watch(TCP_Client_Connection *_Nonnull conn)
+{
+    if (conn->watch == nullptr) {
+        return;
+    }
+
+    if (conn->status == TCP_CLIENT_DISCONNECTED) {
+        ev_del(conn->ev, conn->watch);
+        conn->watch = nullptr;
+        return;
+    }
+
+    const Ev_Events events = (Ev_Events)(tcp_client_has_pending_write(conn) ? (EV_READ | EV_WRITE) : EV_READ);
+    ev_mod(conn->ev, conn->watch, events, 0);
+}
+
+static int tcp_client_write_packet(const Logger *_Nonnull logger, TCP_Client_Connection *_Nonnull con,
+                                   const uint8_t *_Nonnull data, uint16_t length, bool priority)
+{
+    const int ret = write_packet_tcp_secure_connection(logger, &con->con, data, length, priority);
+    tcp_client_update_watch(con);
+    return ret;
+}
+
 /**
  * @retval 1 on success.
  * @retval 0 if could not send packet.
@@ -427,7 +467,7 @@ int send_routing_request(const Logger *logger, TCP_Client_Connection *con, const
     uint8_t packet[1 + CRYPTO_PUBLIC_KEY_SIZE];
     packet[0] = TCP_PACKET_ROUTING_REQUEST;
     memcpy(packet + 1, public_key, CRYPTO_PUBLIC_KEY_SIZE);
-    return write_packet_tcp_secure_connection(logger, &con->con, packet, sizeof(packet), true);
+    return tcp_client_write_packet(logger, con, packet, sizeof(packet), true);
 }
 
 void routing_response_handler(TCP_Client_Connection *con, tcp_routing_response_cb *response_callback, void *object)
@@ -473,7 +513,7 @@ int send_data(const Logger *logger, TCP_Client_Connection *con, uint8_t con_id, 
     VLA(uint8_t, packet, packet_size);
     packet[0] = con_id + NUM_RESERVED_PORTS;
     memcpy(packet + 1, data, length);
-    return write_packet_tcp_secure_connection(logger, &con->con, packet, packet_size, false);
+    return tcp_client_write_packet(logger, con, packet, packet_size, false);
 }
 
 /**
@@ -493,7 +533,7 @@ int send_oob_packet(const Logger *logger, TCP_Client_Connection *con, const uint
     packet[0] = TCP_PACKET_OOB_SEND;
     memcpy(packet + 1, public_key, CRYPTO_PUBLIC_KEY_SIZE);
     memcpy(packet + 1 + CRYPTO_PUBLIC_KEY_SIZE, data, length);
-    return write_packet_tcp_secure_connection(logger, &con->con, packet, packet_size, false);
+    return tcp_client_write_packet(logger, con, packet, packet_size, false);
 }
 
 /** @brief Set the number that will be used as an argument in the callbacks related to con_id.
@@ -539,7 +579,7 @@ static int client_send_disconnect_notification(const Logger *_Nonnull logger, TC
     uint8_t packet[1 + 1];
     packet[0] = TCP_PACKET_DISCONNECT_NOTIFICATION;
     packet[1] = id;
-    return write_packet_tcp_secure_connection(logger, &con->con, packet, sizeof(packet), true);
+    return tcp_client_write_packet(logger, con, packet, sizeof(packet), true);
 }
 
 /**
@@ -556,7 +596,7 @@ static int tcp_send_ping_request(const Logger *logger, TCP_Client_Connection *co
     uint8_t packet[1 + sizeof(uint64_t)];
     packet[0] = TCP_PACKET_PING;
     memcpy(packet + 1, &con->ping_request_id, sizeof(uint64_t));
-    const int ret = write_packet_tcp_secure_connection(logger, &con->con, packet, sizeof(packet), true);
+    const int ret = tcp_client_write_packet(logger, con, packet, sizeof(packet), true);
 
     if (ret == 1) {
         con->ping_request_id = 0;
@@ -579,7 +619,7 @@ static int tcp_send_ping_response(const Logger *logger, TCP_Client_Connection *c
     uint8_t packet[1 + sizeof(uint64_t)];
     packet[0] = TCP_PACKET_PONG;
     memcpy(packet + 1, &con->ping_response_id, sizeof(uint64_t));
-    const int ret = write_packet_tcp_secure_connection(logger, &con->con, packet, sizeof(packet), true);
+    const int ret = tcp_client_write_packet(logger, con, packet, sizeof(packet), true);
 
     if (ret == 1) {
         con->ping_response_id = 0;
@@ -620,7 +660,7 @@ int send_onion_request(const Logger *logger, TCP_Client_Connection *con, const u
     VLA(uint8_t, packet, packet_size);
     packet[0] = TCP_PACKET_ONION_REQUEST;
     memcpy(packet + 1, data, length);
-    return write_packet_tcp_secure_connection(logger, &con->con, packet, packet_size, false);
+    return tcp_client_write_packet(logger, con, packet, packet_size, false);
 }
 
 void onion_response_handler(TCP_Client_Connection *con, tcp_onion_response_cb *onion_callback, void *object)
@@ -648,7 +688,7 @@ int send_forward_request_tcp(const Logger *logger, TCP_Client_Connection *con, c
     }
 
     memcpy(packet + 1 + ipport_length, data, length);
-    return write_packet_tcp_secure_connection(logger, &con->con, packet, 1 + ipport_length + length, false);
+    return tcp_client_write_packet(logger, con, packet, 1 + ipport_length + length, false);
 }
 
 void forwarding_handler(TCP_Client_Connection *con, forwarded_response_cb *forwarded_response_callback, void *object)
@@ -657,9 +697,31 @@ void forwarding_handler(TCP_Client_Connection *con, forwarded_response_cb *forwa
     con->forwarded_response_callback_object = object;
 }
 
+/** @brief Flush pending outgoing writes on EV_WRITE, and stop watching closed sockets. */
+static void handle_tcp_client_event(void *_Nonnull obj, uint32_t key, Ev_Events events)
+{
+    TCP_Client_Connection *conn = (TCP_Client_Connection *)obj;
+
+    if ((events & EV_ERROR) != 0) {
+        ev_del(conn->ev, conn->watch);
+        conn->watch = nullptr;
+        return;
+    }
+
+    if ((events & EV_WRITE) != 0 && conn->status != TCP_CLIENT_DISCONNECTED
+            && tcp_client_has_pending_write(conn)) {
+        if (send_pending_data(conn->logger, &conn->con) == -2) {
+            ev_mod(conn->ev, conn->watch, EV_READ, 0);
+            return;
+        }
+
+        tcp_client_update_watch(conn);
+    }
+}
+
 /** Create new TCP connection to ip_port/public_key */
 TCP_Client_Connection *new_tcp_connection(
-    const Logger *logger, const Memory *mem, const Mono_Time *mono_time, const Random *rng, const Network *ns,
+    const Logger *logger, const Memory *mem, const Mono_Time *mono_time, const Random *rng, const Network *ns, Ev *ev,
     const IP_Port *ip_port, const uint8_t *public_key, const uint8_t *self_public_key, const uint8_t *self_secret_key,
     const TCP_Proxy_Info *proxy_info, Net_Profile *net_profile)
 {
@@ -668,6 +730,7 @@ TCP_Client_Connection *new_tcp_connection(
     assert(mono_time != nullptr);
     assert(rng != nullptr);
     assert(ns != nullptr);
+    assert(ev != nullptr);
 
     if (ip_port->ip.type != IP_TYPE_V4 && ip_port->ip.type != IP_TYPE_V6) {
         LOGGER_ERROR(logger, "Invalid IP type: %d", (int)ip_port->ip.type);
@@ -729,6 +792,8 @@ TCP_Client_Connection *new_tcp_connection(
     temp->con.sock = sock;
     temp->con.ip_port = *ip_port;
     temp->con.net_profile = net_profile;
+    temp->logger = logger;
+    temp->ev = ev;
     memcpy(temp->public_key, public_key, CRYPTO_PUBLIC_KEY_SIZE);
     memcpy(temp->self_public_key, self_public_key, CRYPTO_PUBLIC_KEY_SIZE);
     if (encrypt_precompute(temp->public_key, self_secret_key, temp->con.shared_key) != 0) {
@@ -769,6 +834,15 @@ TCP_Client_Connection *new_tcp_connection(
 
     // We don't need to wait if we have no network.
     temp->kill_at = err == NET_ERR_CONNECT_FAILED ? 0 : mono_time_get(mono_time) + TCP_CONNECTION_TIMEOUT;
+
+    const Ev_Events events = (Ev_Events)(tcp_client_has_pending_write(temp) ? (EV_READ | EV_WRITE) : EV_READ);
+    temp->watch = ev_add(ev, sock, events, handle_tcp_client_event, temp, 0);
+
+    if (temp->watch == nullptr) {
+        LOGGER_ERROR(logger, "Failed to watch the TCP socket");
+        kill_tcp_connection(temp);
+        return nullptr;
+    }
 
     return temp;
 }
@@ -969,8 +1043,7 @@ static int handle_tcp_client_packet(const Logger *_Nonnull logger, TCP_Client_Co
 static bool tcp_process_packet(const Logger *_Nonnull logger, TCP_Client_Connection *_Nonnull conn, void *_Nullable userdata)
 {
     uint8_t packet[MAX_PACKET_SIZE];
-    const int len = read_packet_tcp_secure_connection(logger, conn->con.mem, conn->con.ns, conn->con.sock, &conn->next_packet_length, conn->con.shared_key, conn->recv_nonce, packet, sizeof(packet),
-                    &conn->ip_port);
+    const int len = read_packet_tcp_secure_connection(logger, &conn->con, &conn->next_packet_length, conn->recv_nonce, packet, sizeof(packet));
 
     if (len == 0) {
         return false;
@@ -1093,10 +1166,9 @@ void do_tcp_connection(const Logger *logger, const Mono_Time *mono_time,
 
     if (tcp_connection->status == TCP_CLIENT_UNCONFIRMED) {
         uint8_t data[TCP_SERVER_HANDSHAKE_SIZE];
-        const TCP_Connection *con = &tcp_connection->con;
-        const int len = read_tcp_packet(logger, con->mem, con->ns, con->sock, data, sizeof(data), &con->ip_port);
+        const int len = read_tcp_packet(logger, &tcp_connection->con, data, sizeof(data));
 
-        if (sizeof(data) == len) {
+        if (len == sizeof(data)) {
             if (handle_handshake(tcp_connection, data) == 0) {
                 tcp_connection->kill_at = UINT64_MAX;
                 tcp_connection->status = TCP_CLIENT_CONFIRMED;
@@ -1104,6 +1176,9 @@ void do_tcp_connection(const Logger *logger, const Mono_Time *mono_time,
                 tcp_connection->kill_at = 0;
                 tcp_connection->status = TCP_CLIENT_DISCONNECTED;
             }
+        } else if (len != -1) {
+            tcp_connection->kill_at = 0;
+            tcp_connection->status = TCP_CLIENT_DISCONNECTED;
         }
     }
 
@@ -1114,6 +1189,8 @@ void do_tcp_connection(const Logger *logger, const Mono_Time *mono_time,
     if (tcp_connection->kill_at <= mono_time_get(mono_time)) {
         tcp_connection->status = TCP_CLIENT_DISCONNECTED;
     }
+
+    tcp_client_update_watch(tcp_connection);
 }
 
 /** Kill the TCP connection */
@@ -1125,7 +1202,9 @@ void kill_tcp_connection(TCP_Client_Connection *tcp_connection)
 
     const Memory *mem = tcp_connection->con.mem;
 
+    ev_del(tcp_connection->ev, tcp_connection->watch);
     wipe_priority_list(tcp_connection->con.mem, tcp_connection->con.priority_queue_start);
+    tcp_free_recv_partial(&tcp_connection->con);
     kill_sock(tcp_connection->con.ns, tcp_connection->con.sock);
     crypto_memzero(tcp_connection, sizeof(TCP_Client_Connection));
     mem_delete(mem, tcp_connection);

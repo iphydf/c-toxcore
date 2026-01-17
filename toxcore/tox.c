@@ -22,6 +22,7 @@
 #include "attributes.h"
 #include "ccompat.h"
 #include "crypto_core.h"
+#include "ev.h"
 #include "events/events_alloc.h"
 #include "friend_requests.h"
 #include "group.h"
@@ -34,6 +35,7 @@
 #include "net_crypto.h"
 #include "network.h"
 #include "onion_client.h"
+#include "os_event.h"
 #include "state.h"
 #include "tox_event_struct.h"
 #include "tox_events.h"
@@ -81,11 +83,6 @@ static_assert(TOX_MAX_CUSTOM_PACKET_SIZE == MAX_GC_CUSTOM_LOSSLESS_PACKET_SIZE,
 static_assert(TOX_MAX_CUSTOM_PACKET_SIZE == MAX_CRYPTO_DATA_SIZE,
               "TOX_MAX_CUSTOM_PACKET_SIZE is assumed to be equal to MAX_CRYPTO_DATA_SIZE");
 
-struct Tox_Userdata {
-    Tox *_Nonnull tox;
-    Tox_Events_State *_Nonnull state;
-};
-
 static logger_cb tox_log_handler;
 static void tox_log_handler(void *context, Logger_Level level, const char *file, uint32_t line, const char *func,
                             const char *message, void *userdata)
@@ -100,322 +97,287 @@ static void tox_log_handler(void *context, Logger_Level level, const char *file,
 static m_self_connection_status_cb tox_self_connection_status_handler;
 static void tox_self_connection_status_handler(Messenger *m, Onion_Connection_Status connection_status, void *user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
-    tox_events_handle_self_connection_status((Tox_Connection)connection_status, tox_data->state);
+    tox_events_handle_self_connection_status((Tox_Connection)connection_status, m->events_state);
 }
 
 static m_friend_name_cb tox_friend_name_handler;
 static void tox_friend_name_handler(Messenger *m, uint32_t friend_number, const uint8_t *name, size_t length,
                                     void *user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
-    tox_events_handle_friend_name(friend_number, name, length, tox_data->state);
+    tox_events_handle_friend_name(friend_number, name, length, m->events_state);
 }
 
 static m_friend_status_message_cb tox_friend_status_message_handler;
 static void tox_friend_status_message_handler(Messenger *m, uint32_t friend_number, const uint8_t *message,
         size_t length, void *user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
-    tox_events_handle_friend_status_message(friend_number, message, length, tox_data->state);
+    tox_events_handle_friend_status_message(friend_number, message, length, m->events_state);
 }
 
 static m_friend_status_cb tox_friend_status_handler;
 static void tox_friend_status_handler(Messenger *m, uint32_t friend_number, unsigned int status, void *user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
-    tox_events_handle_friend_status(friend_number, (Tox_User_Status)status, tox_data->state);
+    tox_events_handle_friend_status(friend_number, (Tox_User_Status)status, m->events_state);
 }
 
 static m_friend_connection_status_cb tox_friend_connection_status_handler;
 static void tox_friend_connection_status_handler(Messenger *m, uint32_t friend_number, unsigned int connection_status,
         void *user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
-    tox_events_handle_friend_connection_status(friend_number, (Tox_Connection)connection_status, tox_data->state);
+    tox_events_handle_friend_connection_status(friend_number, (Tox_Connection)connection_status, m->events_state);
 }
 
 static m_friend_typing_cb tox_friend_typing_handler;
 static void tox_friend_typing_handler(Messenger *m, uint32_t friend_number, bool is_typing, void *user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
-    tox_events_handle_friend_typing(friend_number, is_typing, tox_data->state);
+    tox_events_handle_friend_typing(friend_number, is_typing, m->events_state);
 }
 
 static m_friend_read_receipt_cb tox_friend_read_receipt_handler;
 static void tox_friend_read_receipt_handler(Messenger *m, uint32_t friend_number, uint32_t message_id, void *user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
-    tox_events_handle_friend_read_receipt(friend_number, message_id, tox_data->state);
+    tox_events_handle_friend_read_receipt(friend_number, message_id, m->events_state);
 }
 
 static m_friend_request_cb tox_friend_request_handler;
 static void tox_friend_request_handler(Messenger *m, const Tox_Public_Key public_key, const uint8_t *message, size_t length,
                                        void *user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
-    tox_events_handle_friend_request(public_key, message, length, tox_data->state);
+    tox_events_handle_friend_request(public_key, message, length, m->events_state);
 }
 
 static m_friend_message_cb tox_friend_message_handler;
 static void tox_friend_message_handler(Messenger *m, uint32_t friend_number, unsigned int message_type,
                                        const uint8_t *message, size_t length, void *user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
     tox_events_handle_friend_message(friend_number, (Tox_Message_Type)message_type, message, length,
-                                     tox_data->state);
+                                     m->events_state);
 }
 
 static m_file_recv_control_cb tox_file_recv_control_handler;
 static void tox_file_recv_control_handler(Messenger *m, uint32_t friend_number, uint32_t file_number,
         unsigned int control, void *user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
     tox_events_handle_file_recv_control(friend_number, file_number, (Tox_File_Control)control,
-                                        tox_data->state);
+                                        m->events_state);
 }
 
 static m_file_chunk_request_cb tox_file_chunk_request_handler;
 static void tox_file_chunk_request_handler(Messenger *m, uint32_t friend_number, uint32_t file_number,
         uint64_t position, size_t length, void *user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
     tox_events_handle_file_chunk_request(friend_number, file_number, position, length,
-                                         tox_data->state);
+                                         m->events_state);
 }
 
 static m_file_recv_cb tox_file_recv_handler;
 static void tox_file_recv_handler(Messenger *m, uint32_t friend_number, uint32_t file_number, uint32_t kind,
                                   uint64_t file_size, const uint8_t *filename, size_t filename_length, void *user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
     tox_events_handle_file_recv(friend_number, file_number, kind, file_size, filename, filename_length,
-                                tox_data->state);
+                                m->events_state);
 }
 
 static m_file_recv_chunk_cb tox_file_recv_chunk_handler;
 static void tox_file_recv_chunk_handler(Messenger *m, uint32_t friend_number, uint32_t file_number, uint64_t position,
                                         const uint8_t *data, size_t length, void *user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
     tox_events_handle_file_recv_chunk(friend_number, file_number, position, data, length,
-                                      tox_data->state);
+                                      m->events_state);
 }
 
 static g_conference_invite_cb tox_conference_invite_handler;
 static void tox_conference_invite_handler(Messenger *m, uint32_t friend_number, int type, const uint8_t *cookie,
         size_t length, void *user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
     tox_events_handle_conference_invite(friend_number, (Tox_Conference_Type)type, cookie, length,
-                                        tox_data->state);
+                                        m->events_state);
 }
 
 static g_conference_connected_cb tox_conference_connected_handler;
 static void tox_conference_connected_handler(Messenger *m, uint32_t conference_number, void *user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
-    tox_events_handle_conference_connected(conference_number, tox_data->state);
+    tox_events_handle_conference_connected(conference_number, m->events_state);
 }
 
 static g_conference_message_cb tox_conference_message_handler;
 static void tox_conference_message_handler(Messenger *m, uint32_t conference_number, uint32_t peer_number, int type,
         const uint8_t *message, size_t length, void *user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
     tox_events_handle_conference_message(conference_number, peer_number, (Tox_Message_Type)type,
-                                         message, length, tox_data->state);
+                                         message, length, m->events_state);
 }
 
 static title_cb tox_conference_title_handler;
 static void tox_conference_title_handler(Messenger *m, uint32_t conference_number, uint32_t peer_number,
         const uint8_t *title, size_t length, void *user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
-    tox_events_handle_conference_title(conference_number, peer_number, title, length, tox_data->state);
+    tox_events_handle_conference_title(conference_number, peer_number, title, length, m->events_state);
 }
 
 static peer_name_cb tox_conference_peer_name_handler;
 static void tox_conference_peer_name_handler(Messenger *m, uint32_t conference_number, uint32_t peer_number,
         const uint8_t *name, size_t length, void *user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
-    tox_events_handle_conference_peer_name(conference_number, peer_number, name, length, tox_data->state);
+    tox_events_handle_conference_peer_name(conference_number, peer_number, name, length, m->events_state);
 }
 
 static peer_list_changed_cb tox_conference_peer_list_changed_handler;
 static void tox_conference_peer_list_changed_handler(Messenger *m, uint32_t conference_number, void *user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
-    tox_events_handle_conference_peer_list_changed(conference_number, tox_data->state);
+    tox_events_handle_conference_peer_list_changed(conference_number, m->events_state);
 }
 
 static dht_nodes_response_cb tox_dht_nodes_response_handler;
-static void tox_dht_nodes_response_handler(const DHT *dht, const Node_format *node, void *user_data)
+static void tox_dht_nodes_response_handler(void *object, const DHT *dht, const Node_format *node, void *user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
+    Tox *tox = (Tox *)object;
+
+    if (tox == nullptr) {
+        return;
+    }
 
     Ip_Ntoa ip_str;
     net_ip_ntoa(&node->ip_port.ip, &ip_str);
 
     tox_events_handle_dht_nodes_response(node->public_key, ip_str.buf, ip_str.length,
-                                         net_ntohs(node->ip_port.port), tox_data->state);
+                                         net_ntohs(node->ip_port.port), &tox->events_state);
 }
 
 static m_friend_lossy_packet_cb tox_friend_lossy_packet_handler;
 static void tox_friend_lossy_packet_handler(Messenger *m, uint32_t friend_number, uint8_t packet_id,
         const uint8_t *data, size_t length, void *user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
-    tox_events_handle_friend_lossy_packet(friend_number, data, length, tox_data->state);
+    tox_events_handle_friend_lossy_packet(friend_number, data, length, m->events_state);
 }
 
 static m_friend_lossless_packet_cb tox_friend_lossless_packet_handler;
 static void tox_friend_lossless_packet_handler(Messenger *m, uint32_t friend_number, uint8_t packet_id,
         const uint8_t *data, size_t length, void *user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
-    tox_events_handle_friend_lossless_packet(friend_number, data, length, tox_data->state);
+    tox_events_handle_friend_lossless_packet(friend_number, data, length, m->events_state);
 }
 
 static void tox_group_peer_name_handler(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id peer_id,
                                         const uint8_t *_Nonnull name, size_t length, void *_Nullable user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
     tox_events_handle_group_peer_name(group_number, gc_peer_id_to_int(peer_id), name, length,
-                                      tox_data->state);
+                                      m->events_state);
 }
 
 static void tox_group_peer_status_handler(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id peer_id,
         unsigned int status, void *_Nullable user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
     tox_events_handle_group_peer_status(group_number, gc_peer_id_to_int(peer_id),
-                                        (Tox_User_Status)status, tox_data->state);
+                                        (Tox_User_Status)status, m->events_state);
 }
 
 static void tox_group_topic_handler(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id peer_id, const uint8_t *_Nonnull topic,
                                     size_t length, void *_Nullable user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
-    tox_events_handle_group_topic(group_number, gc_peer_id_to_int(peer_id), topic, length, tox_data->state);
+    tox_events_handle_group_topic(group_number, gc_peer_id_to_int(peer_id), topic, length, m->events_state);
 }
 
 static void tox_group_topic_lock_handler(const Messenger *_Nonnull m, uint32_t group_number, unsigned int topic_lock,
         void *_Nullable user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
     tox_events_handle_group_topic_lock(group_number, (Tox_Group_Topic_Lock)topic_lock,
-                                       tox_data->state);
+                                       m->events_state);
 }
 
 static void tox_group_voice_state_handler(const Messenger *_Nonnull m, uint32_t group_number, unsigned int voice_state,
         void *_Nullable user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
     tox_events_handle_group_voice_state(group_number, (Tox_Group_Voice_State)voice_state,
-                                        tox_data->state);
+                                        m->events_state);
 }
 
 static void tox_group_peer_limit_handler(const Messenger *_Nonnull m, uint32_t group_number, uint32_t peer_limit,
         void *_Nullable user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
-    tox_events_handle_group_peer_limit(group_number, peer_limit, tox_data->state);
+    tox_events_handle_group_peer_limit(group_number, peer_limit, m->events_state);
 }
 
 static void tox_group_privacy_state_handler(const Messenger *_Nonnull m, uint32_t group_number, unsigned int privacy_state,
         void *_Nullable user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
     tox_events_handle_group_privacy_state(group_number, (Tox_Group_Privacy_State)privacy_state,
-                                          tox_data->state);
+                                          m->events_state);
 }
 
 static void tox_group_password_handler(const Messenger *_Nonnull m, uint32_t group_number, const uint8_t *_Nullable password,
                                        size_t length, void *_Nullable user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
-    tox_events_handle_group_password(group_number, password, length, tox_data->state);
+    tox_events_handle_group_password(group_number, password, length, m->events_state);
 }
 
 static void tox_group_message_handler(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id peer_id, unsigned int type,
                                       const uint8_t *_Nonnull message, size_t length, Tox_Group_Message_Id message_id, void *_Nullable user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
     tox_events_handle_group_message(group_number, gc_peer_id_to_int(peer_id), (Tox_Message_Type)type, message,
-                                    length, message_id, tox_data->state);
+                                    length, message_id, m->events_state);
 }
 
 static void tox_group_private_message_handler(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id peer_id,
         unsigned int type, const uint8_t *_Nonnull message, size_t length, Tox_Group_Message_Id message_id, void *_Nullable user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
     tox_events_handle_group_private_message(group_number, gc_peer_id_to_int(peer_id), (Tox_Message_Type)type,
-                                            message, length, message_id, tox_data->state);
+                                            message, length, message_id, m->events_state);
 }
 
 static void tox_group_custom_packet_handler(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id peer_id,
         const uint8_t *_Nonnull data, size_t length, void *_Nullable user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
     tox_events_handle_group_custom_packet(group_number, gc_peer_id_to_int(peer_id), data, length,
-                                          tox_data->state);
+                                          m->events_state);
 }
 
 static void tox_group_custom_private_packet_handler(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id peer_id,
         const uint8_t *_Nonnull data, size_t length, void *_Nullable user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
     tox_events_handle_group_custom_private_packet(group_number, gc_peer_id_to_int(peer_id), data, length,
-            tox_data->state);
+            m->events_state);
 }
 
 static void tox_group_invite_handler(const Messenger *_Nonnull m, uint32_t friend_number, const uint8_t *_Nonnull invite_data,
                                      size_t length, const uint8_t *_Nonnull group_name, size_t group_name_length, void *_Nullable user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
     tox_events_handle_group_invite(friend_number, invite_data, length, group_name, group_name_length,
-                                   tox_data->state);
+                                   m->events_state);
 }
 
 static void tox_group_peer_join_handler(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id peer_id, void *_Nullable user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
-    tox_events_handle_group_peer_join(group_number, gc_peer_id_to_int(peer_id), tox_data->state);
+    tox_events_handle_group_peer_join(group_number, gc_peer_id_to_int(peer_id), m->events_state);
 }
 
 static void tox_group_peer_exit_handler(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id peer_id,
                                         unsigned int exit_type, const uint8_t *_Nonnull name, size_t name_length,
                                         const uint8_t *_Nullable part_message, size_t length, void *_Nullable user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
     tox_events_handle_group_peer_exit(group_number, gc_peer_id_to_int(peer_id),
                                       (Tox_Group_Exit_Type)exit_type, name, name_length,
-                                      part_message, length, tox_data->state);
+                                      part_message, length, m->events_state);
 }
 
 static void tox_group_self_join_handler(const Messenger *_Nonnull m, uint32_t group_number, void *_Nullable user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
-    tox_events_handle_group_self_join(group_number, tox_data->state);
+    tox_events_handle_group_self_join(group_number, m->events_state);
 }
 
 static void tox_group_join_fail_handler(const Messenger *_Nonnull m, uint32_t group_number, unsigned int fail_type,
                                         void *_Nullable user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
     tox_events_handle_group_join_fail(group_number, (Tox_Group_Join_Fail)fail_type,
-                                      tox_data->state);
+                                      m->events_state);
 }
 
 static void tox_group_moderation_handler(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id source_peer_number,
         GC_Peer_Id target_peer_number, unsigned int mod_type, void *_Nullable user_data)
 {
-    struct Tox_Userdata *tox_data = (struct Tox_Userdata *)user_data;
     tox_events_handle_group_moderation(group_number,
                                        gc_peer_id_to_int(source_peer_number), gc_peer_id_to_int(target_peer_number),
-                                       (Tox_Group_Mod_Event)mod_type, tox_data->state);
+                                       (Tox_Group_Mod_Event)mod_type, m->events_state);
 }
 
 bool tox_version_is_compatible(uint32_t major, uint32_t minor, uint32_t patch)
@@ -614,9 +576,24 @@ static Tox *_Nullable tox_new_system(const struct Tox_Options *_Nullable options
 
     tox->sys = *sys;
 
+    Ev *ev = sys->ev_backend != nullptr
+             ? ev_new(mem, sys->ev_backend->funcs, sys->ev_backend->self)
+             : os_event_new(mem, tox->log);
+
+    if (ev == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_NEW_MALLOC);
+        logger_kill(tox->log);
+        mem_delete(mem, tox);
+        tox_options_free(default_options);
+        return nullptr;
+    }
+
+    tox->ev = ev;
+
     if (m_options.proxy_info.proxy_type != TCP_PROXY_NONE) {
         if (tox_options_get_proxy_port(opts) == 0) {
             SET_ERROR_PARAMETER(error, TOX_ERR_NEW_PROXY_BAD_PORT);
+            ev_kill(tox->ev);
             logger_kill(tox->log);
             mem_delete(mem, tox);
             tox_options_free(default_options);
@@ -636,6 +613,7 @@ static Tox *_Nullable tox_new_system(const struct Tox_Options *_Nullable options
                 || !addr_resolve_or_parse_ip(ns, mem, proxy_host, &m_options.proxy_info.ip_port.ip, nullptr, dns_enabled)) {
             SET_ERROR_PARAMETER(error, TOX_ERR_NEW_PROXY_BAD_HOST);
             // TODO(irungentoo): TOX_ERR_NEW_PROXY_NOT_FOUND if domain.
+            ev_kill(tox->ev);
             logger_kill(tox->log);
             mem_delete(mem, tox);
             tox_options_free(default_options);
@@ -652,6 +630,7 @@ static Tox *_Nullable tox_new_system(const struct Tox_Options *_Nullable options
 
     if (temp_mono_time == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_NEW_MALLOC);
+        ev_kill(tox->ev);
         logger_kill(tox->log);
         mem_delete(mem, tox);
         tox_options_free(default_options);
@@ -665,6 +644,7 @@ static Tox *_Nullable tox_new_system(const struct Tox_Options *_Nullable options
         if (mutex == nullptr) {
             SET_ERROR_PARAMETER(error, TOX_ERR_NEW_MALLOC);
             mono_time_free(mem, tox->mono_time);
+            ev_kill(tox->ev);
             logger_kill(tox->log);
             mem_delete(mem, tox);
             tox_options_free(default_options);
@@ -678,6 +658,7 @@ static Tox *_Nullable tox_new_system(const struct Tox_Options *_Nullable options
         tox->mutex = nullptr;
     }
 
+    m_options.ev = tox->ev;
     tox_lock(tox);
 
     Messenger_Error m_error;
@@ -705,6 +686,7 @@ static Tox *_Nullable tox_new_system(const struct Tox_Options *_Nullable options
         }
 
         mem_delete(mem, tox->mutex);
+        ev_kill(tox->ev);
         logger_kill(tox->log);
         mem_delete(mem, tox);
         tox_options_free(default_options);
@@ -725,6 +707,7 @@ static Tox *_Nullable tox_new_system(const struct Tox_Options *_Nullable options
         }
 
         mem_delete(mem, tox->mutex);
+        ev_kill(tox->ev);
         logger_kill(tox->log);
         mem_delete(mem, tox);
 
@@ -732,6 +715,8 @@ static Tox *_Nullable tox_new_system(const struct Tox_Options *_Nullable options
         tox_options_free(default_options);
         return nullptr;
     }
+
+    tox->m->events_state = &tox->events_state;
 
     if (load_savedata_tox
             && tox_load(tox, tox_options_get_savedata_data(opts), tox_options_get_savedata_length(opts)) == -1) {
@@ -746,6 +731,7 @@ static Tox *_Nullable tox_new_system(const struct Tox_Options *_Nullable options
         }
 
         mem_delete(mem, tox->mutex);
+        ev_kill(tox->ev);
         logger_kill(tox->log);
         mem_delete(mem, tox);
 
@@ -771,7 +757,7 @@ static Tox *_Nullable tox_new_system(const struct Tox_Options *_Nullable options
     callback_file_reqchunk(tox->m, tox_file_chunk_request_handler);
     callback_file_sendrequest(tox->m, tox_file_recv_handler);
     callback_file_data(tox->m, tox_file_recv_chunk_handler);
-    dht_callback_nodes_response(tox->m->dht, tox_dht_nodes_response_handler);
+    dht_callback_nodes_response(tox->m->dht, tox_dht_nodes_response_handler, tox);
     g_callback_group_invite(tox->m->conferences_object, tox_conference_invite_handler);
     g_callback_group_connected(tox->m->conferences_object, tox_conference_connected_handler);
     g_callback_group_message(tox->m->conferences_object, tox_conference_message_handler);
@@ -850,6 +836,7 @@ void tox_kill(Tox *tox)
     LOGGER_ASSERT(tox->m->log, tox->toxav_object == nullptr, "Attempted to kill tox while toxav is still alive");
     kill_groupchats(tox->m->conferences_object);
     kill_messenger(tox->m);
+    ev_kill(tox->ev);
     logger_kill(tox->log);
     mono_time_free(tox->sys.mem, tox->mono_time);
     tox_unlock(tox);
@@ -929,16 +916,22 @@ static int32_t resolve_bootstrap_node(Tox *_Nullable tox, const char *_Nullable 
     }
 
     const int32_t count = net_getipport(tox->sys.ns, tox->sys.mem, host, root, TOX_SOCK_DGRAM, tox->m->options.dns_enabled);
+    IP_Port *ips = *root;
+
+    if (count > 0) {
+        Ip_Ntoa buf;
+        LOGGER_DEBUG(tox->m->log, "net_getipport resolved '%s' to %s (count=%d)", host, net_ip_ntoa(&ips[0].ip, &buf), count);
+    }
 
     if (count < 1) {
         LOGGER_DEBUG(tox->m->log, "could not resolve bootstrap node '%s'", host);
-        net_freeipport(tox->sys.mem, *root);
+        net_freeipport(tox->sys.mem, ips);
         *root = nullptr;
         SET_ERROR_PARAMETER(error, TOX_ERR_BOOTSTRAP_BAD_HOST);
         return -1;
     }
 
-    assert(*root != nullptr);
+    assert(ips != nullptr);
     return count;
 }
 
@@ -1072,20 +1065,28 @@ uint32_t tox_iteration_interval(const Tox *tox)
     return ret;
 }
 
-Tox_Events *tox_iterate_internal(Tox *tox, Tox_Err_Events_Iterate *error)
+Tox_Events *tox_iterate_internal(Tox *tox, const Tox_Iterate_Options *options, Tox_Err_Events_Iterate *error)
 {
+    // The handlers need the current time too. After a wait, it has moved on again.
     mono_time_update(tox->mono_time);
 
-    Tox_Events_State state = {TOX_ERR_EVENTS_ITERATE_OK, tox->sys.mem, nullptr};
-    struct Tox_Userdata tox_data = {tox, &state};
-    do_messenger(tox->m, &tox_data);
-    do_groupchats(tox->m->conferences_object, &tox_data);
+    // Handles the sockets that have handlers (the TCP server's); do_messenger polls the others.
+    ev_run(tox->ev, tox_iterate_options_get_iterate_timeout_ms(options));
+
+    mono_time_update(tox->mono_time);
+
+    const Tox_Events_State state = {TOX_ERR_EVENTS_ITERATE_OK, tox->sys.mem, nullptr};
+    tox->events_state = state;
+    do_messenger(tox->m, nullptr);
+    do_groupchats(tox->m->conferences_object, nullptr);
 
     if (error != nullptr) {
-        *error = state.error;
+        *error = tox->events_state.error;
     }
 
-    return state.events;
+    Tox_Events *events = tox->events_state.events;
+    tox->events_state.events = nullptr;
+    return events;
 }
 
 void tox_iterate_with_options(Tox *tox, const Tox_Iterate_Options *options, void *user_data)
@@ -1093,7 +1094,7 @@ void tox_iterate_with_options(Tox *tox, const Tox_Iterate_Options *options, void
     assert(tox != nullptr);
     tox_lock(tox);
 
-    Tox_Events *events = tox_iterate_internal(tox, nullptr);
+    Tox_Events *events = tox_iterate_internal(tox, options, nullptr);
 
     if (events != nullptr) {
         tox_events_dispatch(tox, events, user_data);
@@ -4766,6 +4767,7 @@ const Tox_System *tox_get_system(const Tox *tox)
 
 struct Tox_Iterate_Options {
     bool fail_hard;
+    int32_t iterate_timeout_ms;
 };
 
 Tox_Iterate_Options *tox_iterate_options_new(Tox_Err_Iterate_Options_New *error)
@@ -4775,6 +4777,7 @@ Tox_Iterate_Options *tox_iterate_options_new(Tox_Err_Iterate_Options_New *error)
 
     if (options != nullptr) {
         options->fail_hard = false;
+        options->iterate_timeout_ms = 0;
 
         SET_ERROR_PARAMETER(error, TOX_ERR_ITERATE_OPTIONS_NEW_OK);
 
@@ -4801,4 +4804,16 @@ void tox_iterate_options_set_fail_hard(Tox_Iterate_Options *options, bool fail_h
 bool tox_iterate_options_get_fail_hard(const Tox_Iterate_Options *options)
 {
     return options == nullptr ? false : options->fail_hard;
+}
+
+void tox_iterate_options_set_iterate_timeout_ms(Tox_Iterate_Options *options, int32_t iterate_timeout_ms)
+{
+    if (options != nullptr) {
+        options->iterate_timeout_ms = iterate_timeout_ms;
+    }
+}
+
+int32_t tox_iterate_options_get_iterate_timeout_ms(const Tox_Iterate_Options *options)
+{
+    return options == nullptr ? 0 : options->iterate_timeout_ms;
 }

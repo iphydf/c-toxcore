@@ -296,13 +296,13 @@ static const char *_Nullable inet_ntop6(const struct in6_addr *_Nonnull addr, ch
     return buf;
 }
 
-static int inet_pton4(const char *_Nonnull addrString, struct in_addr *_Nonnull addrbuf)
+static int inet_pton4(const char *_Nonnull addr_string, struct in_addr *_Nonnull addrbuf)
 {
     struct sockaddr_in saddr = {0};
 
     INT len = sizeof(saddr);
 
-    if (WSAStringToAddressA((LPSTR)addrString, AF_INET, nullptr, (LPSOCKADDR)&saddr, &len)) {
+    if (WSAStringToAddressA((LPSTR)addr_string, AF_INET, nullptr, (LPSOCKADDR)&saddr, &len)) {
         return 0;
     }
 
@@ -311,13 +311,13 @@ static int inet_pton4(const char *_Nonnull addrString, struct in_addr *_Nonnull 
     return 1;
 }
 
-static int inet_pton6(const char *_Nonnull addrString, struct in6_addr *_Nonnull addrbuf)
+static int inet_pton6(const char *_Nonnull addr_string, struct in6_addr *_Nonnull addrbuf)
 {
     struct sockaddr_in6 saddr = {0};
 
     INT len = sizeof(saddr);
 
-    if (WSAStringToAddressA((LPSTR)addrString, AF_INET6, nullptr, (LPSOCKADDR)&saddr, &len)) {
+    if (WSAStringToAddressA((LPSTR)addr_string, AF_INET6, nullptr, (LPSOCKADDR)&saddr, &len)) {
         return 0;
     }
 
@@ -370,6 +370,11 @@ bool net_should_ignore_recv_error(int err)
 bool net_should_ignore_connect_error(int err)
 {
     return should_ignore_connect_error(err);
+}
+
+bool net_should_ignore_tcp_error(int err)
+{
+    return should_ignore_peek_error(err);
 }
 
 bool net_is_socket_lost(int err)

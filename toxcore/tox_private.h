@@ -29,6 +29,7 @@ typedef uint64_t tox_mono_time_cb(void *_Nullable user_data);
 typedef struct Random Random;
 typedef struct Network Network;
 typedef struct Memory Memory;
+typedef struct Ev_Backend Ev_Backend;
 
 typedef struct Tox_System {
     tox_mono_time_cb *_Nullable mono_time_callback;
@@ -38,6 +39,8 @@ typedef struct Tox_System {
     const Memory *_Nullable mem;
     /** Memory allocator for secrets. If null, `mem` is used. */
     const Memory *_Nullable secure_mem;
+    /** Without one, Tox uses the operating system's event loop. */
+    const Ev_Backend *_Nullable ev_backend;
 } Tox_System;
 
 Tox_System tox_default_system(void);
@@ -68,6 +71,7 @@ typedef struct Tox_Iterate_Options Tox_Iterate_Options;
  *
  * Default values:
  * - fail_hard: false
+ * - iterate_timeout_ms: 0
  *
  * @param error An error code. Will be set to OK on success.
  * @return A new options object or NULL on failure.
@@ -94,6 +98,27 @@ void tox_iterate_options_set_fail_hard(Tox_Iterate_Options *_Nonnull options, bo
 bool tox_iterate_options_get_fail_hard(const Tox_Iterate_Options *_Nullable options);
 
 /**
+ * Set the timeout in milliseconds for the iteration.
+ *
+ * 0: Non-blocking (default).
+ * Positive: Wait up to this many milliseconds for events.
+ * -1: Wait indefinitely.
+ *
+ * Only for a Tox used from 1 thread: the wait holds the Tox lock, so calls
+ * from other threads wait until it's over.
+ *
+ * Only a packet ends the wait early. Tox's own timers don't, so with a timeout
+ * longer than `tox_iteration_interval`, pings and resends are late, and with
+ * -1 an idle Tox may never return.
+ */
+void tox_iterate_options_set_iterate_timeout_ms(Tox_Iterate_Options *_Nonnull options, int32_t iterate_timeout_ms);
+
+/**
+ * Get the timeout in milliseconds for the iteration.
+ */
+int32_t tox_iterate_options_get_iterate_timeout_ms(const Tox_Iterate_Options *_Nullable options);
+
+/**
  * Run a single tox_iterate iteration with custom options.
  */
 void tox_iterate_with_options(
@@ -104,7 +129,7 @@ void tox_iterate_with_options(
 void tox_lock(const Tox *_Nonnull tox);
 void tox_unlock(const Tox *_Nonnull tox);
 
-Tox_Events *_Nullable tox_iterate_internal(Tox *_Nonnull tox, Tox_Err_Events_Iterate *_Nullable error);
+Tox_Events *_Nullable tox_iterate_internal(Tox *_Nonnull tox, const Tox_Iterate_Options *_Nullable options, Tox_Err_Events_Iterate *_Nullable error);
 
 /**
  * Set the callback for the `friend_lossy_packet` event for a specific packet

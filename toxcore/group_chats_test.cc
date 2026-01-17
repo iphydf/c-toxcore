@@ -24,6 +24,7 @@
 #include "bin_pack.h"
 #include "bin_unpack.h"
 #include "crypto_core.h"
+#include "ev.h"
 #include "group_announce.h"
 #include "group_common.h"
 #include "logger.h"
@@ -4577,6 +4578,142 @@ TEST_F(GroupReconnect, ImmediateDisconnectRejoinKeepsPendingDeleteOffNewTcpConn)
 
     join(members_[0]);
     EXPECT_TRUE(run_until([&]() { return sees_everyone(members_[0]); }, 30000));
+}
+
+TEST_F(GroupOverRelay, DisconnectedGroupRelayDoesNotBusyLoopIterate)
+{
+    Tox *alice = create_tox(false);
+    ASSERT_NE(alice, nullptr);
+    const uint32_t group_num = tox_group_new(alice, TOX_GROUP_PRIVACY_STATE_PRIVATE, kName,
+        sizeof(kName), kName, sizeof(kName), nullptr);
+    ASSERT_NE(group_num, UINT32_MAX);
+    const GC_Chat *chat = gc_get_group(alice->m->group_handler, group_num);
+    ASSERT_NE(chat, nullptr);
+
+    ASSERT_TRUE(run_until(
+        [&]() {
+            return chat->tcp_conn != nullptr && tcp_connected_relays_count(chat->tcp_conn) > 0;
+        },
+        60000));
+
+    ASSERT_TRUE(tox_group_disconnect(alice, group_num, nullptr));
+
+    std::unique_ptr<Tox_Iterate_Options, decltype(&tox_iterate_options_free)> iter_opts(
+        tox_iterate_options_new(nullptr), tox_iterate_options_free);
+    ASSERT_NE(iter_opts, nullptr);
+    tox_iterate_options_set_iterate_timeout_ms(iter_opts.get(), 50);
+
+    // Advance past TCP_PING_FREQUENCY (30s) so the relay pings all still-open client connections.
+    for (int i = 0; i < 180; ++i) {
+        sim_.advance_time(200);
+        tox_iterate(relay_, nullptr);
+        tox_iterate_with_options(alice, iter_opts.get(), nullptr);
+    }
+
+    // Drain any in-flight normal traffic on the main connection, then verify ev_run stays idle
+    // (no unread data left on a watched socket causing a waiting tox_iterate to busy-loop).
+    tox_iterate_with_options(alice, iter_opts.get(), nullptr);
+    int ready_wakeups = 0;
+    for (int i = 0; i < 5; ++i) {
+        if (ev_run(alice->ev, 50) > 0) {
+            ++ready_wakeups;
+        }
+        tox_iterate_with_options(alice, iter_opts.get(), nullptr);
+    }
+    EXPECT_EQ(ready_wakeups, 0);
+
+    // Rejoining afterwards must recreate chat->tcp_conn and reconnect to the relay.
+    uint8_t chat_id[TOX_GROUP_CHAT_ID_SIZE];
+    ASSERT_TRUE(tox_group_get_chat_id(alice, group_num, chat_id, nullptr));
+    ASSERT_EQ(tox_group_join(alice, chat_id, kName, sizeof(kName), nullptr, 0, nullptr), group_num);
+    EXPECT_TRUE(run_until(
+        [&]() {
+            return chat->tcp_conn != nullptr && tcp_connected_relays_count(chat->tcp_conn) > 0;
+        },
+        60000));
+}
+
+TEST_F(GroupOverRelay, ReentrantDisconnectFromTcpMessageCallbackDoesNotCrash)
+{
+    Tox *alice = create_tox(false);
+    Tox *bob = create_tox(false);
+    ASSERT_NE(alice, nullptr);
+    ASSERT_NE(bob, nullptr);
+    add_friends(alice, {bob});
+
+    const uint32_t ag = tox_group_new(alice, TOX_GROUP_PRIVACY_STATE_PUBLIC, kName, sizeof(kName),
+        kName, sizeof(kName), nullptr);
+    ASSERT_NE(ag, UINT32_MAX);
+    ASSERT_TRUE(tox_group_invite_friend(alice, ag, 0, nullptr));
+    ASSERT_TRUE(run_until(
+        [&]() {
+            return conn(alice, 1) != nullptr && conn(alice, 1)->confirmed
+                && conn(bob, 1) != nullptr && conn(bob, 1)->confirmed;
+        },
+        60000));
+
+    uint8_t chat_id[TOX_GROUP_CHAT_ID_SIZE];
+    ASSERT_TRUE(tox_group_get_chat_id(alice, ag, chat_id, nullptr));
+
+    GC_Chat *bob_chat = gc_get_group(bob->m->group_handler, 0);
+    ASSERT_NE(bob_chat, nullptr);
+
+    struct CallbackState {
+        bool disconnect_only = true;
+        bool triggered = false;
+    };
+    static CallbackState cb_state;
+    cb_state = {};
+
+    // Direct GC callback runs synchronously inside do_gc_tcp -> do_tcp_connections.
+    gc_callback_message(bob->m,
+        [](const Messenger *m, uint32_t group_number, GC_Peer_Id, unsigned int, const uint8_t *,
+            size_t, uint32_t, void *) {
+            cb_state.triggered = true;
+            GC_Chat *chat = gc_get_group(m->group_handler, group_number);
+            ASSERT_NE(chat, nullptr);
+            ASSERT_TRUE(gc_disconnect_from_group(m->group_handler, chat));
+            if (!cb_state.disconnect_only) {
+                ASSERT_EQ(gc_rejoin_group(m->group_handler, chat, nullptr, 0), 0);
+            }
+        });
+
+    // Force do_self_connection to evaluate announced_tcp_relay_changed if do_gc used stale state.
+    bob_chat->last_self_announce_check = 0;
+
+    Tox_Err_Group_Send_Message send_err = TOX_ERR_GROUP_SEND_MESSAGE_OK;
+    const uint8_t msg1[] = "disconnect";
+    tox_group_send_message(
+        alice, ag, TOX_MESSAGE_TYPE_NORMAL, msg1, sizeof(msg1) - 1, &send_err);
+    ASSERT_EQ(send_err, TOX_ERR_GROUP_SEND_MESSAGE_OK);
+
+    ASSERT_TRUE(run_until([&]() { return cb_state.triggered; }, 20000));
+    EXPECT_EQ(bob_chat->connection_state, CS_DISCONNECTED);
+    EXPECT_EQ(bob_chat->tcp_conn, nullptr);
+
+    // Wait for Alice to drop the disconnected peer before Bob rejoins.
+    run_until([&]() { return conn(alice, 1) == nullptr; }, 5000);
+
+    // Now rejoin and verify re-entrant disconnect + immediate rejoin from a TCP callback works.
+    ASSERT_EQ(tox_group_join(bob, chat_id, kName, sizeof(kName), nullptr, 0, nullptr), 0u);
+    ASSERT_TRUE(run_until(
+        [&]() {
+            return conn(alice, 1) != nullptr && conn(alice, 1)->confirmed
+                && conn(bob, 1) != nullptr && conn(bob, 1)->confirmed;
+        },
+        60000));
+
+    cb_state.disconnect_only = false;
+    cb_state.triggered = false;
+    const uint8_t msg2[] = "rejoin";
+    tox_group_send_message(
+        alice, ag, TOX_MESSAGE_TYPE_NORMAL, msg2, sizeof(msg2) - 1, &send_err);
+    ASSERT_EQ(send_err, TOX_ERR_GROUP_SEND_MESSAGE_OK);
+
+    ASSERT_TRUE(run_until([&]() { return cb_state.triggered; }, 20000));
+    EXPECT_NE(bob_chat->tcp_conn, nullptr);
+    EXPECT_TRUE(run_until(
+        [&]() { return conn(bob, 1) != nullptr && conn(bob, 1)->confirmed; }, 60000));
 }
 
 TEST(GroupRestoreValidation, UdpOnlyReloadPreservesNeverMetFlagEndToEnd)

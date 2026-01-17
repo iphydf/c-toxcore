@@ -2073,17 +2073,19 @@ static bool unpack_gc_sync_announce(GC_Chat *_Nonnull chat, const uint8_t *_Nonn
 
         uint32_t added_tcp_relays = 0;
 
-        for (uint8_t i = 0; i < announce.tcp_relays_count; ++i) {
-            const int add_tcp_result = add_tcp_relay_connection(chat->tcp_conn, new_gconn->tcp_connection_num,
-                                       &announce.tcp_relays[i].ip_port,
-                                       announce.tcp_relays[i].public_key);
+        if (chat->tcp_conn != nullptr) {
+            for (uint8_t i = 0; i < announce.tcp_relays_count; ++i) {
+                const int add_tcp_result = add_tcp_relay_connection(chat->tcp_conn, new_gconn->tcp_connection_num,
+                                           &announce.tcp_relays[i].ip_port,
+                                           announce.tcp_relays[i].public_key);
 
-            if (add_tcp_result == -1) {
-                continue;
-            }
+                if (add_tcp_result == -1) {
+                    continue;
+                }
 
-            if (gcc_save_tcp_relay(chat->rng, new_gconn, &announce.tcp_relays[i]) == 0) {
-                ++added_tcp_relays;
+                if (gcc_save_tcp_relay(chat->rng, new_gconn, &announce.tcp_relays[i]) == 0) {
+                    ++added_tcp_relays;
+                }
             }
         }
 
@@ -2509,9 +2511,11 @@ static bool send_gc_tcp_relays(const GC_Chat *_Nonnull chat, GC_Connection *_Non
 {
     uint8_t data[NUM_ONION_TCP_CONNECTIONS * PACKED_NODE_SIZE_IP6];
 
-    for (uint16_t i = 0; i < chat->num_own_relays; ++i) {
-        add_tcp_relay_connection(chat->tcp_conn, gconn->tcp_connection_num, &chat->own_relays[i].ip_port,
-                                 chat->own_relays[i].public_key);
+    if (chat->tcp_conn != nullptr) {
+        for (uint16_t i = 0; i < chat->num_own_relays; ++i) {
+            add_tcp_relay_connection(chat->tcp_conn, gconn->tcp_connection_num, &chat->own_relays[i].ip_port,
+                                     chat->own_relays[i].public_key);
+        }
     }
 
     const int nodes_len = pack_nodes(chat->log, data, sizeof(data), chat->own_relays, chat->num_own_relays);
@@ -2579,7 +2583,10 @@ static int handle_gc_tcp_relays(GC_Chat *_Nonnull chat, GC_Connection *_Nonnull 
     for (int i = 0; i < num_valid; ++i) {
         const Node_format *tcp_node = &valid_relays[i];
 
-        add_tcp_relay_connection(chat->tcp_conn, gconn->tcp_connection_num, &tcp_node->ip_port, tcp_node->public_key);
+        if (chat->tcp_conn != nullptr) {
+            add_tcp_relay_connection(chat->tcp_conn, gconn->tcp_connection_num, &tcp_node->ip_port, tcp_node->public_key);
+        }
+
         gcc_save_tcp_relay(chat->rng, gconn, tcp_node);
     }
 
@@ -6427,7 +6434,8 @@ static bool send_gc_handshake_packet(const GC_Chat *chat, GC_Connection *gconn, 
 
     // Send a TCP handshake if UDP fails, or if UDP succeeded last time but we never got a response
     if (gconn->tcp_relays_count > 0 && (ret != length || try_tcp_fallback)) {
-        if (send_packet_tcp_connection(chat->tcp_conn, gconn->tcp_connection_num, packet, (uint16_t)length) == -1) {
+        if (chat->tcp_conn == nullptr
+                || send_packet_tcp_connection(chat->tcp_conn, gconn->tcp_connection_num, packet, (uint16_t)length) == -1) {
             LOGGER_DEBUG(chat->log, "Send handshake packet failed. Type 0x%02x", request_type);
             return false;
         }
@@ -6468,8 +6476,9 @@ static bool send_gc_oob_handshake_request(const GC_Chat *chat, GC_Connection *gc
         return false;
     }
 
-    if (tcp_send_oob_packet_using_relay(chat->tcp_conn, gconn->oob_relay_pk, gconn->addr.public_key.enc,
-                                        packet, (uint16_t)length) != 0) {
+    if (chat->tcp_conn == nullptr
+            || tcp_send_oob_packet_using_relay(chat->tcp_conn, gconn->oob_relay_pk, gconn->addr.public_key.enc,
+                    packet, (uint16_t)length) != 0) {
         return false;
     }
 
@@ -6615,6 +6624,10 @@ static bool send_gc_next_session_response(const GC_Chat *_Nonnull chat, const GC
         return sendpacket(chat->net, ipp, packet, (uint16_t)length) == length;
     }
 
+    if (chat->tcp_conn == nullptr) {
+        return false;
+    }
+
     if (send_packet_tcp_connection(chat->tcp_conn, gconn->tcp_connection_num, packet, (uint16_t)length) == 0) {
         return true;
     }
@@ -6755,8 +6768,10 @@ static int handle_gc_handshake_request(GC_Chat *_Nonnull chat, const IP_Port *_N
     }
 
     if (nodes_count > 0) {
-        const int add_tcp_result = add_tcp_relay_connection(chat->tcp_conn, gconn->tcp_connection_num,
-                                   &node->ip_port, node->public_key);
+        const int add_tcp_result = chat->tcp_conn != nullptr
+                                   ? add_tcp_relay_connection(chat->tcp_conn, gconn->tcp_connection_num,
+                                           &node->ip_port, node->public_key)
+                                   : -1;
 
         if (add_tcp_result < 0 && is_new_peer && ipp == nullptr) {
             LOGGER_WARNING(chat->log, "Broken tcp relay for new peer");
@@ -7054,7 +7069,7 @@ static bool handle_gc_lossless_packet(const GC_Session *_Nonnull c, GC_Chat *_No
     }
 
     if (started_next_session) {
-        if (ipport_isset(&gconn->next_tcp_relay.ip_port)) {
+        if (chat->tcp_conn != nullptr && ipport_isset(&gconn->next_tcp_relay.ip_port)) {
             if (add_tcp_relay_connection(chat->tcp_conn, gconn->tcp_connection_num,
                                          &gconn->next_tcp_relay.ip_port, gconn->next_tcp_relay.public_key) == 0) {
                 gcc_save_tcp_relay(chat->rng, gconn, &gconn->next_tcp_relay);
@@ -7723,7 +7738,7 @@ int peer_add(GC_Chat *chat, const IP_Port *ipp, const uint8_t *public_key)
     const int peer_number = chat->numpeers;
     int tcp_connection_num = -1;
 
-    if (peer_number > 0) {  // we don't need a connection to ourself
+    if (peer_number > 0 && chat->tcp_conn != nullptr) {  // we don't need a connection to ourself
         tcp_connection_num = new_tcp_connection_to(chat->tcp_conn, public_key, 0);
 
         if (tcp_connection_num == -1) {
@@ -7736,7 +7751,7 @@ int peer_add(GC_Chat *chat, const IP_Port *ipp, const uint8_t *public_key)
     if (session_keys == nullptr) {
         LOGGER_ERROR(chat->log, "Failed to allocate memory for session keys");
 
-        if (tcp_connection_num != -1) {
+        if (chat->tcp_conn != nullptr && tcp_connection_num != -1) {
             kill_tcp_connection_to(chat->tcp_conn, tcp_connection_num);
         }
 
@@ -7748,7 +7763,7 @@ int peer_add(GC_Chat *chat, const IP_Port *ipp, const uint8_t *public_key)
     if (tmp_group == nullptr) {
         LOGGER_ERROR(chat->log, "Failed to allocate memory for group mem_vrealloc");
 
-        if (tcp_connection_num != -1) {
+        if (chat->tcp_conn != nullptr && tcp_connection_num != -1) {
             kill_tcp_connection_to(chat->tcp_conn, tcp_connection_num);
         }
 
@@ -7887,6 +7902,10 @@ static void do_peer_connections(const GC_Session *_Nonnull c, GC_Chat *_Nonnull 
         }
 
         gcc_check_recv_array(c, chat, gconn, i, userdata);   // may change peer numbers
+
+        if (!group_can_handle_packets(chat)) {
+            break;
+        }
     }
 }
 
@@ -8107,6 +8126,10 @@ static void do_new_connection_cooldown(GC_Chat *_Nonnull chat)
 
 static void connect_own_relays(GC_Chat *_Nonnull chat)
 {
+    if (chat->tcp_conn == nullptr) {
+        return;
+    }
+
     for (uint16_t i = 0; i < chat->num_own_relays; ++i) {
         add_tcp_relay_global(chat->tcp_conn, &chat->own_relays[i].ip_port, chat->own_relays[i].public_key);
     }
@@ -8130,7 +8153,7 @@ static void add_own_relay(GC_Chat *_Nonnull chat, const Node_format *_Nonnull re
         return;
     }
 
-    if (chat->own_relays_checks < OWN_RELAYS_MAX_CHECKS) {
+    if (chat->own_relays_checks < OWN_RELAYS_MAX_CHECKS || chat->tcp_conn == nullptr) {
         return;
     }
 
@@ -8148,6 +8171,10 @@ static void add_own_relay(GC_Chat *_Nonnull chat, const Node_format *_Nonnull re
  */
 static void do_own_relays(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat)
 {
+    if (chat->tcp_conn == nullptr) {
+        return;
+    }
+
     uint16_t num_connected = 0;
 
     for (uint16_t i = 0; i < chat->num_own_relays; ++i) {
@@ -8198,7 +8225,23 @@ static void do_gc_tcp(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat, void
         return;
     }
 
-    do_tcp_connections(chat->log, chat->tcp_conn, userdata);
+    TCP_Connections *const tcp_conn = chat->tcp_conn;
+    chat->polling_tcp_conn = tcp_conn;
+    do_tcp_connections(chat->log, tcp_conn, userdata);
+    chat->polling_tcp_conn = nullptr;
+
+    if (chat->tcp_conn != tcp_conn) {
+        kill_tcp_connections(tcp_conn);
+    }
+
+    if (chat->connection_state == CS_DISCONNECTED && chat->tcp_conn != nullptr) {
+        kill_tcp_connections(chat->tcp_conn);
+        chat->tcp_conn = nullptr;
+    }
+
+    if (!group_can_handle_packets(chat) || chat->tcp_conn == nullptr) {
+        return;
+    }
 
     for (uint32_t i = 1; i < chat->numpeers; ++i) {
         const GC_Connection *gconn = get_gc_connection(chat, i);
@@ -8236,6 +8279,10 @@ static uint16_t get_gc_self_announce_refresh_interval(const GC_Chat *_Nonnull ch
 /** @brief Return true if our last announcement doesn't have a relay that we're connected to. */
 static bool announced_tcp_relay_changed(const GC_Chat *_Nonnull chat)
 {
+    if (chat->tcp_conn == nullptr) {
+        return false;
+    }
+
     return !tcp_relay_is_valid(chat->tcp_conn, chat->announced_tcp_relay_pk)
            && tcp_connected_relays_count(chat->tcp_conn) > 0;
 }
@@ -8461,20 +8508,24 @@ void do_gc(GC_Session *c, void *userdata)
     for (uint32_t i = 0; i < c->chats_index; ++i) {
         GC_Chat *chat = &c->chats[i];
 
-        const GC_Conn_State state = chat->connection_state;
-
-        if (state == CS_NONE) {
+        if (chat->connection_state == CS_NONE) {
             continue;
         }
 
-        if (state == CS_LEAVING) {
+        if (chat->connection_state == CS_LEAVING) {
             do_leaving(c, chat, userdata);
             continue;
         }
 
-        if (state != CS_DISCONNECTED) {
+        if (group_can_handle_packets(chat)) {
             do_peer_connections(c, chat, userdata);
+        }
+
+        if (group_can_handle_packets(chat)) {
             do_gc_tcp(c, chat, userdata);
+        }
+
+        if (group_can_handle_packets(chat)) {
             do_handshakes(c, chat);
             do_self_connection(c, chat);
         }
@@ -8488,6 +8539,11 @@ void do_gc(GC_Session *c, void *userdata)
 
         do_new_connection_cooldown(chat);
         do_peer_delete(c, chat, userdata);
+
+        if (chat->connection_state == CS_DISCONNECTED && chat->tcp_conn != nullptr) {
+            kill_tcp_connections(chat->tcp_conn);
+            chat->tcp_conn = nullptr;
+        }
     }
 }
 
@@ -8558,6 +8614,10 @@ static int get_new_group_index(const Memory *_Nonnull mem, GC_Session *_Nonnull 
 /** Attempts to associate new TCP relays with our group connection. */
 static void add_tcp_relays_to_chat(const GC_Session *c, GC_Chat *chat)
 {
+    if (chat->tcp_conn == nullptr) {
+        return;
+    }
+
     const Messenger *m = c->messenger;
 
     const uint32_t num_relays = tcp_connections_count(nc_get_tcp_c(m->net_crypto));
@@ -8585,7 +8645,7 @@ static bool init_gc_tcp_connection(const GC_Session *_Nonnull c, GC_Chat *_Nonnu
 {
     const Messenger *m = c->messenger;
 
-    TCP_Connections *tcp_conn = new_tcp_connections(chat->log, chat->mem, chat->rng, m->ns, chat->mono_time, chat->secrets->self_secret_key.enc,
+    TCP_Connections *tcp_conn = new_tcp_connections(chat->log, chat->mem, chat->rng, m->ns, chat->mono_time, m->ev, chat->secrets->self_secret_key.enc,
                                 &m->options.proxy_info, c->tcp_np);
 
     if (tcp_conn == nullptr) {
@@ -8597,8 +8657,8 @@ static bool init_gc_tcp_connection(const GC_Session *_Nonnull c, GC_Chat *_Nonnu
 
     connect_own_relays(chat);
 
-    set_packet_tcp_connection_callback(chat->tcp_conn, &handle_gc_tcp_packet, c->messenger);
-    set_oob_packet_tcp_connection_callback(chat->tcp_conn, &handle_gc_tcp_oob_packet, c->messenger);
+    set_packet_tcp_connection_callback(tcp_conn, &handle_gc_tcp_packet, c->messenger);
+    set_oob_packet_tcp_connection_callback(tcp_conn, &handle_gc_tcp_oob_packet, c->messenger);
 
     return true;
 }
@@ -8755,7 +8815,7 @@ static size_t load_gc_peers(GC_Chat *chat, const GC_SavedPeerInfo *addrs, uint16
 
         int add_tcp_result = -1;
 
-        if (ipport_isset(&addrs[i].tcp_relay.ip_port)) {
+        if (chat->tcp_conn != nullptr && ipport_isset(&addrs[i].tcp_relay.ip_port)) {
             add_tcp_result = add_tcp_relay_connection(chat->tcp_conn, gconn->tcp_connection_num,
                              &addrs[i].tcp_relay.ip_port,
                              addrs[i].tcp_relay.public_key);
@@ -8859,14 +8919,14 @@ int gc_group_load(GC_Session *c, Bin_Unpack *bu)
 
     init_gc_moderation(chat);
 
+    if (chat->connection_state == CS_DISCONNECTED) {
+        return group_number;
+    }
+
     if (!init_gc_tcp_connection(c, chat)) {
         LOGGER_ERROR(chat->log, "Failed to init tcp connection");
         group_delete(c, chat);
         return -1;
-    }
-
-    if (chat->connection_state == CS_DISCONNECTED) {
-        return group_number;
     }
 
     if (is_public_chat(chat)) {
@@ -8986,7 +9046,9 @@ int gc_rejoin_group(GC_Session *c, GC_Chat *chat, const uint8_t *passwd, uint16_
             return -2;
         }
 
-        kill_tcp_connections(old_tcp_conn);
+        if (old_tcp_conn != chat->polling_tcp_conn) {
+            kill_tcp_connections(old_tcp_conn);
+        }
     }
 
     if (is_public_chat(chat)) {
@@ -9086,9 +9148,10 @@ bool gc_disconnect_from_group(const GC_Session *c, GC_Chat *chat)
         return false;
     }
 
+    const bool was_connected = group_can_handle_packets(chat);
     chat->connection_state = CS_DISCONNECTED;
 
-    if (!send_gc_broadcast_message(chat, nullptr, 0, GM_PEER_EXIT)) {
+    if (was_connected && !send_gc_broadcast_message(chat, nullptr, 0, GM_PEER_EXIT)) {
         LOGGER_DEBUG(chat->log, "Failed to broadcast group exit packet");
     }
 
@@ -9101,6 +9164,17 @@ bool gc_disconnect_from_group(const GC_Session *c, GC_Chat *chat)
 
     // We don't want to find any peers now.
     kill_group_friend_connection(c, chat);
+
+    // Close relay sockets so their EV_READ watches don't busy-loop waiting iterations while
+    // do_gc skips do_gc_tcp for CS_DISCONNECTED. gc_rejoin_group recreates chat->tcp_conn.
+    // Defer freeing while do_tcp_connections is polling this instance.
+    if (chat->tcp_conn != nullptr) {
+        if (chat->tcp_conn != chat->polling_tcp_conn) {
+            kill_tcp_connections(chat->tcp_conn);
+        }
+
+        chat->tcp_conn = nullptr;
+    }
 
     return true;
 }
@@ -9252,6 +9326,10 @@ static bool send_gc_invite_confirmed_packet(const Messenger *_Nonnull m, const G
  */
 static uint32_t add_gc_tcp_relays(const GC_Chat *_Nonnull chat, GC_Connection *_Nonnull gconn, const Node_format *_Nonnull tcp_relays, size_t num_nodes)
 {
+    if (chat->tcp_conn == nullptr) {
+        return 0;
+    }
+
     uint32_t relays_added = 0;
 
     for (size_t i = 0; i < num_nodes; ++i) {
@@ -9347,7 +9425,7 @@ int handle_gc_invite_confirmed_packet(const GC_Session *c, int friend_number, co
 
     GC_Chat *chat = gc_get_group_by_public_key(c, chat_id);
 
-    if (chat == nullptr) {
+    if (chat == nullptr || !group_can_handle_packets(chat)) {
         return -2;
     }
 
@@ -9627,7 +9705,11 @@ static void group_cleanup(const GC_Session *c, GC_Chat *chat)
     sanctions_list_cleanup(&chat->moderation);
 
     if (chat->tcp_conn != nullptr) {
-        kill_tcp_connections(chat->tcp_conn);
+        if (chat->tcp_conn != chat->polling_tcp_conn) {
+            kill_tcp_connections(chat->tcp_conn);
+        }
+
+        chat->tcp_conn = nullptr;
     }
 
     gcc_cleanup(chat);
@@ -9870,6 +9952,10 @@ static bool gc_handle_announce_response_callback(Onion_Client *onion_c, uint32_t
  */
 static uint32_t add_gc_tcp_relays_from_announce(const GC_Chat *_Nonnull chat, GC_Connection *_Nonnull gconn, const GC_Announce *_Nonnull announce)
 {
+    if (chat->tcp_conn == nullptr) {
+        return 0;
+    }
+
     uint32_t added_relays = 0;
 
     for (uint8_t j = 0; j < announce->tcp_relays_count; ++j) {

@@ -156,6 +156,7 @@ struct DHT {
     unsigned int num_to_bootstrap;
 
     dht_nodes_response_cb *_Nullable nodes_response_callback;
+    void *_Nullable nodes_response_callback_object;
 };
 
 const uint8_t *dht_friend_public_key(const DHT_Friend *dht_friend)
@@ -1584,7 +1585,7 @@ static int handle_nodes_response(void *_Nonnull object, const IP_Port *_Nonnull 
             returnedip_ports(dht, &plain_nodes[i].ip_port, plain_nodes[i].public_key, packet + 1);
 
             if (dht->nodes_response_callback != nullptr) {
-                dht->nodes_response_callback(dht, &plain_nodes[i], userdata);
+                dht->nodes_response_callback(dht->nodes_response_callback_object, dht, &plain_nodes[i], userdata);
             }
         }
     }
@@ -2641,9 +2642,10 @@ static int cryptopacket_handle(void *_Nonnull object, const IP_Port *_Nonnull so
     return 1;
 }
 
-void dht_callback_nodes_response(DHT *dht, dht_nodes_response_cb *function)
+void dht_callback_nodes_response(DHT *dht, dht_nodes_response_cb *function, void *object)
 {
     dht->nodes_response_callback = function;
+    dht->nodes_response_callback_object = object;
 }
 
 static int handle_lan_discovery(void *_Nonnull object, const IP_Port *_Nonnull source, const uint8_t *_Nonnull packet, uint16_t length,

@@ -154,6 +154,7 @@ int net_inet_pton6(const char *_Nonnull addr_string, IP6 *_Nonnull addrbuf);
 
 bool net_should_ignore_recv_error(int err);
 bool net_should_ignore_connect_error(int err);
+bool net_should_ignore_tcp_error(int err);
 
 /** @brief Check whether the system took our socket away.
  *
