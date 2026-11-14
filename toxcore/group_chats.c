@@ -55,6 +55,15 @@
 
 #define GC_SHARED_STATE_ENC_PACKET_SIZE (SIGNATURE_SIZE + GC_PACKED_SHARED_STATE_SIZE)
 
+/* Size of the nonce that is hashed with the chat ID in a group probe */
+#define GC_PROBE_NONCE_SIZE 32
+/* Size of the masked authentication block in a group probe: prober sig pk || signature */
+#define GC_PROBE_AUTH_SIZE (SIG_PUBLIC_KEY_SIZE + SIGNATURE_SIZE)
+/* Size of a signed group probe payload: nonce, hash, masked(prober sig pk || signature) */
+#define GC_PROBE_DATA_SIZE (GC_PROBE_NONCE_SIZE + CRYPTO_SHA256_SIZE + GC_PROBE_AUTH_SIZE)
+/* Size of the message signed by a group probe: chat_id || nonce || target_real_pk */
+#define GC_PROBE_SIGN_DATA_SIZE (CHAT_ID_SIZE + GC_PROBE_NONCE_SIZE + CRYPTO_PUBLIC_KEY_SIZE)
+
 /* Header information attached to all broadcast messages: broadcast_type */
 #define GC_BROADCAST_ENC_HEADER_SIZE 1
 
@@ -166,6 +175,7 @@ typedef enum Group_Sync_Flags {
 } Group_Sync_Flags;
 
 static bool self_gc_is_founder(const GC_Chat *_Nonnull chat);
+static bool chat_has_valid_chat_secret_key(const GC_Chat *_Nonnull chat);
 static bool group_number_valid(const GC_Session *_Nonnull c, int group_number);
 static int peer_update(const GC_Chat *_Nonnull chat, const GC_Peer *_Nonnull peer, uint32_t peer_number);
 static void group_delete(GC_Session *_Nonnull c, GC_Chat *_Nonnull chat);
@@ -953,6 +963,22 @@ static void saved_peers_remove_entry(GC_Chat *_Nonnull chat, const uint8_t *_Non
     };
 }
 
+/** @brief Removes any entries containing `public_key` from the timeout list. */
+static void timeout_list_remove_entry(GC_Chat *_Nonnull chat, const uint8_t public_key[_Nonnull ENC_PUBLIC_KEY_SIZE])
+{
+    for (size_t i = 0; i < MAX_GC_SAVED_TIMEOUTS; ++i) {
+        if (chat->timeout_list[i].last_seen != 0
+                && pk_equal(chat->timeout_list[i].addr.public_key, public_key)) {
+            chat->timeout_list[i] = (GC_TimedOutPeer) {
+                {{
+                        0
+                    }
+                }
+            };
+        }
+    }
+}
+
 /** @brief Returns the index of the first vacant entry in saved peers list.
  *
  * If `public_key` is non-null and already exists in the list, its index will be returned.
@@ -1222,7 +1248,8 @@ static void update_gc_peer_roles(GC_Chat *_Nonnull chat)
         }
 
         const uint8_t first_byte = gconn->addr.public_key.enc[0];
-        const bool is_founder = peer_is_founder(chat, i);
+        const bool is_founder = peer_is_founder(chat, i)
+                                && (!peer_number_is_self(i) || chat_has_valid_chat_secret_key(chat));
 
         if (is_founder) {
             chat->group[i].role = GR_FOUNDER;
@@ -1625,7 +1652,7 @@ static bool shared_state_sig_is_valid(const GC_Chat *_Nonnull chat)
  */
 static bool sign_gc_shared_state(GC_Chat *chat)
 {
-    if (!self_gc_is_founder(chat)) {
+    if (!self_gc_is_founder(chat) || !chat_has_valid_chat_secret_key(chat)) {
         LOGGER_ERROR(chat->log, "Failed to sign shared state (invalid permission)");
         return false;
     }
@@ -3743,18 +3770,20 @@ static int handle_gc_mod_list(const GC_Session *_Nonnull c, GC_Chat *_Nonnull ch
         return -1;
     }
 
-    // only the founder can modify the list; the founder can never be out of sync
-    if (self_gc_is_founder(chat)) {
+    // Only send the moderation event if the mod list changed, as sync packets
+    // send the same list again.
+    uint8_t old_hash[MOD_MODERATION_HASH_SIZE];
+    const bool had_hash = mod_list_make_hash(&chat->moderation, old_hash);
+
+    // Only the founder can modify the list, so the founder is only out of sync after
+    // restoring an older state whose mod list doesn't match the founder-signed hash.
+    if (self_gc_is_founder(chat) && had_hash
+            && memcmp(old_hash, chat->shared_state.mod_list_hash, MOD_MODERATION_HASH_SIZE) == 0) {
         return 0;
     }
 
     uint16_t num_mods;
     net_unpack_u16(data, &num_mods);
-
-    // Only send the moderation event if the mod list changed, as sync packets
-    // send the same list again.
-    uint8_t old_hash[MOD_MODERATION_HASH_SIZE];
-    const bool had_hash = mod_list_make_hash(&chat->moderation, old_hash);
 
     const int unpack_ret = validate_unpack_mod_list(chat, data + sizeof(uint16_t), length - sizeof(uint16_t), num_mods);
 
@@ -4705,6 +4734,31 @@ static bool handle_gc_topic_validate(const GC_Chat *_Nonnull chat, const GC_Peer
     return true;
 }
 
+static bool unpack_signed_gc_topic(const Logger *_Nonnull log, GC_TopicInfo *_Nonnull topic_info, const uint8_t *_Nonnull data,
+                                   uint16_t length)
+{
+    if (length < SIGNATURE_SIZE + GC_MIN_PACKED_TOPIC_INFO_SIZE) {
+        return false;
+    }
+
+    const uint16_t info_length = length - SIGNATURE_SIZE;
+
+    if (unpack_gc_topic_info(topic_info, data + SIGNATURE_SIZE, info_length) != info_length) {
+        LOGGER_WARNING(log, "failed to unpack topic");
+        return false;
+    }
+
+    const uint8_t *signature = data;
+
+    if (crypto_sign_verify_detached(signature, data + SIGNATURE_SIZE, info_length,
+                                    topic_info->public_sig_key) == -1) {
+        LOGGER_WARNING(log, "failed to verify topic signature");
+        return false;
+    }
+
+    return true;
+}
+
 /** @brief Handles a topic packet.
  *
  * Return 0 if packet is correctly handled.
@@ -4719,14 +4773,6 @@ static int handle_gc_topic(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat,
 
     const uint16_t old_checksum = chat->topic_info.checksum;
 
-    const uint16_t info_length = length - SIGNATURE_SIZE;
-    GC_TopicInfo topic_info;
-
-    if (unpack_gc_topic_info(&topic_info, data + SIGNATURE_SIZE, info_length) != info_length) {
-        LOGGER_WARNING(chat->log, "failed to unpack topic");
-        return 0;
-    }
-
     const uint8_t *signature = data;
 
     // We get most topics twice, because the founder sends them again.
@@ -4734,9 +4780,9 @@ static int handle_gc_topic(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat,
         return 0;
     }
 
-    if (crypto_sign_verify_detached(signature, data + SIGNATURE_SIZE, info_length,
-                                    topic_info.public_sig_key) == -1) {
-        LOGGER_WARNING(chat->log, "failed to verify topic signature");
+    GC_TopicInfo topic_info;
+
+    if (!unpack_signed_gc_topic(chat->log, &topic_info, data, length)) {
         return 0;
     }
 
@@ -7655,8 +7701,9 @@ static bool peer_delete(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat, ui
     assert(nick_length <= MAX_GC_NICK_SIZE);
     memcpy(nick, peer->nick, nick_length);
 
-    if (exit_info.exit_type == GC_EXIT_TYPE_KICKED) {
+    if (exit_info.exit_type == GC_EXIT_TYPE_KICKED || exit_info.exit_type == GC_EXIT_TYPE_NO_CALLBACK) {
         saved_peers_remove_entry(chat, gconn->addr.public_key.enc);
+        timeout_list_remove_entry(chat, gconn->addr.public_key.enc);
     }
 
     gcc_peer_cleanup(chat->mem, chat->secure_mem, gconn);
@@ -7920,10 +7967,100 @@ static void do_peer_connections(const GC_Session *_Nonnull c, GC_Chat *_Nonnull 
     }
 }
 
+static void make_gc_probe_hash(uint8_t hash[_Nonnull CRYPTO_SHA256_SIZE], const uint8_t chat_id[_Nonnull CHAT_ID_SIZE],
+                               const uint8_t nonce[_Nonnull GC_PROBE_NONCE_SIZE])
+{
+    uint8_t data[CHAT_ID_SIZE + GC_PROBE_NONCE_SIZE];
+    memcpy(data, chat_id, CHAT_ID_SIZE);
+    memcpy(data + CHAT_ID_SIZE, nonce, GC_PROBE_NONCE_SIZE);
+    crypto_sha256(hash, data, sizeof(data));
+}
+
+static void make_gc_probe_sign_data(uint8_t out[_Nonnull GC_PROBE_SIGN_DATA_SIZE],
+                                    const uint8_t chat_id[_Nonnull CHAT_ID_SIZE],
+                                    const uint8_t nonce[_Nonnull GC_PROBE_NONCE_SIZE],
+                                    const uint8_t target_real_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE])
+{
+    memcpy(out, chat_id, CHAT_ID_SIZE);
+    memcpy(out + CHAT_ID_SIZE, nonce, GC_PROBE_NONCE_SIZE);
+    memcpy(out + CHAT_ID_SIZE + GC_PROBE_NONCE_SIZE, target_real_pk, CRYPTO_PUBLIC_KEY_SIZE);
+}
+
+/** @brief XOR-masks or unmasks `prober_sig_pk || signature` using `chat_id` and `nonce`.
+ *
+ * Each 32-byte block `b` is XORed with SHA256(b || chat_id || nonce) so non-member
+ * friends who do not know `chat_id` cannot read `prober_sig_pk` or correlate probes.
+ */
+static void mask_gc_probe_payload(uint8_t payload[_Nonnull GC_PROBE_AUTH_SIZE],
+                                  const uint8_t chat_id[_Nonnull CHAT_ID_SIZE],
+                                  const uint8_t nonce[_Nonnull GC_PROBE_NONCE_SIZE])
+{
+    uint8_t input[1 + CHAT_ID_SIZE + GC_PROBE_NONCE_SIZE];
+    memcpy(input + 1, chat_id, CHAT_ID_SIZE);
+    memcpy(input + 1 + CHAT_ID_SIZE, nonce, GC_PROBE_NONCE_SIZE);
+
+    for (uint8_t b = 0; b < GC_PROBE_AUTH_SIZE / CRYPTO_SHA256_SIZE; ++b) {
+        input[0] = b;
+        uint8_t mask[CRYPTO_SHA256_SIZE];
+        crypto_sha256(mask, input, sizeof(input));
+
+        const size_t offset = (size_t)b * CRYPTO_SHA256_SIZE;
+
+        for (size_t i = 0; i < CRYPTO_SHA256_SIZE; ++i) {
+            payload[offset + i] ^= mask[i];
+        }
+    }
+}
+
+/** @brief Sends a signed group probe to all online friends.
+ *
+ * The probe contains a hash of the chat ID and a masked signature proving possession
+ * of our group member key, bound to each recipient's Tox public key so a friend
+ * cannot forward it to another friend or correlate probes without knowing the chat ID.
+ */
+static void probe_friends(const Messenger *_Nonnull m, const GC_Chat *_Nonnull chat)
+{
+    const uint8_t *chat_id = get_chat_id(&chat->chat_public_key);
+
+    for (uint32_t i = 0; i < m->numfriends; ++i) {
+        if (m->friendlist[i].status != FRIEND_ONLINE) {
+            continue;
+        }
+
+        uint8_t packet[2 + GC_PROBE_DATA_SIZE];
+        packet[0] = GP_FRIEND_INVITE;
+        packet[1] = GROUP_PROBE;
+
+        uint8_t *nonce = packet + 2;
+        uint8_t *hash = nonce + GC_PROBE_NONCE_SIZE;
+        uint8_t *auth = hash + CRYPTO_SHA256_SIZE;
+        uint8_t *prober_sig_pk = auth;
+        uint8_t *signature = auth + SIG_PUBLIC_KEY_SIZE;
+
+        random_bytes(chat->rng, nonce, GC_PROBE_NONCE_SIZE);
+        make_gc_probe_hash(hash, chat_id, nonce);
+        memcpy(prober_sig_pk, chat->self_public_key.sig, SIG_PUBLIC_KEY_SIZE);
+
+        uint8_t sign_data[GC_PROBE_SIGN_DATA_SIZE];
+        make_gc_probe_sign_data(sign_data, chat_id, nonce, m->friendlist[i].real_pk);
+
+        if (!crypto_signature_create(signature, sign_data, sizeof(sign_data),
+                                     get_sig_sk(&chat->secrets->self_secret_key))) {
+            continue;
+        }
+
+        mask_gc_probe_payload(auth, chat_id, nonce);
+
+        send_group_invite_packet(m, i, packet, sizeof(packet));
+    }
+}
+
 /** @brief Executes pending handshakes for peers.
  *
  * If our peerlist is empty we periodically try to
  * load peers from our saved peers list and initiate handshake requests with them.
+ * We also send a group probe to our friends, because a friend can be reached even
+ * if their address has changed.
  */
 #define LOAD_PEERS_TIMEOUT (GC_UNCONFIRMED_PEER_TIMEOUT + 10)
 static bool copy_friend_ip_port_to_gconn(const Messenger *_Nonnull m, int friend_number, GC_Connection *_Nonnull gconn);
@@ -7952,11 +8089,20 @@ static void do_handshakes(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat)
         send_pending_handshake(chat, gconn);
     }
 
+    if (chat->probe_friends && get_gc_confirmed_numpeers(chat) > 1) {
+        chat->probe_friends = false;
+    }
+
     if (chat->numpeers <= 1 || has_unconfirmed_password(chat)) {
         const uint64_t tm = mono_time_get(chat->mono_time);
 
         if (mono_time_is_timeout(chat->mono_time, chat->last_time_peers_loaded, LOAD_PEERS_TIMEOUT)) {
             load_gc_peers(chat, chat->saved_peers, GC_MAX_SAVED_PEERS);
+
+            if (chat->probe_friends || !is_public_chat(chat)) {
+                probe_friends(c->messenger, chat);
+            }
+
             chat->last_time_peers_loaded = tm;
         }
     }
@@ -8713,9 +8859,10 @@ static void init_gc_moderation(GC_Chat *_Nonnull chat)
     chat->moderation.mem = chat->mem;
 }
 
-static bool create_new_chat_ext_keypair(GC_Chat *_Nonnull chat);
+static bool create_new_chat_ext_keypair(GC_Chat *_Nonnull chat, const uint8_t seed[_Nullable EXT_KEY_SEED_SIZE]);
 
-static int create_new_group(const Memory *_Nonnull mem, GC_Session *_Nonnull c, const uint8_t *_Nonnull nick, size_t nick_length, bool founder, const Group_Privacy_State privacy_state)
+static int create_new_group(const Memory *_Nonnull mem, GC_Session *_Nonnull c, const uint8_t *_Nonnull nick, size_t nick_length, bool founder, const Group_Privacy_State privacy_state,
+                            const uint8_t self_seed[_Nullable EXT_KEY_SEED_SIZE])
 {
     if (nick == nullptr || nick_length == 0) {
         return -1;
@@ -8751,7 +8898,7 @@ static int create_new_group(const Memory *_Nonnull mem, GC_Session *_Nonnull c, 
     chat->friend_connection_id = -1;
     chat->inviter = -1;
 
-    if (!create_new_chat_ext_keypair(chat)) {
+    if (!create_new_chat_ext_keypair(chat, self_seed)) {
         LOGGER_ERROR(chat->log, "Failed to create extended keypair");
         group_delete(c, chat);
         return -1;
@@ -8969,7 +9116,7 @@ int gc_group_add(GC_Session *c, Group_Privacy_State privacy_state,
         return -2;
     }
 
-    const int group_number = create_new_group(c->messenger->mem, c, nick, nick_length, true, privacy_state);
+    const int group_number = create_new_group(c->messenger->mem, c, nick, nick_length, true, privacy_state, nullptr);
 
     if (group_number == -1) {
         return -3;
@@ -9117,7 +9264,7 @@ int gc_group_join(GC_Session *c, const uint8_t *chat_id, const uint8_t *nick, si
 
     delete_left_group(c, chat_id);
 
-    const int group_number = create_new_group(c->messenger->mem, c, nick, nick_length, false, GI_PUBLIC);
+    const int group_number = create_new_group(c->messenger->mem, c, nick, nick_length, false, GI_PUBLIC, nullptr);
 
     if (group_number == -1) {
         return -1;
@@ -9151,6 +9298,570 @@ int gc_group_join(GC_Session *c, const uint8_t *chat_id, const uint8_t *nick, si
     update_gc_peer_roles(chat);
 
     return group_number;
+}
+
+#define GC_MOD_LIST_PACKET_MAX_SIZE (sizeof(uint16_t) + MOD_MAX_NUM_MODERATORS * MOD_LIST_ENTRY_SIZE)
+#define GC_SANCTIONS_LIST_PACKET_MAX_SIZE (sizeof(uint16_t) + MOD_MAX_NUM_SANCTIONS * MOD_SANCTION_PACKED_SIZE +\
+                                           MOD_SANCTIONS_CREDS_SIZE)
+#define GC_TOPIC_PACKET_MAX_SIZE (SIGNATURE_SIZE + MAX_GC_TOPIC_SIZE + GC_MIN_PACKED_TOPIC_INFO_SIZE)
+
+/** @brief The chat ID and the group state packets as they are sent during a sync. */
+typedef struct GC_Packed_State {
+    uint8_t chat_id[CHAT_ID_SIZE];
+    uint8_t shared_state[GC_SHARED_STATE_ENC_PACKET_SIZE];
+    uint8_t mod_list[GC_MOD_LIST_PACKET_MAX_SIZE];
+    uint16_t mod_list_length;
+    // Empty if we have no signed sanctions credentials.
+    uint8_t sanctions_list[GC_SANCTIONS_LIST_PACKET_MAX_SIZE];
+    uint16_t sanctions_list_length;
+    // Empty if we have no signed topic.
+    uint8_t topic[GC_TOPIC_PACKET_MAX_SIZE];
+    uint16_t topic_length;
+} GC_Packed_State;
+
+/** @brief Returns true if `topic_info` is authorized under `shared_state` and `moderation`. */
+static bool gc_topic_is_authorized(const GC_SharedState *_Nonnull shared_state,
+                                   const Moderation *_Nonnull moderation,
+                                   const GC_TopicInfo *_Nonnull topic_info)
+{
+    if (shared_state->topic_lock == GC_TOPIC_LOCK_ENABLED) {
+        return mod_list_verify_sig_pk(moderation, topic_info->public_sig_key);
+    }
+
+    if (topic_info->version != shared_state->topic_lock) {
+        return false;
+    }
+
+    if (mod_list_verify_sig_pk(moderation, topic_info->public_sig_key)) {
+        return true;
+    }
+
+    uint8_t public_enc_key[ENC_PUBLIC_KEY_SIZE];
+
+    if (crypto_sign_ed25519_pk_to_curve25519(public_enc_key, topic_info->public_sig_key) == -1) {
+        return false;
+    }
+
+    return !sanctions_list_is_observer(moderation, public_enc_key);
+}
+
+/** @retval false if the group has no signed settings yet. */
+static bool make_gc_packed_state(const GC_Chat *_Nonnull chat, GC_Packed_State *_Nonnull packed)
+{
+    if (chat->signed_state.version == 0) {
+        return false;
+    }
+
+    memcpy(packed->chat_id, get_chat_id(&chat->chat_public_key), CHAT_ID_SIZE);
+
+    if (make_gc_shared_state_packet(chat, packed->shared_state, sizeof(packed->shared_state)) != GC_SHARED_STATE_ENC_PACKET_SIZE) {
+        return false;
+    }
+
+    const int mod_list_length = make_gc_mod_list_packet(chat, packed->mod_list, sizeof(packed->mod_list),
+                                chat->moderation.num_mods * MOD_LIST_ENTRY_SIZE);
+
+    if (mod_list_length < 0) {
+        return false;
+    }
+
+    packed->mod_list_length = (uint16_t)mod_list_length;
+    packed->sanctions_list_length = 0;
+
+    if (chat->moderation.sanctions_creds.version > 0) {
+        const int sanctions_list_length = make_gc_sanctions_list_packet(chat, packed->sanctions_list,
+                                          sizeof(packed->sanctions_list));
+
+        if (sanctions_list_length < 0) {
+            return false;
+        }
+
+        packed->sanctions_list_length = (uint16_t)sanctions_list_length;
+    }
+
+    packed->topic_length = 0;
+    const int topic_length = make_gc_topic_packet(chat, packed->topic, sizeof(packed->topic));
+
+    if (topic_length > SIGNATURE_SIZE
+            && crypto_sign_verify_detached(packed->topic, packed->topic + SIGNATURE_SIZE, topic_length - SIGNATURE_SIZE,
+                                           chat->topic_info.public_sig_key) == 0
+            && gc_topic_is_authorized(&chat->signed_state, &chat->moderation, &chat->topic_info)) {
+        packed->topic_length = (uint16_t)topic_length;
+    }
+
+    return true;
+}
+
+static bool pack_gc_packed_state(const void *_Nullable obj, const Logger *_Nullable logger, Bin_Pack *_Nonnull bp)
+{
+    const GC_Packed_State *packed = (const GC_Packed_State *)obj;
+    assert(packed != nullptr);
+
+    return bin_pack_array(bp, 5)
+           && bin_pack_bin(bp, packed->chat_id, CHAT_ID_SIZE)
+           && bin_pack_bin(bp, packed->shared_state, GC_SHARED_STATE_ENC_PACKET_SIZE)
+           && bin_pack_bin(bp, packed->mod_list, packed->mod_list_length)
+           && bin_pack_bin(bp, packed->sanctions_list, packed->sanctions_list_length)
+           && bin_pack_bin(bp, packed->topic, packed->topic_length);
+}
+
+static bool unpack_gc_packed_state(void *_Nonnull obj, Bin_Unpack *_Nonnull bu)
+{
+    GC_Packed_State *packed = (GC_Packed_State *)obj;
+
+    return bin_unpack_array_fixed(bu, 5, nullptr)
+           && bin_unpack_bin_fixed(bu, packed->chat_id, CHAT_ID_SIZE)
+           && bin_unpack_bin_fixed(bu, packed->shared_state, GC_SHARED_STATE_ENC_PACKET_SIZE)
+           && bin_unpack_bin_max(bu, packed->mod_list, &packed->mod_list_length, sizeof(packed->mod_list))
+           && bin_unpack_bin_max(bu, packed->sanctions_list, &packed->sanctions_list_length, sizeof(packed->sanctions_list))
+           && bin_unpack_bin_max(bu, packed->topic, &packed->topic_length, sizeof(packed->topic));
+}
+
+struct GC_State {
+    const Memory *_Nonnull mem;
+    GC_Packed_State packed;
+    GC_SharedState shared_state;
+    /* Empty if `packed` has no topic with a valid signature. */
+    GC_TopicInfo topic_info;
+};
+
+/** @brief Unpacks the settings and topic from `state->packed`.
+ *
+ * Removes an unauthorized topic. The settings can be newer than the moderator list.
+ *
+ * @retval false if the settings are not signed by the founder of the group,
+ *   or if a packed topic is malformed.
+ */
+static bool check_gc_state(GC_State *_Nonnull state)
+{
+    GC_Packed_State *packed = &state->packed;
+    Extended_Public_Key chat_public_key;
+
+    if (!expand_chat_id(&chat_public_key, packed->chat_id)
+            || crypto_sign_verify_detached(packed->shared_state, packed->shared_state + SIGNATURE_SIZE, GC_PACKED_SHARED_STATE_SIZE,
+                                           get_sig_pk(&chat_public_key)) == -1
+            || unpack_gc_shared_state(&state->shared_state, packed->shared_state + SIGNATURE_SIZE, GC_PACKED_SHARED_STATE_SIZE) == 0
+            || state->shared_state.version == 0
+            || !validate_gc_shared_state(&state->shared_state)) {
+        return false;
+    }
+
+    const GC_TopicInfo no_topic = {0};
+    state->topic_info = no_topic;
+
+    if (packed->topic_length == 0) {
+        return true;
+    }
+
+    if (packed->topic_length < SIGNATURE_SIZE + GC_MIN_PACKED_TOPIC_INFO_SIZE) {
+        return false;
+    }
+
+    GC_TopicInfo topic_info;
+    const uint16_t info_length = packed->topic_length - SIGNATURE_SIZE;
+
+    if (unpack_gc_topic_info(&topic_info, packed->topic + SIGNATURE_SIZE, info_length) != info_length
+            || crypto_sign_verify_detached(packed->topic, packed->topic + SIGNATURE_SIZE, info_length, topic_info.public_sig_key) != 0
+            || topic_info.checksum != get_gc_topic_checksum(&topic_info)) {
+        return false;
+    }
+
+    // Build a temporary verified Moderation view (founder + hash-verified mod list + valid sanctions)
+    // to check topic authority.
+    Moderation mod = {state->mem};
+    memcpy(mod.founder_public_sig_key, get_sig_pk(&state->shared_state.founder_public_key), SIG_PUBLIC_KEY_SIZE);
+    mod.shared_state_version = state->shared_state.version;
+
+    if (packed->mod_list_length >= sizeof(uint16_t) && packed->mod_list_length <= sizeof(packed->mod_list)) {
+        uint16_t num_mods;
+        net_unpack_u16(packed->mod_list, &num_mods);
+
+        const uint16_t mod_data_len = packed->mod_list_length - sizeof(uint16_t);
+        uint8_t mod_list_hash[MOD_MODERATION_HASH_SIZE] = {0};
+
+        if (mod_data_len > 0) {
+            mod_list_get_data_hash(mod_list_hash, packed->mod_list + sizeof(uint16_t), mod_data_len);
+        }
+
+        if (num_mods <= MOD_MAX_NUM_MODERATORS
+                && mod_data_len == num_mods * MOD_LIST_ENTRY_SIZE
+                && memcmp(mod_list_hash, state->shared_state.mod_list_hash, MOD_MODERATION_HASH_SIZE) == 0) {
+            mod_list_unpack(&mod, packed->mod_list + sizeof(uint16_t), mod_data_len, num_mods);
+        }
+    }
+
+    if (packed->sanctions_list_length >= sizeof(uint16_t)
+            && packed->sanctions_list_length <= sizeof(packed->sanctions_list)) {
+        const uint16_t sanctions_data_len = packed->sanctions_list_length - sizeof(uint16_t);
+        uint16_t num_sanctions;
+        net_unpack_u16(packed->sanctions_list, &num_sanctions);
+
+        if (num_sanctions == 0) {
+            Mod_Sanction empty_sanction;
+            Mod_Sanction_Creds creds;
+
+            if (sanctions_list_unpack(&empty_sanction, &creds, 0, packed->sanctions_list + sizeof(uint16_t),
+                                      sanctions_data_len, nullptr) == 0
+                    && sanctions_list_check_integrity(&mod, &creds, &empty_sanction, 0)) {
+                mod.sanctions_creds = creds;
+            }
+        } else if (num_sanctions <= MOD_MAX_NUM_SANCTIONS) {
+            Mod_Sanction *sanctions = (Mod_Sanction *)mem_valloc(state->mem, num_sanctions, sizeof(Mod_Sanction));
+
+            if (sanctions != nullptr) {
+                Mod_Sanction_Creds creds;
+
+                if (sanctions_list_unpack(sanctions, &creds, num_sanctions, packed->sanctions_list + sizeof(uint16_t),
+                                          sanctions_data_len, nullptr) == num_sanctions
+                        && sanctions_list_check_integrity(&mod, &creds, sanctions, num_sanctions)) {
+                    mod.sanctions_creds = creds;
+                    mod.sanctions = sanctions;
+                    mod.num_sanctions = num_sanctions;
+                } else {
+                    mem_delete(state->mem, sanctions);
+                }
+            }
+        }
+    }
+
+    const bool authorized = gc_topic_is_authorized(&state->shared_state, &mod, &topic_info);
+    mod_list_cleanup(&mod);
+    sanctions_list_cleanup(&mod);
+
+    if (authorized) {
+        state->topic_info = topic_info;
+    } else {
+        packed->topic_length = 0;
+    }
+
+    return true;
+}
+
+GC_State *gc_get_state(const GC_Chat *chat)
+{
+    GC_State *state = (GC_State *)mem_alloc(chat->mem, sizeof(GC_State));
+
+    if (state == nullptr) {
+        return nullptr;
+    }
+
+    state->mem = chat->mem;
+
+    if (!make_gc_packed_state(chat, &state->packed) || !check_gc_state(state)) {
+        gc_state_free(state);
+        return nullptr;
+    }
+
+    return state;
+}
+
+GC_State *gc_state_load(const Memory *mem, const uint8_t bytes[], uint32_t length, bool *bad_state)
+{
+    *bad_state = false;
+
+    GC_State *state = (GC_State *)mem_alloc(mem, sizeof(GC_State));
+
+    if (state == nullptr) {
+        return nullptr;
+    }
+
+    state->mem = mem;
+
+    if (!bin_unpack_obj(mem, unpack_gc_packed_state, &state->packed, bytes, length) || !check_gc_state(state)) {
+        *bad_state = true;
+        gc_state_free(state);
+        return nullptr;
+    }
+
+    return state;
+}
+
+void gc_state_free(GC_State *state)
+{
+    if (state == nullptr) {
+        return;
+    }
+
+    // The settings contain the group password.
+    const Memory *mem = state->mem;
+    crypto_memzero(state, sizeof(GC_State));
+    mem_delete(mem, state);
+}
+
+uint32_t gc_state_bytes_size(const GC_State *state)
+{
+    return bin_pack_obj_size(pack_gc_packed_state, &state->packed, nullptr);
+}
+
+bool gc_state_get_bytes(const GC_State *state, uint8_t bytes[], uint32_t length)
+{
+    return bin_pack_obj(pack_gc_packed_state, &state->packed, nullptr, bytes, length);
+}
+
+const uint8_t *gc_state_get_chat_id(const GC_State *state)
+{
+    return state->packed.chat_id;
+}
+
+const uint8_t *gc_state_get_group_name(const GC_State *state)
+{
+    return state->shared_state.group_name;
+}
+
+uint16_t gc_state_get_group_name_size(const GC_State *state)
+{
+    return state->shared_state.group_name_len;
+}
+
+Group_Privacy_State gc_state_get_privacy_state(const GC_State *state)
+{
+    return state->shared_state.privacy_state;
+}
+
+const uint8_t *gc_state_get_password(const GC_State *state)
+{
+    return state->shared_state.password;
+}
+
+uint16_t gc_state_get_password_size(const GC_State *state)
+{
+    return state->shared_state.password_length;
+}
+
+uint16_t gc_state_get_max_peers(const GC_State *state)
+{
+    return state->shared_state.maxpeers;
+}
+
+const uint8_t *gc_state_get_topic(const GC_State *state)
+{
+    return state->topic_info.topic;
+}
+
+uint16_t gc_state_get_topic_size(const GC_State *state)
+{
+    return state->topic_info.length;
+}
+
+Group_Topic_Lock gc_state_get_topic_lock_state(const GC_State *state)
+{
+    return state->shared_state.topic_lock == GC_TOPIC_LOCK_ENABLED ? TL_ENABLED : TL_DISABLED;
+}
+
+Group_Voice_State gc_state_get_voice_state(const GC_State *state)
+{
+    return state->shared_state.voice_state;
+}
+
+/** @brief Loads the sanctions list from `packed` if it is valid for our moderator list. */
+static void restore_gc_sanctions_list(GC_Chat *_Nonnull chat, const GC_Packed_State *_Nonnull packed)
+{
+    const uint16_t length = packed->sanctions_list_length;
+
+    if (length < sizeof(uint16_t)) {
+        return;
+    }
+
+    uint16_t num_sanctions;
+    net_unpack_u16(packed->sanctions_list, &num_sanctions);
+
+    if (num_sanctions > MOD_MAX_NUM_SANCTIONS) {
+        return;
+    }
+
+    Mod_Sanction_Creds creds;
+
+    if (num_sanctions == 0) {
+        Mod_Sanction empty_sanction;
+
+        if (!unpack_checked_gc_sanctions_list(chat, packed->sanctions_list, length, &empty_sanction, 0, &creds)) {
+            return;
+        }
+
+        chat->moderation.sanctions_creds = creds;
+    } else {
+        Mod_Sanction *sanctions = (Mod_Sanction *)mem_valloc(chat->mem, num_sanctions, sizeof(Mod_Sanction));
+
+        if (sanctions == nullptr) {
+            return;
+        }
+
+        if (!unpack_checked_gc_sanctions_list(chat, packed->sanctions_list, length, sanctions, num_sanctions, &creds)) {
+            mem_delete(chat->mem, sanctions);
+            return;
+        }
+
+        chat->moderation.sanctions_creds = creds;
+        chat->moderation.sanctions = sanctions;
+        chat->moderation.num_sanctions = num_sanctions;
+    }
+}
+
+/** @brief Loads the moderator list, sanctions list, and topic from `packed`, skipping the ones that are invalid.
+ *
+ * Skipped parts are received from peers later.
+ */
+static void restore_gc_moderation_and_topic(GC_Chat *_Nonnull chat, const GC_Packed_State *_Nonnull packed)
+{
+    if (packed->mod_list_length >= sizeof(uint16_t)) {
+        uint16_t num_mods;
+        net_unpack_u16(packed->mod_list, &num_mods);
+
+        if (validate_unpack_mod_list(chat, packed->mod_list + sizeof(uint16_t), packed->mod_list_length - sizeof(uint16_t),
+                                     num_mods) != 0) {
+            LOGGER_WARNING(chat->log, "Kept moderator list doesn't match the settings");
+        }
+    }
+
+    restore_gc_sanctions_list(chat, packed);
+
+    if (packed->topic_length >= SIGNATURE_SIZE + GC_MIN_PACKED_TOPIC_INFO_SIZE) {
+        GC_TopicInfo topic_info;
+
+        if (unpack_signed_gc_topic(chat->log, &topic_info, packed->topic, packed->topic_length)
+                && topic_info.checksum == get_gc_topic_checksum(&topic_info)
+                && gc_topic_is_authorized(&chat->shared_state, &chat->moderation, &topic_info)) {
+            chat->topic_info = topic_info;
+            memcpy(chat->topic_sig, packed->topic, SIGNATURE_SIZE);
+        }
+    }
+}
+
+int gc_group_join_as(GC_Session *c, const uint8_t chat_id[CHAT_ID_SIZE], Group_Privacy_State privacy_state,
+                     const uint8_t self_secret_key[EXT_KEY_SEED_SIZE], const uint8_t chat_secret_key[EXT_KEY_SEED_SIZE],
+                     const uint8_t nick[], size_t nick_length, const uint8_t passwd[], uint16_t passwd_len,
+                     const GC_State *state)
+{
+    if (nick_length > MAX_GC_NICK_SIZE) {
+        return -3;
+    }
+
+    if (nick == nullptr || nick_length == 0) {
+        return -4;
+    }
+
+    if (state != nullptr && memcmp(state->packed.chat_id, chat_id, CHAT_ID_SIZE) != 0) {
+        return -5;
+    }
+
+    if (gc_get_group_by_public_key(c, chat_id) != nullptr) {
+        return -2;
+    }
+
+    delete_left_group(c, chat_id);
+
+    const Group_Privacy_State privacy = state != nullptr ? state->shared_state.privacy_state : privacy_state;
+
+    const int group_number = create_new_group(c->messenger->mem, c, nick, nick_length, false, privacy, self_secret_key);
+
+    if (group_number == -1) {
+        return -1;
+    }
+
+    GC_Chat *chat = gc_get_group(c, group_number);
+
+    if (chat == nullptr) {
+        return -1;
+    }
+
+    if (!expand_chat_id(&chat->chat_public_key, chat_id)) {
+        group_delete(c, chat);
+        return -1;
+    }
+
+    if (chat_secret_key != nullptr) {
+        Extended_Public_Key public_key_from_secret;
+
+        if (!create_extended_keypair_from_seed(&public_key_from_secret, &chat->secrets->chat_secret_key, chat_secret_key)
+                || memcmp(public_key_from_secret.sig, get_chat_id(&chat->chat_public_key), CHAT_ID_SIZE) != 0) {
+            group_delete(c, chat);
+            return -6;
+        }
+    }
+
+    if (state != nullptr) {
+        const bool is_founder = pk_equal(chat->self_public_key.enc, state->shared_state.founder_public_key.enc);
+
+        if (is_founder != (chat_secret_key != nullptr)) {
+            group_delete(c, chat);
+            return -6;
+        }
+
+        chat->shared_state = state->shared_state;
+        chat->signed_state = state->shared_state;
+        memcpy(chat->shared_state_sig, state->packed.shared_state, SIGNATURE_SIZE);
+        init_gc_moderation(chat);
+        restore_gc_moderation_and_topic(chat, &state->packed);
+    } else if (passwd != nullptr && passwd_len > 0) {
+        // We need the password to connect before a peer sends us the settings.
+        if (!set_gc_password_local(chat, passwd, passwd_len)) {
+            group_delete(c, chat);
+            return -8;
+        }
+    }
+
+    chat->connection_state = CS_CONNECTING;
+    chat->probe_friends = true;
+
+    // Always rejoin as HJ_PRIVATE in case the group became private while we were offline.
+    // This has no detrimental effect if the group is still public.
+    chat->join_type = HJ_PRIVATE;
+
+    if (privacy == GI_PUBLIC) {
+        if (!m_create_group_connection(c->messenger, chat)) {
+            group_delete(c, chat);
+            return -7;
+        }
+    }
+
+    update_gc_peer_roles(chat);
+
+    return group_number;
+}
+
+void gc_get_self_secret_key(const GC_Chat *chat, uint8_t secret_key[EXT_KEY_SEED_SIZE])
+{
+    extended_secret_key_seed(&chat->secrets->self_secret_key, secret_key);
+}
+
+static bool chat_has_valid_chat_secret_key(const GC_Chat *chat)
+{
+    uint8_t seed[EXT_KEY_SEED_SIZE];
+    extended_secret_key_seed(&chat->secrets->chat_secret_key, seed);
+
+    Extended_Public_Key chat_public_key;
+    Extended_Secret_Key chat_secret_key;
+
+    const bool valid = create_extended_keypair_from_seed(&chat_public_key, &chat_secret_key, seed)
+                       && memcmp(chat_public_key.sig, get_chat_id(&chat->chat_public_key), CHAT_ID_SIZE) == 0;
+    crypto_memzero(&chat_secret_key, sizeof(chat_secret_key));
+    crypto_memzero(seed, sizeof(seed));
+    return valid;
+}
+
+bool gc_get_chat_secret_key(const GC_Chat *chat, uint8_t secret_key[EXT_KEY_SEED_SIZE])
+{
+    if (!self_gc_is_founder(chat)) {
+        return false;
+    }
+
+    uint8_t seed[EXT_KEY_SEED_SIZE];
+    extended_secret_key_seed(&chat->secrets->chat_secret_key, seed);
+
+    Extended_Public_Key chat_public_key;
+    Extended_Secret_Key chat_secret_key;
+
+    // Only the founder has the secret key that matches the chat ID.
+    const bool founder = create_extended_keypair_from_seed(&chat_public_key, &chat_secret_key, seed)
+                         && memcmp(chat_public_key.sig, get_chat_id(&chat->chat_public_key), CHAT_ID_SIZE) == 0;
+    crypto_memzero(&chat_secret_key, sizeof(chat_secret_key));
+
+    if (founder) {
+        memcpy(secret_key, seed, EXT_KEY_SEED_SIZE);
+    }
+
+    crypto_memzero(seed, sizeof(seed));
+    return founder;
 }
 
 bool gc_disconnect_from_group(const GC_Session *c, GC_Chat *chat)
@@ -9378,7 +10089,36 @@ static bool copy_friend_ip_port_to_gconn(const Messenger *m, int friend_number, 
         return false;
     }
 
-    gconn->addr.ip_port = *friend_ip_port;
+    gcc_set_ip_port(gconn, friend_ip_port);
+
+    return true;
+}
+
+/** @brief Starts a handshake with `gconn` using the connection info of friend `friend_number`.
+ *
+ * Uses the IP/port of the friend and the TCP relays in `tcp_relays`.
+ *
+ * @retval false if neither is available.
+ */
+static bool connect_through_friend(const Messenger *_Nonnull m, const GC_Chat *_Nonnull chat, GC_Connection *_Nonnull gconn,
+                                   int friend_number, const Node_format *_Nonnull tcp_relays, int num_nodes)
+{
+    const bool has_ip_port = (!gconn->handshaked && copy_friend_ip_port_to_gconn(m, friend_number, gconn))
+                             || gcc_ip_port_is_set(gconn);
+    gconn->friend_number = friend_number;
+
+    uint32_t tcp_relays_added = 0;
+
+    if (num_nodes > 0) {
+        tcp_relays_added = add_gc_tcp_relays(chat, gconn, tcp_relays, num_nodes);
+    }
+
+    if (tcp_relays_added == 0 && !has_ip_port) {
+        LOGGER_ERROR(chat->log, "Got invalid connection info from peer");
+        return false;
+    }
+
+    gconn->pending_handshake_type = HS_INVITE_REQUEST;
 
     return true;
 }
@@ -9391,29 +10131,16 @@ static bool setup_invite_confirmed_connection(const GC_Session *_Nonnull c, GC_C
                                        nullptr, data + ENC_PUBLIC_KEY_SIZE + CHAT_ID_SIZE,
                                        length - GC_JOIN_DATA_LENGTH, true);
 
-    bool has_ip_port = gcc_ip_port_is_set(gconn);
-    if (!has_ip_port) {
-        has_ip_port = copy_friend_ip_port_to_gconn(c->messenger, friend_number, gconn);
-    }
-    gconn->friend_number = friend_number;
-
-    uint32_t tcp_relays_added = 0;
-
-    if (num_nodes > 0) {
-        tcp_relays_added = add_gc_tcp_relays(chat, gconn, tcp_relays, num_nodes);
-    } else {
+    if (num_nodes <= 0) {
         LOGGER_WARNING(chat->log, "Invite confirm packet did not contain any TCP relays");
     }
 
-    if (tcp_relays_added == 0 && !has_ip_port) {
-        LOGGER_ERROR(chat->log, "Got invalid connection info from peer");
+    if (!connect_through_friend(c->messenger, chat, gconn, friend_number, tcp_relays, num_nodes)) {
         return false;
     }
 
     // If this doesn't work, we try again later.
     add_gc_saved_peers(chat, gconn);
-
-    gconn->pending_handshake_type = HS_INVITE_REQUEST;
 
     return true;
 }
@@ -9588,6 +10315,219 @@ static bool add_inviter(GC_Chat *_Nonnull chat, int32_t friend_number, const uin
     return true;
 }
 
+/** @brief Sends a group probe response with our public key and TCP relays to friend `friend_number`. */
+static void send_gc_probe_response(const Messenger *_Nonnull m, const GC_Chat *_Nonnull chat, int friend_number)
+{
+    uint8_t packet[2 + GC_JOIN_DATA_LENGTH + (GCC_MAX_TCP_SHARED_RELAYS * PACKED_NODE_SIZE_IP6)];
+    packet[0] = GP_FRIEND_INVITE;
+    packet[1] = GROUP_PROBE_RESPONSE;
+    uint16_t length = 2;
+
+    memcpy(packet + length, get_chat_id(&chat->chat_public_key), CHAT_ID_SIZE);
+    length += CHAT_ID_SIZE;
+    memcpy(packet + length, chat->self_public_key.enc, ENC_PUBLIC_KEY_SIZE);
+    length += ENC_PUBLIC_KEY_SIZE;
+
+    Node_format tcp_relays[GCC_MAX_TCP_SHARED_RELAYS];
+    const uint32_t num_tcp_relays = tcp_copy_connected_relays(nc_get_tcp_c(m->net_crypto), tcp_relays, GCC_MAX_TCP_SHARED_RELAYS);
+
+    if (num_tcp_relays > 0) {
+        const int nodes_len = pack_nodes(chat->log, packet + length, sizeof(packet) - length, tcp_relays,
+                                         (uint16_t)num_tcp_relays);
+
+        if (nodes_len > 0) {
+            length += nodes_len;
+        }
+    }
+
+    if (!send_group_invite_packet(m, friend_number, packet, length)) {
+        LOGGER_WARNING(chat->log, "Failed to send group probe response");
+    }
+}
+
+/** @brief Returns true if `prober_sig_pk` / `prober_enc_pk` is a known member of `chat`. */
+static bool is_known_group_member(const GC_Chat *_Nonnull chat,
+                                  const uint8_t prober_sig_pk[_Nonnull SIG_PUBLIC_KEY_SIZE],
+                                  const uint8_t prober_enc_pk[_Nonnull ENC_PUBLIC_KEY_SIZE])
+{
+    if (pk_equal(prober_enc_pk, chat->self_public_key.enc)
+            || pk_equal(prober_sig_pk, chat->self_public_key.sig)) {
+        return false;
+    }
+
+    const int peer_num = get_peer_number_of_enc_pk(chat, prober_enc_pk, true);
+
+    if (peer_num > 0) {
+        const GC_Peer *peer = get_gc_peer(chat, peer_num);
+
+        if (peer != nullptr) {
+            if (peer->ignore) {
+                return false;
+            }
+
+            if (peer->gconn.confirmed) {
+                return true;
+            }
+        }
+    }
+
+    if (pk_equal(prober_sig_pk, chat->shared_state.founder_public_key.sig)
+            || mod_list_verify_sig_pk(&chat->moderation, prober_sig_pk)) {
+        return true;
+    }
+
+    const int saved_idx = saved_peer_index(chat, prober_enc_pk);
+
+    if (saved_idx >= 0 && saved_peer_is_valid(&chat->saved_peers[saved_idx])) {
+        return true;
+    }
+
+    for (size_t i = 0; i < MAX_GC_SAVED_TIMEOUTS; ++i) {
+        const GC_TimedOutPeer *timeout = &chat->timeout_list[i];
+
+        if (timeout->last_seen != 0 && pk_equal(timeout->addr.public_key, prober_enc_pk)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void handle_gc_probe_packet(const GC_Session *c, int friend_number, const uint8_t data[], uint16_t length)
+{
+    if (length < GC_PROBE_DATA_SIZE) {
+        return;
+    }
+
+    const uint8_t *nonce = data;
+    const uint8_t *hash = nonce + GC_PROBE_NONCE_SIZE;
+    const uint8_t *masked_auth = hash + CRYPTO_SHA256_SIZE;
+
+    const uint8_t *self_real_pk = nc_get_self_public_key(c->messenger->net_crypto);
+
+    for (uint32_t i = 0; i < c->chats_index; ++i) {
+        const GC_Chat *chat = &c->chats[i];
+
+        // We can't accept new peers without the group settings, or while leaving/disconnected.
+        if (!group_can_handle_packets(chat) || chat->shared_state.version == 0) {
+            continue;
+        }
+
+        const uint8_t *chat_id = get_chat_id(&chat->chat_public_key);
+        uint8_t chat_hash[CRYPTO_SHA256_SIZE];
+        make_gc_probe_hash(chat_hash, chat_id, nonce);
+
+        if (!crypto_sha256_eq(chat_hash, hash)) {
+            continue;
+        }
+
+        uint8_t auth[GC_PROBE_AUTH_SIZE];
+        memcpy(auth, masked_auth, sizeof(auth));
+        mask_gc_probe_payload(auth, chat_id, nonce);
+
+        const uint8_t *prober_sig_pk = auth;
+        const uint8_t *signature = auth + SIG_PUBLIC_KEY_SIZE;
+
+        uint8_t prober_enc_pk[ENC_PUBLIC_KEY_SIZE];
+
+        if (crypto_sign_ed25519_pk_to_curve25519(prober_enc_pk, prober_sig_pk) != 0) {
+            continue;
+        }
+
+        if (!is_known_group_member(chat, prober_sig_pk, prober_enc_pk)) {
+            continue;
+        }
+
+        uint8_t sign_data[GC_PROBE_SIGN_DATA_SIZE];
+        make_gc_probe_sign_data(sign_data, chat_id, nonce, self_real_pk);
+
+        if (!crypto_signature_verify(signature, sign_data, sizeof(sign_data), prober_sig_pk)) {
+            continue;
+        }
+
+        send_gc_probe_response(c->messenger, chat, friend_number);
+    }
+}
+
+bool handle_gc_probe_response_packet(const GC_Session *c, int friend_number, const uint8_t data[], uint16_t length)
+{
+    if (length < GC_JOIN_DATA_LENGTH || !friend_is_valid(c->messenger, friend_number)) {
+        return false;
+    }
+
+    const uint8_t *chat_id = data;
+    const uint8_t *peer_pk = data + CHAT_ID_SIZE;
+
+    GC_Chat *chat = gc_get_group_by_public_key(c, chat_id);
+
+    if (chat == nullptr || !group_can_handle_packets(chat)) {
+        return false;
+    }
+
+    // A probe is sent on each attempt to load peers. Responses are accepted until the next attempt,
+    // and only while we still need peers or have an unconfirmed password.
+    if (chat->last_time_peers_loaded == 0
+            || mono_time_is_timeout(chat->mono_time, chat->last_time_peers_loaded, LOAD_PEERS_TIMEOUT)
+            || (get_gc_confirmed_numpeers(chat) > 1 && !has_unconfirmed_password(chat))) {
+        return false;
+    }
+
+    if (memcmp(peer_pk, chat->self_public_key.enc, ENC_PUBLIC_KEY_SIZE) == 0) {
+        return false;
+    }
+
+    // A friend can only have one identity in the group; reject extra peer keys from the same friend.
+    for (uint32_t i = 1; i < chat->numpeers; ++i) {
+        const GC_Connection *other = get_gc_connection(chat, i);
+
+        if (other != nullptr && !other->pending_delete && other->friend_number == friend_number
+                && !pk_equal(other->addr.public_key.enc, peer_pk)) {
+            return false;
+        }
+    }
+
+    int peer_number = get_peer_number_of_enc_pk(chat, peer_pk, false);
+    const bool is_new_peer = peer_number < 0;
+
+    if (!is_new_peer) {
+        const GC_Connection *existing = get_gc_connection(chat, peer_number);
+
+        if (existing == nullptr) {
+            return false;
+        }
+
+        if (existing->handshaked) {
+            return true;
+        }
+
+        if (existing->friend_number != -1 && existing->friend_number != friend_number) {
+            return false;
+        }
+    } else {
+        peer_number = peer_add(chat, nullptr, peer_pk);
+    }
+
+    GC_Connection *gconn = get_gc_connection(chat, peer_number);
+
+    if (gconn == nullptr) {
+        return false;
+    }
+
+    Node_format tcp_relays[GCC_MAX_TCP_SHARED_RELAYS];
+    const int num_nodes = unpack_nodes(tcp_relays, GCC_MAX_TCP_SHARED_RELAYS, nullptr, data + GC_JOIN_DATA_LENGTH,
+                                       length - GC_JOIN_DATA_LENGTH, true);
+
+    if (!connect_through_friend(c->messenger, chat, gconn, friend_number, tcp_relays, num_nodes)) {
+        if (is_new_peer) {
+            gcc_mark_for_deletion(gconn, chat->tcp_conn, GC_EXIT_TYPE_DISCONNECTED, nullptr, 0);
+        }
+
+        return false;
+    }
+
+    return true;
+}
+
 /** @brief Accept an invite to a group that we're in, but not connected to.
  *
  * @return the same as `gc_accept_invite`.
@@ -9645,7 +10585,7 @@ int gc_accept_invite(GC_Session *c, int32_t friend_number, const uint8_t *data, 
     delete_left_group(c, chat_id);
 
     // Don't announce the group in the DHT before we know that it's public.
-    const int group_number = create_new_group(c->messenger->mem, c, nick, nick_length, false, GI_PRIVATE);
+    const int group_number = create_new_group(c->messenger->mem, c, nick, nick_length, false, GI_PRIVATE, nullptr);
 
     if (group_number == -1) {
         return -2;
@@ -9913,11 +10853,15 @@ static void create_gc_session_keypair(const Logger *log, const Random *rng, uint
  * and `self_secret_key` buffers. The first 32-bytes of the generated keys are used for
  * encryption, while the remaining 32-bytes are used for signing.
  *
+ * The keypair is created from `seed`, or from a random seed if `seed` is null.
+ *
  * Return false if key generation fails.
  */
-static bool create_new_chat_ext_keypair(GC_Chat *chat)
+static bool create_new_chat_ext_keypair(GC_Chat *chat, const uint8_t seed[EXT_KEY_SEED_SIZE])
 {
-    return create_extended_keypair(&chat->self_public_key, &chat->secrets->self_secret_key, chat->rng);
+    return seed != nullptr
+           ? create_extended_keypair_from_seed(&chat->self_public_key, &chat->secrets->self_secret_key, seed)
+           : create_extended_keypair(&chat->self_public_key, &chat->secrets->self_secret_key, chat->rng);
 }
 
 /** @brief Handles a group announce onion response.

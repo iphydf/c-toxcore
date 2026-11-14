@@ -533,8 +533,9 @@ bool sanctions_list_make_creds(Moderation *moderation)
 
     sanctions_creds_set_checksum(&moderation->sanctions_creds);
 
-    if (!crypto_signature_create(moderation->sanctions_creds.sig, moderation->sanctions_creds.hash,
-                                 MOD_SANCTION_HASH_SIZE, moderation->self_secret_sig_key)) {
+    if (moderation->self_secret_sig_key == nullptr
+            || !crypto_signature_create(moderation->sanctions_creds.sig, moderation->sanctions_creds.hash,
+                                        MOD_SANCTION_HASH_SIZE, moderation->self_secret_sig_key)) {
         moderation->sanctions_creds = old_creds;
         return false;
     }
@@ -849,6 +850,10 @@ static bool sanctions_list_sign_entry(const Moderation *_Nonnull moderation, Mod
 
     if (packed_len <= SIGNATURE_SIZE) {
         LOGGER_ERROR(moderation->log, "Failed to pack sanctions list: %d", packed_len);
+        return false;
+    }
+
+    if (moderation->self_secret_sig_key == nullptr) {
         return false;
     }
 

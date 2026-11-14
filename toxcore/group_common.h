@@ -409,6 +409,7 @@ typedef struct GC_Chat {
     uint8_t     m_group_public_key[CRYPTO_PUBLIC_KEY_SIZE];  // public key for group's messenger friend connection
     int         friend_connection_id;  // identifier for group's messenger friend connection
 
+    bool        probe_friends;  // true if restored via gc_group_join_as and still needing friend probes
     uint64_t    exit_time;  // when we left the group, in CS_LEAVING
 } GC_Chat;
 

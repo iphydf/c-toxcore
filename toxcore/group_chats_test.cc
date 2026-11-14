@@ -2936,6 +2936,11 @@ TEST_F(GroupOfflineMember, UnconfirmedPasswordPeersSyncAfterSavedataRestart)
     bob_group->signed_state = GC_SharedState{};
     carol_group->signed_state = GC_SharedState{};
 
+    // Verify tox_group_get_state reports NO_STATE rather than MALLOC.
+    Tox_Err_Group_Get_State st_err = TOX_ERR_GROUP_GET_STATE_OK;
+    EXPECT_EQ(tox_group_get_state(bob_.get(), 0, &st_err), nullptr);
+    EXPECT_EQ(st_err, TOX_ERR_GROUP_GET_STATE_NO_STATE);
+
     run_until([this]() { return connected(); }, 60000);
     EXPECT_TRUE(connected());
 
@@ -4502,6 +4507,1030 @@ TEST_F(GroupReconnect, DoesNotAnswerOldRequests)
     run_for(60000);
     join(members_[2]);
     EXPECT_TRUE(run_until([&]() { return sees_everyone(members_[2]); }, 10000));
+}
+
+TEST(GroupRestoreValidation, RejectsFounderKeyMismatchAndDropsUnauthorizedTopic)
+{
+    tox::test::Simulation sim{42};
+    const auto alice_node = sim.create_node();
+    const auto bob_node = sim.create_node();
+    const auto alice = alice_node->create_tox();
+    const auto bob = bob_node->create_tox();
+    ASSERT_NE(alice, nullptr);
+    ASSERT_NE(bob, nullptr);
+
+    const uint8_t gname[] = "Restore";
+    const uint8_t aname[] = "Alice";
+    const uint32_t g = tox_group_new(alice.get(), TOX_GROUP_PRIVACY_STATE_PRIVATE, gname,
+        sizeof(gname) - 1, aname, sizeof(aname) - 1, nullptr);
+    ASSERT_NE(g, UINT32_MAX);
+    ASSERT_TRUE(tox_group_set_topic_lock(alice.get(), g, TOX_GROUP_TOPIC_LOCK_ENABLED, nullptr));
+
+    Tox_Err_Group_Get_State get_err;
+    const uint8_t topic[] = "legit";
+    ASSERT_TRUE(tox_group_set_topic(alice.get(), g, topic, sizeof(topic) - 1, nullptr));
+
+    uint8_t chat_id[TOX_GROUP_CHAT_ID_SIZE];
+    uint8_t founder_self_sk[TOX_GROUP_SECRET_KEY_SIZE];
+    uint8_t chat_sk[TOX_GROUP_SECRET_KEY_SIZE];
+    ASSERT_TRUE(tox_group_get_chat_id(alice.get(), g, chat_id, nullptr));
+    ASSERT_TRUE(tox_group_self_get_secret_key(alice.get(), g, founder_self_sk, nullptr));
+    ASSERT_TRUE(tox_group_get_chat_secret_key(alice.get(), g, chat_sk, nullptr));
+
+    std::unique_ptr<Tox_Group_State, decltype(&tox_group_state_free)> state(
+        tox_group_get_state(alice.get(), g, &get_err), tox_group_state_free);
+    ASSERT_EQ(get_err, TOX_ERR_GROUP_GET_STATE_OK);
+    ASSERT_NE(state, nullptr);
+
+    // Founder self_secret_key without chat_secret_key must be rejected.
+    Tox_Err_Group_Join_As join_err;
+    EXPECT_EQ(
+        tox_group_join_as(bob.get(), chat_id, TOX_GROUP_PRIVACY_STATE_PRIVATE, founder_self_sk,
+            nullptr, aname, sizeof(aname) - 1, nullptr, 0, state.get(), &join_err),
+        UINT32_MAX);
+    EXPECT_EQ(join_err, TOX_ERR_GROUP_JOIN_AS_BAD_CHAT_SECRET_KEY);
+
+    // Non-founder self_secret_key with founder's chat_secret_key must be rejected.
+    uint8_t other_self_sk[TOX_GROUP_SECRET_KEY_SIZE];
+    std::memcpy(other_self_sk, founder_self_sk, sizeof(other_self_sk));
+    other_self_sk[0] ^= 0xff;
+    EXPECT_EQ(tox_group_join_as(bob.get(), chat_id, TOX_GROUP_PRIVACY_STATE_PRIVATE, other_self_sk,
+                  chat_sk, aname, sizeof(aname) - 1, nullptr, 0, state.get(), &join_err),
+        UINT32_MAX);
+    EXPECT_EQ(join_err, TOX_ERR_GROUP_JOIN_AS_BAD_CHAT_SECRET_KEY);
+
+    // Without state, non-founder passing chat_secret_key must still not get founder chat key back.
+    const uint32_t bg = tox_group_join_as(bob.get(), chat_id, TOX_GROUP_PRIVACY_STATE_PRIVATE,
+        other_self_sk, chat_sk, aname, sizeof(aname) - 1, nullptr, 0, nullptr, &join_err);
+    ASSERT_EQ(join_err, TOX_ERR_GROUP_JOIN_AS_OK);
+    uint8_t out_sk[TOX_GROUP_SECRET_KEY_SIZE];
+    Tox_Err_Group_Get_Chat_Secret_Key sk_err;
+    EXPECT_FALSE(tox_group_get_chat_secret_key(bob.get(), bg, out_sk, &sk_err));
+    EXPECT_EQ(sk_err, TOX_ERR_GROUP_GET_CHAT_SECRET_KEY_NOT_FOUNDER);
+
+    // Tamper serialized state: replace topic with one signed by an unauthorized key (topic_lock ON)
+    // and also test a topic with trailing bytes; only the second must fail tox_group_state_load.
+    std::vector<uint8_t> raw_state(tox_group_state_bytes_size(state.get()));
+    ASSERT_TRUE(tox_group_state_get_bytes(state.get(), raw_state.data()));
+    ASSERT_FALSE(raw_state.empty());
+    ASSERT_EQ(raw_state[0], 0x95);  // fixarray(5)
+
+    auto read_bin = [](const std::vector<uint8_t> &buf, size_t &pos, std::vector<uint8_t> &out) {
+        const uint8_t tag = buf[pos++];
+        size_t len = 0;
+        if (tag == 0xc4) {
+            len = buf[pos++];
+        } else if (tag == 0xc5) {
+            len = (static_cast<size_t>(buf[pos]) << 8) | buf[pos + 1];
+            pos += 2;
+        } else {
+            return false;
+        }
+        out.assign(buf.begin() + pos, buf.begin() + pos + len);
+        pos += len;
+        return true;
+    };
+    auto pack_state = [](const std::array<std::vector<uint8_t>, 5> &elems) {
+        std::vector<uint8_t> out = {0x95};
+        for (const auto &e : elems) {
+            if (e.size() <= 0xff) {
+                out.push_back(0xc4);
+                out.push_back(static_cast<uint8_t>(e.size()));
+            } else {
+                out.push_back(0xc5);
+                out.push_back(static_cast<uint8_t>(e.size() >> 8));
+                out.push_back(static_cast<uint8_t>(e.size() & 0xff));
+            }
+            out.insert(out.end(), e.begin(), e.end());
+        }
+        return out;
+    };
+
+    size_t pos = 1;
+    std::array<std::vector<uint8_t>, 5> elems;
+    for (auto &e : elems) {
+        ASSERT_TRUE(read_bin(raw_state, pos, e));
+    }
+
+    // Build a forged topic signed by an arbitrary non-mod keypair.
+    Extended_Public_Key rogue_pk;
+    Extended_Secret_Key rogue_sk;
+    ASSERT_TRUE(create_extended_keypair(&rogue_pk, &rogue_sk, alice->m->rng));
+    std::vector<uint8_t> forged_topic = elems[4];
+    ASSERT_GT(forged_topic.size(), SIGNATURE_SIZE + SIG_PUBLIC_KEY_SIZE + 8);
+    // Replace signer sig key (the last 32 bytes) and re-sign info payload with rogue_sk.
+    const size_t info_len = forged_topic.size() - SIGNATURE_SIZE;
+    std::memcpy(forged_topic.data() + forged_topic.size() - SIG_PUBLIC_KEY_SIZE, rogue_pk.sig,
+        SIG_PUBLIC_KEY_SIZE);
+    ASSERT_TRUE(crypto_signature_create(
+        forged_topic.data(), forged_topic.data() + SIGNATURE_SIZE, info_len, rogue_sk.sig));
+
+    auto tampered = elems;
+    tampered[4] = forged_topic;
+    const std::vector<uint8_t> forged_bytes = pack_state(tampered);
+    Tox_Err_Group_State_Load load_err = TOX_ERR_GROUP_STATE_LOAD_OK;
+    std::unique_ptr<Tox_Group_State, decltype(&tox_group_state_free)> forged_state(
+        tox_group_state_load(
+            tox_get_system(bob.get()), forged_bytes.data(), forged_bytes.size(), &load_err),
+        tox_group_state_free);
+    ASSERT_EQ(load_err, TOX_ERR_GROUP_STATE_LOAD_OK);
+    EXPECT_EQ(tox_group_state_get_topic_size(forged_state.get()), 0);
+    EXPECT_LT(tox_group_state_bytes_size(forged_state.get()), forged_bytes.size());
+
+    // Trailing bytes on a validly signed topic must fail tox_group_state_load.
+    auto trailing = elems;
+    std::vector<uint8_t> info_with_garbage(elems[4].begin() + SIGNATURE_SIZE, elems[4].end());
+    info_with_garbage.push_back(0x42);
+    GC_Chat *achat = gc_get_group(alice->m->group_handler, g);
+    ASSERT_NE(achat, nullptr);
+    uint8_t garbage_sig[SIGNATURE_SIZE];
+    ASSERT_TRUE(crypto_signature_create(garbage_sig, info_with_garbage.data(),
+        info_with_garbage.size(), achat->secrets->self_secret_key.sig));
+    info_with_garbage.insert(info_with_garbage.begin(), garbage_sig, garbage_sig + SIGNATURE_SIZE);
+    trailing[4] = info_with_garbage;
+    const std::vector<uint8_t> trailing_bytes = pack_state(trailing);
+    EXPECT_EQ(tox_group_state_load(tox_get_system(bob.get()), trailing_bytes.data(),
+                  trailing_bytes.size(), &load_err),
+        nullptr);
+    EXPECT_EQ(load_err, TOX_ERR_GROUP_STATE_LOAD_BAD_STATE);
+
+    // The moderator who set the topic was removed, but we don't have the new list yet.
+    ASSERT_TRUE(mod_list_add_entry(&achat->moderation, rogue_pk.sig));
+    std::memcpy(achat->topic_info.public_sig_key, rogue_pk.sig, SIG_PUBLIC_KEY_SIZE);
+    std::memcpy(achat->topic_sig, forged_topic.data(), SIGNATURE_SIZE);
+    state.reset(tox_group_get_state(alice.get(), g, &get_err));
+    ASSERT_EQ(get_err, TOX_ERR_GROUP_GET_STATE_OK);
+    EXPECT_EQ(tox_group_state_get_topic_size(state.get()), 0);
+
+    // Restoring a public state keeps join_type == HJ_PRIVATE so private transition still works.
+    const uint32_t pub_g = tox_group_new(alice.get(), TOX_GROUP_PRIVACY_STATE_PUBLIC, gname,
+        sizeof(gname) - 1, aname, sizeof(aname) - 1, nullptr);
+    ASSERT_NE(pub_g, UINT32_MAX);
+    uint8_t pub_chat_id[TOX_GROUP_CHAT_ID_SIZE];
+    ASSERT_TRUE(tox_group_get_chat_id(alice.get(), pub_g, pub_chat_id, nullptr));
+    std::unique_ptr<Tox_Group_State, decltype(&tox_group_state_free)> pub_state(
+        tox_group_get_state(alice.get(), pub_g, &get_err), tox_group_state_free);
+    ASSERT_NE(pub_state, nullptr);
+
+    const uint32_t bob_pub
+        = tox_group_join_as(bob.get(), pub_chat_id, TOX_GROUP_PRIVACY_STATE_PUBLIC, other_self_sk,
+            nullptr, aname, sizeof(aname) - 1, nullptr, 0, pub_state.get(), &join_err);
+    ASSERT_EQ(join_err, TOX_ERR_GROUP_JOIN_AS_OK);
+    const GC_Chat *bob_pub_chat = gc_get_group(bob->m->group_handler, bob_pub);
+    ASSERT_NE(bob_pub_chat, nullptr);
+    EXPECT_EQ(bob_pub_chat->join_type, HJ_PRIVATE);
+}
+
+TEST(GroupRestoreValidation, FounderRestoringOlderStateSyncsNewerModList)
+{
+    tox::test::Simulation sim{43};
+    auto alice_node = sim.create_node();
+    const auto bob_node = sim.create_node();
+    auto alice = alice_node->create_tox();
+    const auto bob = bob_node->create_tox();
+    ASSERT_NE(alice, nullptr);
+    ASSERT_NE(bob, nullptr);
+    ASSERT_TRUE(tox::test::connect_friends(sim, *alice_node, alice.get(), *bob_node, bob.get()));
+
+    std::vector<uint8_t> alice_friend_save(tox_get_savedata_size(alice.get()));
+    tox_get_savedata(alice.get(), alice_friend_save.data());
+
+    const uint8_t gname[] = "Mods";
+    const uint8_t aname[] = "Alice";
+    const uint32_t ag = tox_group_new(alice.get(), TOX_GROUP_PRIVACY_STATE_PRIVATE, gname,
+        sizeof(gname) - 1, aname, sizeof(aname) - 1, nullptr);
+    ASSERT_NE(ag, UINT32_MAX);
+
+    tox_callback_group_invite(bob.get(),
+        [](Tox *t, uint32_t fnum, const uint8_t *data, size_t len, const uint8_t *, size_t,
+            void *) {
+            const uint8_t bname[] = "Bob";
+            tox_group_invite_accept(
+                t, fnum, data, len, bname, sizeof(bname) - 1, nullptr, 0, nullptr);
+        });
+    ASSERT_TRUE(tox_group_invite_friend(alice.get(), ag, 0, nullptr));
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), nullptr);
+            tox_iterate(bob.get(), nullptr);
+            const GC_Chat *ac = gc_get_group(alice->m->group_handler, ag);
+            return ac != nullptr && ac->numpeers == 2 && ac->group[1].gconn.confirmed;
+        },
+        30000);
+    const GC_Chat *ac_before = gc_get_group(alice->m->group_handler, ag);
+    ASSERT_NE(ac_before, nullptr);
+    ASSERT_EQ(ac_before->numpeers, 2u);
+
+    // Export OLD state before Bob becomes moderator.
+    uint8_t chat_id[TOX_GROUP_CHAT_ID_SIZE];
+    uint8_t founder_self_sk[TOX_GROUP_SECRET_KEY_SIZE];
+    uint8_t chat_sk[TOX_GROUP_SECRET_KEY_SIZE];
+    ASSERT_TRUE(tox_group_get_chat_id(alice.get(), ag, chat_id, nullptr));
+    ASSERT_TRUE(tox_group_self_get_secret_key(alice.get(), ag, founder_self_sk, nullptr));
+    ASSERT_TRUE(tox_group_get_chat_secret_key(alice.get(), ag, chat_sk, nullptr));
+
+    Tox_Err_Group_Get_State get_err;
+    std::unique_ptr<Tox_Group_State, decltype(&tox_group_state_free)> old_state(
+        tox_group_get_state(alice.get(), ag, &get_err), tox_group_state_free);
+    ASSERT_EQ(get_err, TOX_ERR_GROUP_GET_STATE_OK);
+    std::vector<uint8_t> old_state_bytes(tox_group_state_bytes_size(old_state.get()));
+    ASSERT_TRUE(tox_group_state_get_bytes(old_state.get(), old_state_bytes.data()));
+    old_state.reset();
+
+    // Promote Bob to moderator and let Bob receive the updated state + mod list.
+    ASSERT_TRUE(tox_group_set_role(
+        alice.get(), ag, ac_before->group[1].peer_id.value, TOX_GROUP_ROLE_MODERATOR, nullptr));
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), nullptr);
+            tox_iterate(bob.get(), nullptr);
+            return tox_group_self_get_role(bob.get(), 0, nullptr) == TOX_GROUP_ROLE_MODERATOR;
+        },
+        15000);
+    ASSERT_EQ(tox_group_self_get_role(bob.get(), 0, nullptr), TOX_GROUP_ROLE_MODERATOR);
+
+    // Restart Alice from friend-only savedata and restore OLD state.
+    ASSERT_TRUE(tox_group_disconnect(alice.get(), ag, nullptr));
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), nullptr);
+            tox_iterate(bob.get(), nullptr);
+            const GC_Chat *bc = gc_get_group(bob->m->group_handler, 0);
+            return bc != nullptr && bc->numpeers == 1;
+        },
+        5000);
+    alice.reset();
+
+    std::unique_ptr<Tox_Options, decltype(&tox_options_free)> opts(
+        tox_options_new(nullptr), tox_options_free);
+    tox_options_set_savedata_type(opts.get(), TOX_SAVEDATA_TYPE_TOX_SAVE);
+    tox_options_set_savedata_data(opts.get(), alice_friend_save.data(), alice_friend_save.size());
+    alice_node = sim.create_node();
+    alice = alice_node->create_tox(opts.get());
+    ASSERT_NE(alice, nullptr);
+    ASSERT_TRUE(tox::test::bootstrap(alice.get(), *bob_node, bob.get()));
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), nullptr);
+            tox_iterate(bob.get(), nullptr);
+            return tox_friend_get_connection_status(alice.get(), 0, nullptr) != TOX_CONNECTION_NONE;
+        },
+        30000);
+
+    Tox_Err_Group_State_Load load_err;
+    std::unique_ptr<Tox_Group_State, decltype(&tox_group_state_free)> loaded(
+        tox_group_state_load(
+            tox_get_system(alice.get()), old_state_bytes.data(), old_state_bytes.size(), &load_err),
+        tox_group_state_free);
+    ASSERT_EQ(load_err, TOX_ERR_GROUP_STATE_LOAD_OK);
+
+    Tox_Err_Group_Join_As join_err;
+    const uint32_t restored
+        = tox_group_join_as(alice.get(), chat_id, TOX_GROUP_PRIVACY_STATE_PRIVATE, founder_self_sk,
+            chat_sk, aname, sizeof(aname) - 1, nullptr, 0, loaded.get(), &join_err);
+    ASSERT_EQ(join_err, TOX_ERR_GROUP_JOIN_AS_OK);
+
+    // Founder must sync Bob's newer mod_list from Bob and recognize Bob as MODERATOR.
+    bool synced = false;
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), nullptr);
+            tox_iterate(bob.get(), nullptr);
+            const GC_Chat *ac = gc_get_group(alice->m->group_handler, restored);
+            synced = ac != nullptr && ac->numpeers == 2 && ac->group[1].gconn.confirmed
+                && ac->group[1].role == GR_MODERATOR;
+            return synced;
+        },
+        60000);
+    EXPECT_TRUE(synced);
+}
+
+TEST(GroupRestoreValidation, ProbeResponseRefreshesStaleIpAndCapsPerFriend)
+{
+    tox::test::Simulation sim{44};
+    const auto alice_node = sim.create_node();
+    auto bob_node = sim.create_node();
+    const auto alice = alice_node->create_tox();
+    std::unique_ptr<Tox_Options, decltype(&tox_options_free)> bob_init_opts(
+        tox_options_new(nullptr), tox_options_free);
+    tox_options_set_experimental_groups_persistence(bob_init_opts.get(), true);
+    auto bob = bob_node->create_tox(bob_init_opts.get());
+    ASSERT_NE(alice, nullptr);
+    ASSERT_NE(bob, nullptr);
+    ASSERT_TRUE(tox::test::connect_friends(sim, *alice_node, alice.get(), *bob_node, bob.get()));
+
+    const uint8_t gname[] = "Probe";
+    const uint8_t aname[] = "Alice";
+    const uint32_t ag = tox_group_new(alice.get(), TOX_GROUP_PRIVACY_STATE_PRIVATE, gname,
+        sizeof(gname) - 1, aname, sizeof(aname) - 1, nullptr);
+    ASSERT_NE(ag, UINT32_MAX);
+
+    tox_callback_group_invite(bob.get(),
+        [](Tox *t, uint32_t fnum, const uint8_t *data, size_t len, const uint8_t *, size_t,
+            void *) {
+            const uint8_t bname[] = "Bob";
+            tox_group_invite_accept(
+                t, fnum, data, len, bname, sizeof(bname) - 1, nullptr, 0, nullptr);
+        });
+    ASSERT_TRUE(tox_group_invite_friend(alice.get(), ag, 0, nullptr));
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), nullptr);
+            tox_iterate(bob.get(), nullptr);
+            const GC_Chat *bc = gc_get_group(bob->m->group_handler, 0);
+            return bc != nullptr && bc->numpeers == 2 && bc->group[1].gconn.confirmed;
+        },
+        30000);
+
+    // Move Bob to a brand new IP while keeping his Tox savedata (so Alice's saved_peers IP is
+    // stale).
+    std::vector<uint8_t> bob_save(tox_get_savedata_size(bob.get()));
+    tox_get_savedata(bob.get(), bob_save.data());
+    ASSERT_TRUE(tox_group_disconnect(bob.get(), 0, nullptr));
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), nullptr);
+            tox_iterate(bob.get(), nullptr);
+            const GC_Chat *ac = gc_get_group(alice->m->group_handler, ag);
+            return ac != nullptr && ac->numpeers == 1;
+        },
+        5000);
+    bob.reset();
+
+    // Corrupt Alice's saved IP for Bob to a dead address, then bring Bob back on a new node.
+    GC_Chat *ac = gc_get_group(alice->m->group_handler, ag);
+    ASSERT_NE(ac, nullptr);
+    ASSERT_TRUE(addr_parse_ip("10.250.250.250", &ac->saved_peers[0].ip_port.ip));
+
+    std::unique_ptr<Tox_Options, decltype(&tox_options_free)> opts(
+        tox_options_new(nullptr), tox_options_free);
+    tox_options_set_experimental_groups_persistence(opts.get(), true);
+    tox_options_set_savedata_type(opts.get(), TOX_SAVEDATA_TYPE_TOX_SAVE);
+    tox_options_set_savedata_data(opts.get(), bob_save.data(), bob_save.size());
+    bob_node = sim.create_node();
+    bob = bob_node->create_tox(opts.get());
+    ASSERT_NE(bob, nullptr);
+    // Also corrupt Bob's saved IP for Alice so reconnection must come via friend probe + DHT IP.
+    GC_Chat *bc = gc_get_group(bob->m->group_handler, 0);
+    ASSERT_NE(bc, nullptr);
+    ASSERT_TRUE(addr_parse_ip("10.250.250.251", &bc->saved_peers[0].ip_port.ip));
+
+    ASSERT_TRUE(tox::test::bootstrap(bob.get(), *alice_node, alice.get()));
+    uint8_t chat_id[TOX_GROUP_CHAT_ID_SIZE];
+    ASSERT_TRUE(tox_group_get_chat_id(alice.get(), ag, chat_id, nullptr));
+    const uint8_t bname[] = "Bob";
+    ASSERT_EQ(
+        tox_group_join(bob.get(), chat_id, bname, sizeof(bname) - 1, nullptr, 0, nullptr), 0u);
+
+    // Wait for friend reconnect and group reconnect via refreshed friend DHT IP.
+    bool reconnected = false;
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), nullptr);
+            tox_iterate(bob.get(), nullptr);
+            reconnected = ac->numpeers == 2 && ac->group[1].gconn.confirmed;
+            return reconnected;
+        },
+        90000);
+    EXPECT_TRUE(reconnected);
+
+    // Once confirmed in the group, unsolicited GROUP_PROBE_RESPONSE packets must be ignored.
+    uint8_t fake_probe[2 + CHAT_ID_SIZE + ENC_PUBLIC_KEY_SIZE];
+    fake_probe[0] = GP_FRIEND_INVITE;
+    fake_probe[1] = GROUP_PROBE_RESPONSE;
+    std::memcpy(fake_probe + 2, chat_id, CHAT_ID_SIZE);
+    random_bytes(alice->m->rng, fake_probe + 2 + CHAT_ID_SIZE, ENC_PUBLIC_KEY_SIZE);
+    ASSERT_TRUE(send_group_invite_packet(bob->m, 0, fake_probe, sizeof(fake_probe)));
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), nullptr);
+            tox_iterate(bob.get(), nullptr);
+            return false;
+        },
+        500);
+    EXPECT_EQ(ac->numpeers, 2u);
+}
+
+TEST(GroupRestoreValidation, UninvitedFriendProbeGetsNoResponse)
+{
+    tox::test::Simulation sim{45};
+    const auto alice_node = sim.create_node();
+    const auto mallory_node = sim.create_node();
+    const auto alice = alice_node->create_tox();
+    const auto mallory = mallory_node->create_tox();
+    ASSERT_NE(alice, nullptr);
+    ASSERT_NE(mallory, nullptr);
+    ASSERT_TRUE(
+        tox::test::connect_friends(sim, *alice_node, alice.get(), *mallory_node, mallory.get()));
+
+    const uint8_t gname[] = "Secret";
+    const uint8_t aname[] = "Alice";
+    const uint32_t ag = tox_group_new(alice.get(), TOX_GROUP_PRIVACY_STATE_PRIVATE, gname,
+        sizeof(gname) - 1, aname, sizeof(aname) - 1, nullptr);
+    ASSERT_NE(ag, UINT32_MAX);
+    const uint8_t pw[] = "secret";
+    ASSERT_TRUE(tox_group_set_password(alice.get(), ag, pw, sizeof(pw) - 1, nullptr));
+
+    uint8_t chat_id[TOX_GROUP_CHAT_ID_SIZE];
+    ASSERT_TRUE(tox_group_get_chat_id(alice.get(), ag, chat_id, nullptr));
+
+    // Uninvited friend Mallory knows only chat_id and tries tox_group_join_as with a random key.
+    uint8_t made_up_sk[TOX_GROUP_SECRET_KEY_SIZE];
+    random_bytes(mallory->m->rng, made_up_sk, sizeof(made_up_sk));
+    const uint8_t mname[] = "Mallory";
+    Tox_Err_Group_Join_As join_err;
+    const uint32_t mg = tox_group_join_as(mallory.get(), chat_id, TOX_GROUP_PRIVACY_STATE_PRIVATE,
+        made_up_sk, nullptr, mname, sizeof(mname) - 1, nullptr, 0, nullptr, &join_err);
+    ASSERT_NE(mg, UINT32_MAX);
+    ASSERT_EQ(join_err, TOX_ERR_GROUP_JOIN_AS_OK);
+
+    // Run long enough for probe attempts; Alice must never disclose her group key to Mallory.
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), nullptr);
+            tox_iterate(mallory.get(), nullptr);
+            const GC_Chat *mc = gc_get_group(mallory->m->group_handler, mg);
+            return mc != nullptr && mc->numpeers > 1;
+        },
+        10000);
+
+    const GC_Chat *mc = gc_get_group(mallory->m->group_handler, mg);
+    ASSERT_NE(mc, nullptr);
+    EXPECT_EQ(mc->numpeers, 1u);
+}
+
+TEST(GroupRestoreValidation, ForwardedProbeForAnotherFriendIsRejected)
+{
+    tox::test::Simulation sim{46};
+    const auto alice_node = sim.create_node();
+    const auto bob_node = sim.create_node();
+    const auto carol_node = sim.create_node();
+    const auto alice = alice_node->create_tox();
+    const auto bob = bob_node->create_tox();
+    const auto carol = carol_node->create_tox();
+    ASSERT_NE(alice, nullptr);
+    ASSERT_NE(bob, nullptr);
+    ASSERT_NE(carol, nullptr);
+    ASSERT_TRUE(tox::test::connect_friends(sim, *alice_node, alice.get(), *bob_node, bob.get()));
+    ASSERT_TRUE(
+        tox::test::connect_friends(sim, *alice_node, alice.get(), *carol_node, carol.get()));
+
+    const uint8_t gname[] = "Private";
+    const uint8_t aname[] = "Alice";
+    const uint32_t ag = tox_group_new(alice.get(), TOX_GROUP_PRIVACY_STATE_PRIVATE, gname,
+        sizeof(gname) - 1, aname, sizeof(aname) - 1, nullptr);
+    ASSERT_NE(ag, UINT32_MAX);
+
+    tox_callback_group_invite(bob.get(),
+        [](Tox *t, uint32_t fnum, const uint8_t *data, size_t len, const uint8_t *, size_t,
+            void *) {
+            const uint8_t bname[] = "Bob";
+            tox_group_invite_accept(
+                t, fnum, data, len, bname, sizeof(bname) - 1, nullptr, 0, nullptr);
+        });
+    ASSERT_TRUE(tox_group_invite_friend(alice.get(), ag, 0, nullptr));
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), nullptr);
+            tox_iterate(bob.get(), nullptr);
+            const GC_Chat *ac = gc_get_group(alice->m->group_handler, ag);
+            return ac != nullptr && ac->numpeers == 2 && ac->group[1].gconn.confirmed;
+        },
+        30000);
+
+    uint8_t chat_id[TOX_GROUP_CHAT_ID_SIZE];
+    ASSERT_TRUE(tox_group_get_chat_id(alice.get(), ag, chat_id, nullptr));
+    const GC_Chat *bc = gc_get_group(bob->m->group_handler, 0);
+    ASSERT_NE(bc, nullptr);
+
+    // Carol (uninvited friend) creates a group entry so she would accept any probe response.
+    uint8_t carol_sk[TOX_GROUP_SECRET_KEY_SIZE];
+    random_bytes(carol->m->rng, carol_sk, sizeof(carol_sk));
+    const uint8_t cname[] = "Carol";
+    const uint32_t cg = tox_group_join_as(carol.get(), chat_id, TOX_GROUP_PRIVACY_STATE_PRIVATE,
+        carol_sk, nullptr, cname, sizeof(cname) - 1, nullptr, 0, nullptr, nullptr);
+    ASSERT_NE(cg, UINT32_MAX);
+    // Let Carol's own probe cycle set last_time_peers_loaded so she would accept a response.
+    tox_iterate(carol.get(), nullptr);
+
+    // Build a probe legitimately signed by Bob, but bound to Carol's real_pk instead of Alice's.
+    uint8_t carol_real_pk[CRYPTO_PUBLIC_KEY_SIZE];
+    tox_self_get_public_key(carol.get(), carol_real_pk);
+    constexpr size_t kNonceSize = 32;
+    uint8_t probe[2 + kNonceSize + CRYPTO_SHA256_SIZE + SIG_PUBLIC_KEY_SIZE + SIGNATURE_SIZE];
+    probe[0] = GP_FRIEND_INVITE;
+    probe[1] = GROUP_PROBE;
+    uint8_t *nonce = probe + 2;
+    uint8_t *hash = nonce + kNonceSize;
+    uint8_t *prober_sig_pk = hash + CRYPTO_SHA256_SIZE;
+    uint8_t *sig = prober_sig_pk + SIG_PUBLIC_KEY_SIZE;
+    random_bytes(bob->m->rng, nonce, kNonceSize);
+
+    uint8_t hash_input[CHAT_ID_SIZE + kNonceSize];
+    std::memcpy(hash_input, chat_id, CHAT_ID_SIZE);
+    std::memcpy(hash_input + CHAT_ID_SIZE, nonce, kNonceSize);
+    crypto_sha256(hash, hash_input, sizeof(hash_input));
+    std::memcpy(prober_sig_pk, bc->self_public_key.sig, SIG_PUBLIC_KEY_SIZE);
+
+    uint8_t sign_input[CHAT_ID_SIZE + kNonceSize + CRYPTO_PUBLIC_KEY_SIZE];
+    std::memcpy(sign_input, chat_id, CHAT_ID_SIZE);
+    std::memcpy(sign_input + CHAT_ID_SIZE, nonce, kNonceSize);
+    std::memcpy(sign_input + CHAT_ID_SIZE + kNonceSize, carol_real_pk, CRYPTO_PUBLIC_KEY_SIZE);
+    ASSERT_TRUE(crypto_signature_create(
+        sig, sign_input, sizeof(sign_input), get_sig_sk(&bc->secrets->self_secret_key)));
+
+    uint8_t mask_input[1 + CHAT_ID_SIZE + kNonceSize];
+    std::memcpy(mask_input + 1, chat_id, CHAT_ID_SIZE);
+    std::memcpy(mask_input + 1 + CHAT_ID_SIZE, nonce, kNonceSize);
+    for (uint8_t b = 0; b < (SIG_PUBLIC_KEY_SIZE + SIGNATURE_SIZE) / CRYPTO_SHA256_SIZE; ++b) {
+        mask_input[0] = b;
+        uint8_t mask[CRYPTO_SHA256_SIZE];
+        crypto_sha256(mask, mask_input, sizeof(mask_input));
+        for (size_t i = 0; i < CRYPTO_SHA256_SIZE; ++i) {
+            prober_sig_pk[b * CRYPTO_SHA256_SIZE + i] ^= mask[i];
+        }
+    }
+
+    // Carol forwards Bob's probe (signed for Carol) to Alice.
+    ASSERT_TRUE(send_group_invite_packet(carol->m, 0, probe, sizeof(probe)));
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), nullptr);
+            tox_iterate(bob.get(), nullptr);
+            tox_iterate(carol.get(), nullptr);
+            const GC_Chat *cc = gc_get_group(carol->m->group_handler, cg);
+            return cc != nullptr && cc->numpeers > 1;
+        },
+        5000);
+
+    const GC_Chat *cc = gc_get_group(carol->m->group_handler, cg);
+    ASSERT_NE(cc, nullptr);
+    EXPECT_EQ(cc->numpeers, 1u);
+}
+
+TEST(GroupRestoreValidation, LeavingGroupDoesNotAnswerProbes)
+{
+    tox::test::Simulation sim{47};
+    const auto alice_node = sim.create_node();
+    const auto bob_node = sim.create_node();
+    const auto alice = alice_node->create_tox();
+    const auto bob = bob_node->create_tox();
+    ASSERT_NE(alice, nullptr);
+    ASSERT_NE(bob, nullptr);
+    ASSERT_TRUE(tox::test::connect_friends(sim, *alice_node, alice.get(), *bob_node, bob.get()));
+
+    const uint8_t gname[] = "Leaving";
+    const uint8_t aname[] = "Alice";
+    const uint32_t ag = tox_group_new(alice.get(), TOX_GROUP_PRIVACY_STATE_PRIVATE, gname,
+        sizeof(gname) - 1, aname, sizeof(aname) - 1, nullptr);
+    ASSERT_NE(ag, UINT32_MAX);
+
+    tox_callback_group_invite(bob.get(),
+        [](Tox *t, uint32_t fnum, const uint8_t *data, size_t len, const uint8_t *, size_t,
+            void *) {
+            const uint8_t bname[] = "Bob";
+            tox_group_invite_accept(
+                t, fnum, data, len, bname, sizeof(bname) - 1, nullptr, 0, nullptr);
+        });
+    ASSERT_TRUE(tox_group_invite_friend(alice.get(), ag, 0, nullptr));
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), nullptr);
+            tox_iterate(bob.get(), nullptr);
+            const GC_Chat *ac = gc_get_group(alice->m->group_handler, ag);
+            return ac != nullptr && ac->numpeers == 2 && ac->group[1].gconn.confirmed;
+        },
+        30000);
+
+    uint8_t chat_id[TOX_GROUP_CHAT_ID_SIZE];
+    uint8_t bob_sk[TOX_GROUP_SECRET_KEY_SIZE];
+    ASSERT_TRUE(tox_group_get_chat_id(alice.get(), ag, chat_id, nullptr));
+    ASSERT_TRUE(tox_group_self_get_secret_key(bob.get(), 0, bob_sk, nullptr));
+
+    // Drop GC UDP packets so Alice's exit broadcast is unacked and Alice stays in CS_LEAVING,
+    // while the friend connection between Alice and Bob stays online to carry probes.
+    sim.net().add_filter([](const tox::test::Packet &p) {
+        return p.data.empty()
+            || (p.data[0] != NET_PACKET_GC_LOSSLESS && p.data[0] != NET_PACKET_GC_LOSSY
+                && p.data[0] != NET_PACKET_GC_HANDSHAKE);
+    });
+
+    ASSERT_TRUE(tox_group_leave(alice.get(), ag, nullptr, 0, nullptr));
+    ASSERT_TRUE(tox_group_leave(bob.get(), 0, nullptr, 0, nullptr));
+    const GC_Chat *ac = &alice->m->group_handler->chats[ag];
+    ASSERT_EQ(ac->connection_state, CS_LEAVING);
+
+    // Bob rejoins via tox_group_join_as and probes Alice while Alice is still in CS_LEAVING.
+    const uint8_t bname[] = "Bob";
+    const uint32_t bg = tox_group_join_as(bob.get(), chat_id, TOX_GROUP_PRIVACY_STATE_PRIVATE,
+        bob_sk, nullptr, bname, sizeof(bname) - 1, nullptr, 0, nullptr, nullptr);
+    ASSERT_NE(bg, UINT32_MAX);
+
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), nullptr);
+            tox_iterate(bob.get(), nullptr);
+            const GC_Chat *bc = gc_get_group(bob->m->group_handler, bg);
+            return bc != nullptr && bc->numpeers > 1;
+        },
+        5000);
+    ASSERT_EQ(ac->connection_state, CS_LEAVING);
+    const GC_Chat *bc = gc_get_group(bob->m->group_handler, bg);
+    ASSERT_NE(bc, nullptr);
+    EXPECT_EQ(bc->numpeers, 1u);
+}
+
+TEST(GroupRestoreValidation, RestoredKnownMemberReceivesProbeResponseAndReconnects)
+{
+    tox::test::Simulation sim{48};
+    const auto alice_node = sim.create_node();
+    auto bob_node = sim.create_node();
+    const auto alice = alice_node->create_tox();
+    auto bob = bob_node->create_tox();
+    ASSERT_NE(alice, nullptr);
+    ASSERT_NE(bob, nullptr);
+    ASSERT_TRUE(tox::test::connect_friends(sim, *alice_node, alice.get(), *bob_node, bob.get()));
+
+    std::vector<uint8_t> bob_friend_save(tox_get_savedata_size(bob.get()));
+    tox_get_savedata(bob.get(), bob_friend_save.data());
+
+    const uint8_t gname[] = "Known";
+    const uint8_t aname[] = "Alice";
+    const uint32_t ag = tox_group_new(alice.get(), TOX_GROUP_PRIVACY_STATE_PRIVATE, gname,
+        sizeof(gname) - 1, aname, sizeof(aname) - 1, nullptr);
+    ASSERT_NE(ag, UINT32_MAX);
+
+    tox_callback_group_invite(bob.get(),
+        [](Tox *t, uint32_t fnum, const uint8_t *data, size_t len, const uint8_t *, size_t,
+            void *) {
+            const uint8_t bname[] = "Bob";
+            tox_group_invite_accept(
+                t, fnum, data, len, bname, sizeof(bname) - 1, nullptr, 0, nullptr);
+        });
+    ASSERT_TRUE(tox_group_invite_friend(alice.get(), ag, 0, nullptr));
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), nullptr);
+            tox_iterate(bob.get(), nullptr);
+            const GC_Chat *ac = gc_get_group(alice->m->group_handler, ag);
+            return ac != nullptr && ac->numpeers == 2 && ac->group[1].gconn.confirmed;
+        },
+        30000);
+
+    // Bob saves only chat_id + self_secret_key, disconnects, and moves to a new IP.
+    uint8_t chat_id[TOX_GROUP_CHAT_ID_SIZE];
+    uint8_t bob_sk[TOX_GROUP_SECRET_KEY_SIZE];
+    ASSERT_TRUE(tox_group_get_chat_id(alice.get(), ag, chat_id, nullptr));
+    ASSERT_TRUE(tox_group_self_get_secret_key(bob.get(), 0, bob_sk, nullptr));
+
+    ASSERT_TRUE(tox_group_disconnect(bob.get(), 0, nullptr));
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), nullptr);
+            tox_iterate(bob.get(), nullptr);
+            const GC_Chat *ac = gc_get_group(alice->m->group_handler, ag);
+            return ac != nullptr && ac->numpeers == 1;
+        },
+        5000);
+    bob.reset();
+
+    // Corrupt Alice's saved IP for Bob so reconnection must happen via Bob's signed probe.
+    GC_Chat *ac = gc_get_group(alice->m->group_handler, ag);
+    ASSERT_NE(ac, nullptr);
+    ASSERT_TRUE(addr_parse_ip("10.250.250.250", &ac->saved_peers[0].ip_port.ip));
+
+    std::unique_ptr<Tox_Options, decltype(&tox_options_free)> opts(
+        tox_options_new(nullptr), tox_options_free);
+    tox_options_set_savedata_type(opts.get(), TOX_SAVEDATA_TYPE_TOX_SAVE);
+    tox_options_set_savedata_data(opts.get(), bob_friend_save.data(), bob_friend_save.size());
+    bob_node = sim.create_node();
+    bob = bob_node->create_tox(opts.get());
+    ASSERT_NE(bob, nullptr);
+    ASSERT_TRUE(tox::test::bootstrap(bob.get(), *alice_node, alice.get()));
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), nullptr);
+            tox_iterate(bob.get(), nullptr);
+            return tox_friend_get_connection_status(alice.get(), 0, nullptr) != TOX_CONNECTION_NONE
+                && tox_friend_get_connection_status(bob.get(), 0, nullptr) != TOX_CONNECTION_NONE;
+        },
+        90000);
+    ASSERT_NE(tox_friend_get_connection_status(alice.get(), 0, nullptr), TOX_CONNECTION_NONE);
+    ASSERT_NE(tox_friend_get_connection_status(bob.get(), 0, nullptr), TOX_CONNECTION_NONE);
+
+    const uint8_t bname[] = "Bob";
+    Tox_Err_Group_Join_As join_err;
+    const uint32_t bg = tox_group_join_as(bob.get(), chat_id, TOX_GROUP_PRIVACY_STATE_PRIVATE,
+        bob_sk, nullptr, bname, sizeof(bname) - 1, nullptr, 0, nullptr, &join_err);
+    ASSERT_NE(bg, UINT32_MAX);
+    ASSERT_EQ(join_err, TOX_ERR_GROUP_JOIN_AS_OK);
+
+    bool reconnected = false;
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), nullptr);
+            tox_iterate(bob.get(), nullptr);
+            const GC_Chat *bc = gc_get_group(bob->m->group_handler, bg);
+            reconnected = bc != nullptr && bc->numpeers == 2 && bc->group[1].gconn.confirmed
+                && ac->numpeers == 2 && ac->group[1].gconn.confirmed;
+            return reconnected;
+        },
+        60000);
+    EXPECT_TRUE(reconnected);
+}
+
+TEST(GroupRestoreValidation, GroupProbeMasksIdentityAndChangesEachTime)
+{
+    tox::test::Simulation sim{49};
+    const auto alice_node = sim.create_node();
+    const auto bob_node = sim.create_node();
+    std::vector<std::vector<uint8_t>> probes;
+    const auto alice = alice_node->create_tox();
+    const auto bob = bob_node->create_tox();
+    ASSERT_NE(alice, nullptr);
+    ASSERT_NE(bob, nullptr);
+    ASSERT_TRUE(tox::test::connect_friends(sim, *alice_node, alice.get(), *bob_node, bob.get()));
+
+    ASSERT_EQ(friend_connection_callbacks(
+                  bob->m->fr_c, bob->m->friendlist[0].friendcon_id, GROUPCHAT_CALLBACK_INDEX,
+                  [](void *, int, bool, void *) { return 0; },
+                  [](void *obj, int, const uint8_t *data, uint16_t length, void *) {
+                      if (length >= 3 && data[0] == PACKET_ID_INVITE_GROUPCHAT
+                          && data[1] == GP_FRIEND_INVITE && data[2] == GROUP_PROBE) {
+                          static_cast<std::vector<std::vector<uint8_t>> *>(obj)->emplace_back(
+                              data + 3, data + length);
+                      }
+                      return 0;
+                  },
+                  [](void *, int, const uint8_t *, uint16_t, void *) { return 0; }, &probes, 0),
+        0);
+
+    const uint8_t gname[] = "Masked";
+    const uint8_t aname[] = "Alice";
+    const uint32_t ag = tox_group_new(alice.get(), TOX_GROUP_PRIVACY_STATE_PRIVATE, gname,
+        sizeof(gname) - 1, aname, sizeof(aname) - 1, nullptr);
+    ASSERT_NE(ag, UINT32_MAX);
+    GC_Chat *ac = gc_get_group(alice->m->group_handler, ag);
+    ASSERT_NE(ac, nullptr);
+
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), nullptr);
+            tox_iterate(bob.get(), nullptr);
+            return !probes.empty();
+        },
+        10000);
+    ASSERT_GE(probes.size(), 1u);
+
+    const size_t first_count = probes.size();
+    ac->last_time_peers_loaded = 0;
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), nullptr);
+            tox_iterate(bob.get(), nullptr);
+            return probes.size() > first_count;
+        },
+        10000);
+    ASSERT_GE(probes.size(), 2u);
+
+    const std::vector<uint8_t> &p1 = probes[0];
+    const std::vector<uint8_t> &p2 = probes[first_count];
+    constexpr size_t kNonceSize = 32;
+    constexpr size_t kExpectedLen
+        = kNonceSize + CRYPTO_SHA256_SIZE + SIG_PUBLIC_KEY_SIZE + SIGNATURE_SIZE;
+    ASSERT_EQ(p1.size(), kExpectedLen);
+    ASSERT_EQ(p2.size(), kExpectedLen);
+
+    for (const auto *probe : {&p1, &p2}) {
+        EXPECT_EQ(std::search(probe->begin(), probe->end(), ac->self_public_key.sig,
+                      ac->self_public_key.sig + SIG_PUBLIC_KEY_SIZE),
+            probe->end());
+        EXPECT_EQ(std::search(probe->begin(), probe->end(), ac->self_public_key.enc,
+                      ac->self_public_key.enc + ENC_PUBLIC_KEY_SIZE),
+            probe->end());
+    }
+
+    // Every 32-byte block (nonce, hash, masked sig pk, and masked signature halves) must change.
+    for (size_t off = 0; off < kExpectedLen; off += 32) {
+        EXPECT_NE(std::memcmp(p1.data() + off, p2.data() + off, 32), 0)
+            << "probe block at offset " << off << " was unchanged";
+    }
+}
+
+TEST(GroupRestoreValidation, KickedPeerPreviouslyTimedOutGetsNoProbeResponse)
+{
+    tox::test::Simulation sim{50};
+    const auto alice_node = sim.create_node();
+    const auto bob_node = sim.create_node();
+    const auto carol_node = sim.create_node();
+    uint32_t probe_responses = 0;
+    const auto alice = alice_node->create_tox();
+    const auto bob = bob_node->create_tox();
+    const auto carol = carol_node->create_tox();
+    ASSERT_NE(alice, nullptr);
+    ASSERT_NE(bob, nullptr);
+    ASSERT_NE(carol, nullptr);
+    const auto iterate_all = [&]() {
+        tox_iterate(alice.get(), nullptr);
+        tox_iterate(bob.get(), nullptr);
+        tox_iterate(carol.get(), nullptr);
+    };
+
+    uint8_t alice_pk[TOX_PUBLIC_KEY_SIZE];
+    uint8_t bob_pk[TOX_PUBLIC_KEY_SIZE];
+    uint8_t carol_pk[TOX_PUBLIC_KEY_SIZE];
+    tox_self_get_public_key(alice.get(), alice_pk);
+    tox_self_get_public_key(bob.get(), bob_pk);
+    tox_self_get_public_key(carol.get(), carol_pk);
+    ASSERT_NE(tox_friend_add_norequest(alice.get(), bob_pk, nullptr), UINT32_MAX);
+    ASSERT_NE(tox_friend_add_norequest(alice.get(), carol_pk, nullptr), UINT32_MAX);
+    ASSERT_NE(tox_friend_add_norequest(bob.get(), alice_pk, nullptr), UINT32_MAX);
+    ASSERT_NE(tox_friend_add_norequest(bob.get(), carol_pk, nullptr), UINT32_MAX);
+    ASSERT_NE(tox_friend_add_norequest(carol.get(), alice_pk, nullptr), UINT32_MAX);
+    ASSERT_NE(tox_friend_add_norequest(carol.get(), bob_pk, nullptr), UINT32_MAX);
+    ASSERT_TRUE(tox::test::bootstrap(bob.get(), *alice_node, alice.get()));
+    ASSERT_TRUE(tox::test::bootstrap(carol.get(), *alice_node, alice.get()));
+    sim.run_until(
+        [&]() {
+            iterate_all();
+            return tox_friend_get_connection_status(alice.get(), 0, nullptr) != TOX_CONNECTION_NONE
+                && tox_friend_get_connection_status(alice.get(), 1, nullptr) != TOX_CONNECTION_NONE
+                && tox_friend_get_connection_status(bob.get(), 0, nullptr) != TOX_CONNECTION_NONE
+                && tox_friend_get_connection_status(bob.get(), 1, nullptr) != TOX_CONNECTION_NONE
+                && tox_friend_get_connection_status(carol.get(), 0, nullptr) != TOX_CONNECTION_NONE
+                && tox_friend_get_connection_status(carol.get(), 1, nullptr) != TOX_CONNECTION_NONE;
+        },
+        30000);
+    ASSERT_NE(tox_friend_get_connection_status(bob.get(), 0, nullptr), TOX_CONNECTION_NONE);
+    ASSERT_NE(tox_friend_get_connection_status(bob.get(), 1, nullptr), TOX_CONNECTION_NONE);
+
+    const uint8_t gname[] = "KickTimeout";
+    const uint8_t aname[] = "Alice";
+    const uint32_t ag = tox_group_new(alice.get(), TOX_GROUP_PRIVACY_STATE_PRIVATE, gname,
+        sizeof(gname) - 1, aname, sizeof(aname) - 1, nullptr);
+    ASSERT_NE(ag, UINT32_MAX);
+
+    const auto accept_invite = [](Tox *t, uint32_t fnum, const uint8_t *data, size_t len,
+                                   const uint8_t *, size_t, void *) {
+        const uint8_t name[] = "Peer";
+        tox_group_invite_accept(t, fnum, data, len, name, sizeof(name) - 1, nullptr, 0, nullptr);
+    };
+    tox_callback_group_invite(bob.get(), accept_invite);
+    tox_callback_group_invite(carol.get(), accept_invite);
+    ASSERT_TRUE(tox_group_invite_friend(alice.get(), ag, 0, nullptr));
+    ASSERT_TRUE(tox_group_invite_friend(alice.get(), ag, 1, nullptr));
+
+    const auto confirmed_count = [](const GC_Chat *chat) {
+        uint32_t count = 0;
+        if (chat == nullptr) {
+            return count;
+        }
+        for (uint32_t i = 1; i < chat->numpeers; ++i) {
+            if (chat->group[i].gconn.confirmed) {
+                ++count;
+            }
+        }
+        return count;
+    };
+
+    sim.run_until(
+        [&]() {
+            iterate_all();
+            const GC_Chat *ac = gc_get_group(alice->m->group_handler, ag);
+            const GC_Chat *bc = gc_get_group(bob->m->group_handler, 0);
+            const GC_Chat *cc = gc_get_group(carol->m->group_handler, 0);
+            return confirmed_count(ac) == 2 && confirmed_count(bc) == 2 && confirmed_count(cc) == 2;
+        },
+        30000);
+
+    GC_Chat *ac = gc_get_group(alice->m->group_handler, ag);
+    GC_Chat *bc_orig = gc_get_group(bob->m->group_handler, 0);
+    GC_Chat *cc = gc_get_group(carol->m->group_handler, 0);
+    ASSERT_NE(ac, nullptr);
+    ASSERT_NE(bc_orig, nullptr);
+    ASSERT_NE(cc, nullptr);
+
+    uint8_t chat_id[TOX_GROUP_CHAT_ID_SIZE];
+    uint8_t bob_sk[TOX_GROUP_SECRET_KEY_SIZE];
+    uint8_t bob_enc_pk[ENC_PUBLIC_KEY_SIZE];
+    ASSERT_TRUE(tox_group_get_chat_id(alice.get(), ag, chat_id, nullptr));
+    ASSERT_TRUE(tox_group_self_get_secret_key(bob.get(), 0, bob_sk, nullptr));
+    std::memcpy(bob_enc_pk, bc_orig->self_public_key.enc, ENC_PUBLIC_KEY_SIZE);
+
+    const IP bob_ip = bob_node->ip;
+    auto drop_bob_gc = std::make_shared<bool>(true);
+    sim.net().add_filter([drop_bob_gc, bob_ip](const tox::test::Packet &p) {
+        if (!*drop_bob_gc || p.data.empty()) {
+            return true;
+        }
+        if (!ip_equal(&p.from.ip, &bob_ip) && !ip_equal(&p.to.ip, &bob_ip)) {
+            return true;
+        }
+        return p.data[0] != NET_PACKET_GC_LOSSLESS && p.data[0] != NET_PACKET_GC_LOSSY
+            && p.data[0] != NET_PACKET_GC_HANDSHAKE;
+    });
+
+    // Wait until Bob times out on both Alice and Carol so both record Bob in timeout_list.
+    sim.run_until(
+        [&]() {
+            iterate_all();
+            return ac->numpeers == 2 && cc->numpeers == 2;
+        },
+        120000);
+    ASSERT_EQ(ac->numpeers, 2u);
+    ASSERT_EQ(cc->numpeers, 2u);
+
+    const auto in_timeout_list = [&](const GC_Chat *chat) {
+        for (const GC_TimedOutPeer &t : chat->timeout_list) {
+            if (t.last_seen != 0 && pk_equal(t.addr.public_key, bob_enc_pk)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    ASSERT_TRUE(in_timeout_list(ac));
+    ASSERT_TRUE(in_timeout_list(cc));
+
+    // Restore GC traffic so Bob reconnects while still in both timeout_lists, then Alice kicks Bob.
+    *drop_bob_gc = false;
+    sim.run_until(
+        [&]() {
+            if (get_peer_number_of_enc_pk(ac, bob_enc_pk, true) > 0) {
+                ac->last_timed_out_reconn_try = mono_time_get(ac->mono_time);
+            }
+            if (get_peer_number_of_enc_pk(cc, bob_enc_pk, true) > 0) {
+                cc->last_timed_out_reconn_try = mono_time_get(cc->mono_time);
+            }
+            iterate_all();
+            return get_peer_number_of_enc_pk(ac, bob_enc_pk, true) > 0
+                && get_peer_number_of_enc_pk(cc, bob_enc_pk, true) > 0;
+        },
+        60000);
+    const int bob_on_alice = get_peer_number_of_enc_pk(ac, bob_enc_pk, true);
+    ASSERT_GT(bob_on_alice, 0);
+    ASSERT_GT(get_peer_number_of_enc_pk(cc, bob_enc_pk, true), 0);
+    ASSERT_TRUE(in_timeout_list(ac));
+    ASSERT_TRUE(in_timeout_list(cc));
+
+    ASSERT_TRUE(
+        tox_group_kick_peer(alice.get(), ag, ac->group[bob_on_alice].peer_id.value, nullptr));
+    sim.run_until(
+        [&]() {
+            iterate_all();
+            return get_peer_number_of_enc_pk(ac, bob_enc_pk, false) == -1
+                && get_peer_number_of_enc_pk(cc, bob_enc_pk, false) == -1 && ac->numpeers == 2
+                && cc->numpeers == 2;
+        },
+        10000);
+    ASSERT_EQ(ac->numpeers, 2u);
+    ASSERT_EQ(cc->numpeers, 2u);
+
+    // Ensure Bob's old group entry is gone before Bob tries to restore and probe Alice & Carol.
+    ASSERT_TRUE(tox_group_leave(bob.get(), 0, nullptr, 0, nullptr));
+    sim.run_until(
+        [&]() {
+            iterate_all();
+            return gc_get_group_by_public_key(bob->m->group_handler, chat_id) == nullptr;
+        },
+        10000);
+
+    for (uint32_t f = 0; f < 2; ++f) {
+        ASSERT_EQ(friend_connection_callbacks(
+                      bob->m->fr_c, bob->m->friendlist[f].friendcon_id, GROUPCHAT_CALLBACK_INDEX,
+                      [](void *, int, bool, void *) { return 0; },
+                      [](void *obj, int, const uint8_t *data, uint16_t length, void *) {
+                          if (length >= 3 && data[0] == PACKET_ID_INVITE_GROUPCHAT
+                              && data[1] == GP_FRIEND_INVITE && data[2] == GROUP_PROBE_RESPONSE) {
+                              ++(*static_cast<uint32_t *>(obj));
+                          }
+                          return 0;
+                      },
+                      [](void *, int, const uint8_t *, uint16_t, void *) { return 0; },
+                      &probe_responses, 0),
+            0);
+    }
+
+    const uint8_t bname[] = "Bob";
+    Tox_Err_Group_Join_As join_err;
+    const uint32_t bg = tox_group_join_as(bob.get(), chat_id, TOX_GROUP_PRIVACY_STATE_PRIVATE,
+        bob_sk, nullptr, bname, sizeof(bname) - 1, nullptr, 0, nullptr, &join_err);
+    ASSERT_NE(bg, UINT32_MAX);
+    ASSERT_EQ(join_err, TOX_ERR_GROUP_JOIN_AS_OK);
+
+    sim.run_until(
+        [&]() {
+            iterate_all();
+            const GC_Chat *bc = gc_get_group(bob->m->group_handler, bg);
+            return probe_responses > 0 || (bc != nullptr && bc->numpeers > 1);
+        },
+        10000);
+
+    EXPECT_FALSE(in_timeout_list(ac));
+    EXPECT_FALSE(in_timeout_list(cc));
+    EXPECT_EQ(probe_responses, 0u);
+    const GC_Chat *bc = gc_get_group(bob->m->group_handler, bg);
+    ASSERT_NE(bc, nullptr);
+    EXPECT_EQ(bc->numpeers, 1u);
 }
 
 TEST_F(GroupOverRelay, DirectPeerRestartingAsTcpOnlyReconnectsPromptly)
