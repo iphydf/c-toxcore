@@ -283,6 +283,21 @@ TEST_F(GroupLossless, AcknowledgesAMessageHeldForAnEarlierOne)
     EXPECT_EQ(sends_of_second, 1);
 }
 
+// Alice would only send it again after two seconds.
+TEST_F(GroupLossless, AsksForAMissingMessageAtOnce)
+{
+    int num_messages = 0;
+    drop_ = [&](const tox::test::Packet &p) {
+        return is_group_packet(p, NET_PACKET_GC_LOSSLESS, *bob_node_) && ++num_messages == 2;
+    };
+    const std::vector<std::string> sent = {"a", "b", "c"};
+    for (const std::string &message : sent) {
+        send(message);
+    }
+    run_for(1000);
+    EXPECT_EQ(received_, sent);
+}
+
 TEST_F(GroupLossless, ReceivesMessagesAfterRejectingAFragmentedOne)
 {
     // Longer than the maximum message.
