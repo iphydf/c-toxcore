@@ -2,6 +2,7 @@
 #include "group_connection.h"
 // clang-format on
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <cstdint>
@@ -455,6 +456,38 @@ TEST_P(GroupOldHandshake, DoesNotBreakTheConnection)
 
 INSTANTIATE_TEST_SUITE_P(Handshakes, GroupOldHandshake,
     ::testing::Combine(::testing::Bool(), ::testing::Bool(), ::testing::Bool()));
+
+// Bob holds the second message until the first comes, and then both come again
+// together. Every message still reaches him once, also a full ring later.
+TEST_F(GroupLossless, DeliversEachMessageOnceWhenOneArrivesTwice)
+{
+    // Bob can't ask for the first message, so Alice sends both again.
+    bool lost_first = false;
+    drop_ = [&](const tox::test::Packet &p) {
+        if (is_group_packet(p, NET_PACKET_GC_LOSSLESS, *bob_node_)) {
+            return !std::exchange(lost_first, true);
+        }
+        return is_group_packet(p, NET_PACKET_GC_LOSSY, *alice_node_) && received_.size() < 2;
+    };
+
+    std::vector<std::string> sent{"a", "b"};
+    send(sent[0]);
+    send(sent[1]);
+    run_for(5000);
+    ASSERT_EQ(received_, sent);
+
+    run_until(
+        [&]() {
+            if (sent.size() < 2 + GCC_BUFFER_SIZE) {
+                sent.push_back(std::to_string(sent.size()));
+                send(sent.back());
+            }
+            return false;
+        },
+        (GCC_BUFFER_SIZE + 100) * tox::test::Simulation::kDefaultTickIntervalMs);
+
+    EXPECT_THAT(received_, ::testing::ElementsAreArray(sent));
+}
 
 class GroupConnection : public ::testing::Test {
 protected:
