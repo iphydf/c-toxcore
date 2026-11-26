@@ -117,6 +117,29 @@ TEST_F(SharedKeyCacheTest, KeysStayUntilTimeout)
     EXPECT_EQ(shared_key_cache_lookup(cache, pks[1]), pointers[1]);
 }
 
+TEST_F(SharedKeyCacheTest, KeepsAKeyWithinItsTimeout)
+{
+    // Two keys in one bucket.
+    std::uint8_t a_pk[CRYPTO_PUBLIC_KEY_SIZE], a_sk[CRYPTO_SECRET_KEY_SIZE];
+    std::uint8_t b_pk[CRYPTO_PUBLIC_KEY_SIZE], b_sk[CRYPTO_SECRET_KEY_SIZE];
+    do {
+        crypto_new_keypair(&node->c_random, a_pk, a_sk);
+    } while (a_pk[8] != 0x42);
+    do {
+        crypto_new_keypair(&node->c_random, b_pk, b_sk);
+    } while (b_pk[8] != 0x42);
+
+    const std::uint8_t *shared_a = shared_key_cache_lookup(cache, a_pk);
+    ASSERT_NE(shared_a, nullptr);
+
+    sim->advance_time(2000);  // Well within the timeout
+    mono_time_update(mono_time);
+    ASSERT_NE(shared_key_cache_lookup(cache, b_pk), nullptr);
+
+    // Still cached where it was
+    EXPECT_EQ(shared_key_cache_lookup(cache, a_pk), shared_a);
+}
+
 TEST_F(SharedKeyCacheTest, SlotExhaustionAndLRU)
 {
     // Fill one bucket (4 slots)

@@ -63,9 +63,10 @@ TEST(TCPServer, SurvivesSameKeyReconnectWithPendingData)
     relay.ip.ip.v4 = get_ip4_loopback();
     relay.port = net_htons(kRelayPort);
 
+    int custom_object = 0;
     auto confirm = [&](const uint8_t *pk, const uint8_t *sk) -> TCP_Client_Connection * {
-        TCP_Client_Connection *c = new_tcp_connection(
-            logger, mem, mono_time, rng, ns, ev, &relay, relay_pk, pk, sk, nullptr, nullptr);
+        TCP_Client_Connection *c = new_tcp_connection(logger, mem, mono_time, rng, ns, ev, &relay,
+            relay_pk, pk, sk, nullptr, nullptr, &custom_object, 0);
         sleep_ms(50);
         for (int i = 0; i < 30 && tcp_con_status(c) != TCP_CLIENT_CONFIRMED; ++i) {
             mono_time_update(mono_time);
@@ -103,8 +104,8 @@ TEST(TCPServer, SurvivesSameKeyReconnectWithPendingData)
     }
 
     // Confirm B without letting the relay handle its confirming packet yet.
-    TCP_Client_Connection *b = new_tcp_connection(
-        logger, mem, mono_time, rng, ns, ev, &relay, relay_pk, key_pk, key_sk, nullptr, nullptr);
+    TCP_Client_Connection *b = new_tcp_connection(logger, mem, mono_time, rng, ns, ev, &relay,
+        relay_pk, key_pk, key_sk, nullptr, nullptr, &custom_object, 1);
     ASSERT_NE(b, nullptr);
     sleep_ms(50);
     mono_time_update(mono_time);

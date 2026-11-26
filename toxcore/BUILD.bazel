@@ -179,6 +179,7 @@ cc_test(
         ":ev",
         ":ev_test_util",
         ":logger",
+        ":mem",
         ":net",
         ":os_event",
         ":os_memory",
@@ -570,6 +571,7 @@ cc_library(
         ":ccompat",
         ":mem",
         ":net",
+        "@psocket",
     ],
 )
 
@@ -633,6 +635,8 @@ cc_test(
     size = "small",
     srcs = ["network_test.cc"],
     deps = [
+        ":logger",
+        ":net_profile",
         ":network",
         ":network_test_util",
         "//c-toxcore/testing/support",
@@ -704,7 +708,6 @@ cc_library(
         ":net",
         ":network",
         ":util",
-        "@psocket",
     ],
 )
 
@@ -1055,6 +1058,7 @@ cc_test(
         ":logger",
         ":network",
         ":os_memory",
+        ":os_network",
         ":os_random",
         "//c-toxcore/testing/support",
         "@com_google_googletest//:gtest",
@@ -1553,11 +1557,23 @@ cc_library(
     ],
 )
 
+cc_test(
+    name = "group_test",
+    size = "small",
+    srcs = ["group_test.cc"],
+    deps = [
+        ":group",
+        ":mem",
+        ":tox",
+        "@com_google_googletest//:gtest",
+        "@com_google_googletest//:gtest_main",
+    ],
+)
+
 cc_library(
     name = "tox_options",
     srcs = ["tox_options.c"],
     hdrs = ["tox_options.h"],
-    copts = ["-UTOX_HIDE_DEPRECATED"],
     visibility = ["//c-toxcore:__subpackages__"],
     deps = [
         ":ccompat",

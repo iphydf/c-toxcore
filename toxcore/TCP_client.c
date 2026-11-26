@@ -28,7 +28,7 @@ typedef struct TCP_Client_Conn {
     // TODO(iphydf): Add an enum for this.
     uint8_t status; /* 0 if not used, 1 if other is offline, 2 if other is online. */
     uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE];
-    uint32_t number;
+    int number;
 } TCP_Client_Conn;
 
 struct TCP_Client_Connection {
@@ -70,8 +70,8 @@ struct TCP_Client_Connection {
     void *_Nullable forwarded_response_callback_object;
 
     /* Can be used by user. */
-    void *_Nullable custom_object;
-    uint32_t custom_uint;
+    void *_Nonnull custom_object;
+    int custom_number;
 };
 
 const uint8_t *tcp_con_public_key(const TCP_Client_Connection *con)
@@ -92,17 +92,9 @@ void *tcp_con_custom_object(const TCP_Client_Connection *con)
 {
     return con->custom_object;
 }
-uint32_t tcp_con_custom_uint(const TCP_Client_Connection *con)
+int tcp_con_custom_number(const TCP_Client_Connection *con)
 {
-    return con->custom_uint;
-}
-void tcp_con_set_custom_object(TCP_Client_Connection *con, void *object)
-{
-    con->custom_object = object;
-}
-void tcp_con_set_custom_uint(TCP_Client_Connection *con, uint32_t value)
-{
-    con->custom_uint = value;
+    return con->custom_number;
 }
 
 /**
@@ -332,7 +324,7 @@ static int generate_handshake(TCP_Client_Connection *_Nonnull tcp_conn)
  * @retval 0 on success.
  * @retval -1 on failure.
  */
-static int handle_handshake(TCP_Client_Connection *_Nonnull tcp_conn, const uint8_t *_Nonnull data)
+static int handle_handshake(TCP_Client_Connection *_Nonnull tcp_conn, const uint8_t data[_Nonnull TCP_SERVER_HANDSHAKE_SIZE])
 {
     uint8_t plain[CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_NONCE_SIZE];
     const int len = decrypt_data_symmetric(tcp_conn->con.mem, tcp_conn->con.shared_key, data, data + CRYPTO_NONCE_SIZE,
@@ -434,7 +426,7 @@ int send_oob_packet(const Logger *logger, TCP_Client_Connection *con, const uint
  * return 0 on success.
  * return -1 on failure.
  */
-int set_tcp_connection_number(TCP_Client_Connection *con, uint8_t con_id, uint32_t number)
+int set_tcp_connection_number(TCP_Client_Connection *con, uint8_t con_id, int number)
 {
     if (con_id >= NUM_CLIENT_CONNECTIONS) {
         return -1;
@@ -588,11 +580,15 @@ void forwarding_handler(TCP_Client_Connection *con, forwarded_response_cb *forwa
     con->forwarded_response_callback_object = object;
 }
 
-/** Create new TCP connection to ip_port/public_key */
+/** @brief Create new TCP connection to ip_port/public_key.
+ *
+ * @param custom_object What `tcp_con_custom_object` gives back.
+ * @param custom_number What `tcp_con_custom_number` gives back.
+ */
 TCP_Client_Connection *new_tcp_connection(
     const Logger *logger, const Memory *mem, const Mono_Time *mono_time, const Random *rng, const Network *ns, Ev *ev,
-    const IP_Port *ip_port, const uint8_t *public_key, const uint8_t *self_public_key, const uint8_t *self_secret_key,
-    const TCP_Proxy_Info *proxy_info, Net_Profile *net_profile)
+    const IP_Port *ip_port, const uint8_t *public_key, const uint8_t *self_public_key, const uint8_t self_secret_key[CRYPTO_SECRET_KEY_SIZE],
+    const TCP_Proxy_Info *proxy_info, Net_Profile *net_profile, void *custom_object, int custom_number)
 {
     assert(logger != nullptr);
     assert(mem != nullptr);
@@ -660,6 +656,8 @@ TCP_Client_Connection *new_tcp_connection(
     temp->con.ip_port = *ip_port;
     temp->con.net_profile = net_profile;
     temp->ev = ev;
+    temp->custom_object = custom_object;
+    temp->custom_number = custom_number;
     memcpy(temp->public_key, public_key, CRYPTO_PUBLIC_KEY_SIZE);
     memcpy(temp->self_public_key, self_public_key, CRYPTO_PUBLIC_KEY_SIZE);
     if (encrypt_precompute(temp->public_key, self_secret_key, temp->con.shared_key) != 0) {

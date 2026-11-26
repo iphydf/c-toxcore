@@ -45,17 +45,17 @@ static void check_founder_state(ToxNode *self, uint32_t group_number, const uint
     ck_assert(tox_group_get_privacy_state(tox, group_number, &query_err) == NEW_PRIV_STATE);
     ck_assert(query_err == TOX_ERR_GROUP_STATE_QUERY_OK);
 
-    uint8_t password[TOX_GROUP_MAX_PASSWORD_SIZE];
+    uint8_t password[TOX_GROUP_MAX_PASSWORD_LENGTH];
     size_t pass_len = tox_group_get_password_size(tox, group_number, &query_err);
     ck_assert(query_err == TOX_ERR_GROUP_STATE_QUERY_OK);
-    tox_group_get_password(tox, group_number, password, &query_err);
+    tox_group_get_password(tox, group_number, password, sizeof(password), &query_err);
     ck_assert(query_err == TOX_ERR_GROUP_STATE_QUERY_OK);
     ck_assert(pass_len == PASS_LEN && memcmp(password, PASSWORD, pass_len) == 0);
 
     uint8_t gname[TOX_GROUP_MAX_GROUP_NAME_LENGTH];
     size_t gname_len = tox_group_get_name_size(tox, group_number, &query_err);
     ck_assert(query_err == TOX_ERR_GROUP_STATE_QUERY_OK);
-    tox_group_get_name(tox, group_number, gname, &query_err);
+    tox_group_get_name(tox, group_number, gname, sizeof(gname), &query_err);
     ck_assert(gname_len == GROUP_NAME_LEN && memcmp(gname, GROUP_NAME, gname_len) == 0);
 
     ck_assert(tox_group_get_peer_limit(tox, group_number, nullptr) == PEER_LIMIT);
@@ -69,7 +69,7 @@ static void check_founder_state(ToxNode *self, uint32_t group_number, const uint
     Tox_Err_Group_Self_Query sq_err;
     uint8_t self_name[TOX_MAX_NAME_LENGTH];
     size_t self_len = tox_group_self_get_name_size(tox, group_number, &sq_err);
-    tox_group_self_get_name(tox, group_number, self_name, nullptr);
+    tox_group_self_get_name(tox, group_number, self_name, sizeof(self_name), nullptr);
     ck_assert(self_len == PEER0_NICK_LEN && memcmp(self_name, PEER0_NICK, self_len) == 0);
 
     ck_assert(tox_group_self_get_status(tox, group_number, nullptr) == NEW_USER_STATUS);
@@ -84,7 +84,7 @@ static void founder_script(ToxNode *self, void *ctx)
 {
     const State *state = (const State *)ctx;
     Tox *tox = tox_node_get_tox(self);
-    tox_events_callback_group_peer_join(tox_node_get_dispatch(self), on_group_peer_join);
+    tox_dispatch_callback_group_peer_join(tox_node_get_dispatch(self), on_group_peer_join);
 
     tox_node_wait_for_self_connected(self);
     tox_node_wait_for_friend_connected(self, 0);
@@ -124,7 +124,7 @@ static void founder_script(ToxNode *self, void *ctx)
 
 static void bob_script(ToxNode *self, void *ctx)
 {
-    tox_events_callback_group_invite(tox_node_get_dispatch(self), on_group_invite);
+    tox_dispatch_callback_group_invite(tox_node_get_dispatch(self), on_group_invite);
     tox_node_wait_for_self_connected(self);
     tox_node_wait_for_friend_connected(self, 0);
 

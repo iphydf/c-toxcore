@@ -44,8 +44,8 @@ set_source_files_properties(
 # This version is for the entire project. All libraries (core, av, ...) move in
 # versions in a synchronised way.
 set(PROJECT_VERSION_MAJOR "0")
-set(PROJECT_VERSION_MINOR "2")
-set(PROJECT_VERSION_PATCH "25")
+set(PROJECT_VERSION_MINOR "3")
+set(PROJECT_VERSION_PATCH "0")
 set(PROJECT_VERSION "${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}.${PROJECT_VERSION_PATCH}")
 
 # set .so library version / following libtool scheme
@@ -641,6 +641,7 @@ if(UNITTEST AND TARGET GTest::gtest AND TARGET GTest::gmock)
   unit_test(toxcore crypto_core)
   unit_test(toxcore ev)
   unit_test(toxcore friend_connection)
+  unit_test(toxcore group)
   unit_test(toxcore group_announce)
   unit_test(toxcore group_chats)
   unit_test(toxcore group_connection)

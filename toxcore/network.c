@@ -217,7 +217,7 @@ int net_send_packet(const Networking_Core *net, const IP_Port *ip_port, Net_Pack
 
     assert(res <= INT_MAX);
 
-    if (res == packet.length && packet.data != nullptr) {
+    if (res > 0 && res == packet.length && packet.data != nullptr) {
         netprof_record_packet(net->udp_net_profile, packet.data[0], packet.length, PACKET_DIRECTION_SEND);
     }
 
@@ -252,7 +252,7 @@ static int receivepacket(const Network *_Nonnull ns, const Logger *_Nonnull log,
 
         if (!net_should_ignore_recv_error(error)) {
             Net_Strerror error_str;
-            LOGGER_ERROR(log, "unexpected error reading from socket: %u, %s", (unsigned int)error, net_strerror(error, &error_str));
+            LOGGER_ERROR(log, "unexpected error reading from socket: %d, %s", error, net_strerror(error, &error_str));
         }
 
         return -1; /* Nothing received. */

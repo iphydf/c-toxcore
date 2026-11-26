@@ -58,27 +58,27 @@ extern "C" {
 /**
  * The size of the salt part of a pass-key.
  */
-#define TOX_PASS_SALT_LENGTH           32
+#define TOX_PASS_SALT_SIZE             32
 
-uint32_t tox_pass_salt_length(void);
+uint32_t tox_pass_salt_size(void);
 
-typedef uint8_t Tox_Pass_Salt[TOX_PASS_SALT_LENGTH];
+typedef uint8_t Tox_Pass_Salt[TOX_PASS_SALT_SIZE];
 
 /**
  * The size of the key part of a pass-key.
  */
-#define TOX_PASS_KEY_LENGTH            32
+#define TOX_PASS_KEY_SIZE              32
 
-uint32_t tox_pass_key_length(void);
+uint32_t tox_pass_key_size(void);
 
 /**
  * The amount of additional data required to store any encrypted byte array.
- * Encrypting an array of N bytes requires N + TOX_PASS_ENCRYPTION_EXTRA_LENGTH
+ * Encrypting an array of N bytes requires N + TOX_PASS_ENCRYPTION_EXTRA_SIZE
  * bytes in the encrypted byte array.
  */
-#define TOX_PASS_ENCRYPTION_EXTRA_LENGTH 80
+#define TOX_PASS_ENCRYPTION_EXTRA_SIZE 80
 
-uint32_t tox_pass_encryption_extra_length(void);
+uint32_t tox_pass_encryption_extra_size(void);
 
 typedef enum Tox_Err_Key_Derivation {
 
@@ -100,7 +100,7 @@ typedef enum Tox_Err_Key_Derivation {
 
 } Tox_Err_Key_Derivation;
 
-const char *_Nonnull tox_err_key_derivation_to_string(Tox_Err_Key_Derivation error);
+const char *_Nonnull tox_err_key_derivation_to_string(Tox_Err_Key_Derivation value);
 
 typedef enum Tox_Err_Encryption {
 
@@ -128,7 +128,7 @@ typedef enum Tox_Err_Encryption {
 
 } Tox_Err_Encryption;
 
-const char *_Nonnull tox_err_encryption_to_string(Tox_Err_Encryption error);
+const char *_Nonnull tox_err_encryption_to_string(Tox_Err_Encryption value);
 
 typedef enum Tox_Err_Decryption {
 
@@ -143,7 +143,7 @@ typedef enum Tox_Err_Decryption {
     TOX_ERR_DECRYPTION_NULL,
 
     /**
-     * The input data was shorter than TOX_PASS_ENCRYPTION_EXTRA_LENGTH bytes
+     * The input data was shorter than TOX_PASS_ENCRYPTION_EXTRA_SIZE bytes
      */
     TOX_ERR_DECRYPTION_INVALID_LENGTH,
 
@@ -168,7 +168,7 @@ typedef enum Tox_Err_Decryption {
 
 } Tox_Err_Decryption;
 
-const char *_Nonnull tox_err_decryption_to_string(Tox_Err_Decryption error);
+const char *_Nonnull tox_err_decryption_to_string(Tox_Err_Decryption value);
 
 /*******************************************************************************
  *
@@ -184,7 +184,7 @@ const char *_Nonnull tox_err_decryption_to_string(Tox_Err_Decryption error);
  * Encrypts the given data with the given passphrase.
  *
  * The output array must be at least
- * `plaintext_len + TOX_PASS_ENCRYPTION_EXTRA_LENGTH` bytes long. This delegates
+ * `plaintext_len + TOX_PASS_ENCRYPTION_EXTRA_SIZE` bytes long. This delegates
  * to tox_pass_key_derive and tox_pass_key_encrypt.
  *
  * @param plaintext A byte array of length `plaintext_len`.
@@ -196,18 +196,18 @@ const char *_Nonnull tox_err_decryption_to_string(Tox_Err_Decryption error);
  * @return true on success.
  */
 bool tox_pass_encrypt(const uint8_t plaintext[_Nullable], size_t plaintext_len, const uint8_t passphrase[_Nullable], size_t passphrase_len,
-                      uint8_t ciphertext[_Nullable /*! plaintext_len + TOX_PASS_ENCRYPTION_EXTRA_LENGTH */], Tox_Err_Encryption *_Nullable error);
+                      uint8_t ciphertext[_Nullable /*! plaintext_len + TOX_PASS_ENCRYPTION_EXTRA_SIZE */], Tox_Err_Encryption *_Nullable error);
 
 /**
  * Decrypts the given data with the given passphrase.
  *
  * The output array must be at least
- * `ciphertext_len - TOX_PASS_ENCRYPTION_EXTRA_LENGTH` bytes long. This
+ * `ciphertext_len - TOX_PASS_ENCRYPTION_EXTRA_SIZE` bytes long. This
  * delegates to tox_pass_key_decrypt.
  *
  * @param ciphertext A byte array of length `ciphertext_len`.
  * @param ciphertext_len The length of the cipher text array. At least
- *   TOX_PASS_ENCRYPTION_EXTRA_LENGTH.
+ *   TOX_PASS_ENCRYPTION_EXTRA_SIZE.
  * @param passphrase The user-provided password. Can be empty.
  * @param passphrase_len The length of the password.
  * @param plaintext The plain text array to write the decrypted data to.
@@ -215,7 +215,7 @@ bool tox_pass_encrypt(const uint8_t plaintext[_Nullable], size_t plaintext_len, 
  * @return true on success.
  */
 bool tox_pass_decrypt(const uint8_t ciphertext[_Nullable], size_t ciphertext_len, const uint8_t passphrase[_Nullable],
-                      size_t passphrase_len, uint8_t plaintext[_Nullable /*! ciphertext_len - TOX_PASS_ENCRYPTION_EXTRA_LENGTH */], Tox_Err_Decryption *_Nullable error);
+                      size_t passphrase_len, uint8_t plaintext[_Nullable /*! ciphertext_len - TOX_PASS_ENCRYPTION_EXTRA_SIZE */], Tox_Err_Decryption *_Nullable error);
 
 /*******************************************************************************
  *
@@ -270,7 +270,7 @@ Tox_Pass_Key *_Nullable tox_pass_key_derive(
  *
  * @param passphrase The user-provided password. Can be empty.
  * @param passphrase_len The length of the password.
- * @param salt An array of exactly TOX_PASS_SALT_LENGTH bytes.
+ * @param salt An array of exactly TOX_PASS_SALT_SIZE bytes.
  *
  * @return new symmetric key on success, NULL on failure.
  */
@@ -283,7 +283,7 @@ Tox_Pass_Key *_Nullable tox_pass_key_derive_with_salt(
  * tox_pass_key_derive_with_salt.
  *
  * The output array must be at least
- * `plaintext_len + TOX_PASS_ENCRYPTION_EXTRA_LENGTH` bytes long.
+ * `plaintext_len + TOX_PASS_ENCRYPTION_EXTRA_SIZE` bytes long.
  *
  * @param plaintext A byte array of length `plaintext_len`.
  * @param plaintext_len The length of the plain text array. Bigger than 0.
@@ -292,7 +292,7 @@ Tox_Pass_Key *_Nullable tox_pass_key_derive_with_salt(
  * @return true on success.
  */
 bool tox_pass_key_encrypt(const Tox_Pass_Key *_Nullable key, const uint8_t plaintext[_Nullable], size_t plaintext_len,
-                          uint8_t ciphertext[_Nullable /*! plaintext_len + TOX_PASS_ENCRYPTION_EXTRA_LENGTH */], Tox_Err_Encryption *_Nullable error);
+                          uint8_t ciphertext[_Nullable /*! plaintext_len + TOX_PASS_ENCRYPTION_EXTRA_SIZE */], Tox_Err_Encryption *_Nullable error);
 
 /**
  * This is the inverse of tox_pass_key_encrypt, also using only keys produced by
@@ -300,13 +300,13 @@ bool tox_pass_key_encrypt(const Tox_Pass_Key *_Nullable key, const uint8_t plain
  *
  * @param ciphertext A byte array of length `ciphertext_len`.
  * @param ciphertext_len The length of the cipher text array. At least
- *   TOX_PASS_ENCRYPTION_EXTRA_LENGTH.
+ *   TOX_PASS_ENCRYPTION_EXTRA_SIZE.
  * @param plaintext The plain text array to write the decrypted data to.
  *
  * @return true on success.
  */
 bool tox_pass_key_decrypt(const Tox_Pass_Key *_Nullable key, const uint8_t ciphertext[_Nullable], size_t ciphertext_len,
-                          uint8_t plaintext[_Nullable /*! ciphertext_len - TOX_PASS_ENCRYPTION_EXTRA_LENGTH */], Tox_Err_Decryption *_Nullable error);
+                          uint8_t plaintext[_Nullable /*! ciphertext_len - TOX_PASS_ENCRYPTION_EXTRA_SIZE */], Tox_Err_Decryption *_Nullable error);
 
 typedef enum Tox_Err_Get_Salt {
 
@@ -328,7 +328,7 @@ typedef enum Tox_Err_Get_Salt {
 
 } Tox_Err_Get_Salt;
 
-const char *_Nonnull tox_err_get_salt_to_string(Tox_Err_Get_Salt error);
+const char *_Nonnull tox_err_get_salt_to_string(Tox_Err_Get_Salt value);
 
 /**
  * Retrieves the salt used to encrypt the given data.
@@ -337,9 +337,9 @@ const char *_Nonnull tox_err_get_salt_to_string(Tox_Err_Get_Salt error);
  * produce the same key as was previously used. Any data encrypted with this
  * module can be used as input.
  *
- * The cipher text must be at least TOX_PASS_ENCRYPTION_EXTRA_LENGTH bytes in
+ * The cipher text must be at least TOX_PASS_ENCRYPTION_EXTRA_SIZE bytes in
  * length.
- * The salt must be TOX_PASS_SALT_LENGTH bytes in length.
+ * The salt must be TOX_PASS_SALT_SIZE bytes in length.
  * If the passed byte arrays are smaller than required, the behaviour is
  * undefined.
  *
@@ -348,13 +348,13 @@ const char *_Nonnull tox_err_get_salt_to_string(Tox_Err_Get_Salt error);
  * Success does not say anything about the validity of the data, only that
  * data of the appropriate size was copied.
  *
- * @param ciphertext The encrypted data; at least TOX_PASS_ENCRYPTION_EXTRA_LENGTH bytes are read.
- * @param salt An array of exactly TOX_PASS_SALT_LENGTH bytes to write the salt to.
+ * @param ciphertext The encrypted data; at least TOX_PASS_ENCRYPTION_EXTRA_SIZE bytes are read.
+ * @param salt An array of exactly TOX_PASS_SALT_SIZE bytes to write the salt to.
  *
  * @return true on success.
  */
 bool tox_get_salt(
-    const uint8_t ciphertext[_Nullable TOX_PASS_ENCRYPTION_EXTRA_LENGTH],
+    const uint8_t ciphertext[_Nullable TOX_PASS_ENCRYPTION_EXTRA_SIZE],
     Tox_Pass_Salt _Nullable salt, Tox_Err_Get_Salt *_Nullable error);
 
 /**
@@ -363,17 +363,17 @@ bool tox_get_salt(
  * It does this check by verifying that the magic number is the one put in
  * place by the encryption functions.
  *
- * The data must be at least TOX_PASS_ENCRYPTION_EXTRA_LENGTH bytes in length.
+ * The data must be at least TOX_PASS_ENCRYPTION_EXTRA_SIZE bytes in length.
  * If the passed byte array is smaller than required, the behaviour is
  * undefined.
  *
  * If the data pointer is NULL, the behaviour is undefined
  *
- * @param data The data to check; at least TOX_PASS_ENCRYPTION_EXTRA_LENGTH bytes are read.
+ * @param data The data to check; at least TOX_PASS_ENCRYPTION_EXTRA_SIZE bytes are read.
  *
  * @return true if the data is encrypted by this module.
  */
-bool tox_is_data_encrypted(const uint8_t data[_Nonnull TOX_PASS_ENCRYPTION_EXTRA_LENGTH]);
+bool tox_is_data_encrypted(const uint8_t data[_Nonnull TOX_PASS_ENCRYPTION_EXTRA_SIZE]);
 
 #ifdef __cplusplus
 } /* extern "C" */
@@ -385,6 +385,20 @@ typedef Tox_Err_Key_Derivation TOX_ERR_KEY_DERIVATION;
 typedef Tox_Err_Encryption TOX_ERR_ENCRYPTION;
 typedef Tox_Err_Decryption TOX_ERR_DECRYPTION;
 typedef Tox_Err_Get_Salt TOX_ERR_GET_SALT;
+
+/* Renamed in 0.3.0: a fixed size is _SIZE. */
+#ifdef __cplusplus
+extern "C" {
+#endif
+#define TOX_PASS_SALT_LENGTH TOX_PASS_SALT_SIZE
+uint32_t tox_pass_salt_length(void);
+#define TOX_PASS_KEY_LENGTH TOX_PASS_KEY_SIZE
+uint32_t tox_pass_key_length(void);
+#define TOX_PASS_ENCRYPTION_EXTRA_LENGTH TOX_PASS_ENCRYPTION_EXTRA_SIZE
+uint32_t tox_pass_encryption_extra_length(void);
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
 
 //!TOKSTYLE+
 

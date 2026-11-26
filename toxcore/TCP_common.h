@@ -138,7 +138,7 @@ void tcp_free_recv_partial(TCP_Connection *_Nonnull con);
  * @retval -1 on failure (connection must be killed).
  */
 int read_packet_tcp_secure_connection(const Logger *_Nonnull logger, TCP_Connection *_Nonnull con, uint16_t *_Nonnull next_packet_length,
-                                      uint8_t *_Nonnull recv_nonce, uint8_t *_Nonnull data, uint16_t max_len);
+                                      uint8_t recv_nonce[_Nonnull CRYPTO_NONCE_SIZE], uint8_t *_Nonnull data, uint16_t max_len);
 
 #ifdef __cplusplus
 } /* extern "C" */

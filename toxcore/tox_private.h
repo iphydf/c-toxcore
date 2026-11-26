@@ -15,6 +15,15 @@
 #include "tox_events.h"
 #include "tox_options.h"
 
+//!TOKSTYLE-
+#ifndef DOXYGEN_IGNORE
+
+/* Compatibility with the 0.2 API: see the start of tox.h. */
+#define tox_group_peer_get_ip_address(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , tox_group_peer_get_ip_address_0_3, tox_group_peer_get_ip_address, , , , )(__VA_ARGS__)
+
+#endif
+//!TOKSTYLE+
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -197,7 +206,7 @@ uint32_t tox_dht_node_public_key_size(void);
  * @param port The node's port.
  */
 typedef void tox_dht_nodes_response_cb(
-    Tox *_Nonnull tox, const uint8_t public_key[_Nonnull TOX_PUBLIC_KEY_SIZE], const char *_Nonnull ip, uint32_t ip_length,
+    Tox *_Nonnull tox, const uint8_t public_key[_Nonnull TOX_PUBLIC_KEY_SIZE], const char *_Nullable ip, uint32_t ip_length,
     Tox_Port port, void *_Nullable user_data);
 
 /**
@@ -553,36 +562,51 @@ uint32_t tox_group_peer_ip_string_max_length(void);
  * number or ID is invalid, the return value is unspecified.
  *
  * @param group_number The group number of the group we wish to query.
- * @param peer_id The ID of the peer whose IP address length we want to
+ * @param peer_number The number of the peer whose IP address length we want to
  *   retrieve.
  */
-size_t tox_group_peer_get_ip_address_size(const Tox *_Nonnull tox, uint32_t group_number, uint32_t peer_id,
+size_t tox_group_peer_get_ip_address_size(const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_number,
         Tox_Err_Group_Peer_Query *_Nullable error);
 /**
- * Write the IP address associated with the designated peer_id for the
+ * Write the IP address associated with the designated peer_number for the
  * designated group number to ip_addr.
  *
  * If the peer is forcing TCP connections a placeholder value will be written
  * instead, indicating that their real IP address is unknown to us.
  *
- * If `peer_id` designates ourself, it will write either our own IP address or a
+ * If `peer_number` designates ourself, it will write either our own IP address or a
  * placeholder value, depending on whether or not we're forcing TCP connections.
  *
- * Call tox_group_peer_get_ip_address_size to determine the allocation size for
- * the `ip_addr` parameter.
+ * The address goes into `ip_addr`, which is `ip_addr_size` bytes long:
+ * tox_group_peer_get_ip_address_size says how many bytes that takes. NULL is a
+ * buffer of size 0.
  *
  * @param group_number The group number of the group we wish to query.
- * @param peer_id The ID of the peer whose public key we wish to retrieve.
- * @param ip_addr A valid memory region large enough to store the IP address
- *   string. If this parameter is NULL, this function call has no effect.
+ * @param peer_number The number of the peer whose public key we wish to retrieve.
  *
  * @return true on success.
  */
-bool tox_group_peer_get_ip_address(const Tox *_Nonnull tox, uint32_t group_number, uint32_t peer_id, uint8_t *_Nonnull ip_addr,
-                                   Tox_Err_Group_Peer_Query *_Nullable error);
+bool tox_group_peer_get_ip_address(const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_number, uint8_t ip_addr[_Nullable],
+                                   size_t ip_addr_size, Tox_Err_Group_Peer_Query *_Nullable error);
 
 #ifdef __cplusplus
 } /* extern "C" */
 #endif
+
+//!TOKSTYLE-
+#ifndef DOXYGEN_IGNORE
+
+/* The 0.2 form: see the start of this header. */
+#ifdef __cplusplus
+extern "C" {
+#endif
+bool tox_group_peer_get_ip_address(const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_number, uint8_t *_Nullable ip_addr,
+                                   Tox_Err_Group_Peer_Query *_Nullable error);
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
+#endif
+//!TOKSTYLE+
 
 #endif /* C_TOXCORE_TOXCORE_TOX_PRIVATE_H */

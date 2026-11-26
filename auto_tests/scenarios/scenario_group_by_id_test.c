@@ -33,11 +33,11 @@ static void script(ToxNode *self, void *ctx)
         ck_assert_uint_eq(num_groups, 1);
 
         Tox_Group_Number group_list[1];
-        tox_group_get_group_list(tox, group_list);
+        ck_assert(tox_group_get_group_list(tox, group_list, 1, nullptr));
         ck_assert_uint_eq(group_list[0], state->group_number);
 
-        // Test with NULL (should not crash)
-        tox_group_get_group_list(tox, NULL);
+        // NULL has room for no group.
+        ck_assert(!tox_group_get_group_list(tox, NULL, 0, nullptr));
     }
 
     {
@@ -67,7 +67,7 @@ static void script(ToxNode *self, void *ctx)
         ck_assert_uint_eq(num_groups, 2);
 
         Tox_Group_Number group_list[2];
-        tox_group_get_group_list(tox, group_list);
+        ck_assert(tox_group_get_group_list(tox, group_list, 2, nullptr));
         // Groups are added in order of their index in the array
         ck_assert_uint_eq(group_list[0], state->group_number);
         ck_assert_uint_eq(group_list[1], group2);
@@ -94,7 +94,7 @@ static void script(ToxNode *self, void *ctx)
         ck_assert_uint_eq(num_groups, 1);
 
         Tox_Group_Number group_list[1];
-        tox_group_get_group_list(tox, group_list);
+        ck_assert(tox_group_get_group_list(tox, group_list, 1, nullptr));
         ck_assert_uint_eq(group_list[0], group2);
     }
 

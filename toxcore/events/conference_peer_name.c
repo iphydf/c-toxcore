@@ -136,7 +136,7 @@ static bool tox_event_conference_peer_name_unpack_into(Tox_Event_Conference_Peer
 
 const Tox_Event_Conference_Peer_Name *tox_event_get_conference_peer_name(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_CONFERENCE_PEER_NAME ? event->data.conference_peer_name : nullptr;
+    return event->type == TOX_EVENT_TYPE_CONFERENCE_PEER_NAME ? event->data.conference_peer_name : nullptr;
 }
 
 Tox_Event_Conference_Peer_Name *tox_event_conference_peer_name_new(const Memory *mem)
@@ -168,7 +168,7 @@ static void tox_events_add_conference_peer_name(Tox_Events_State *_Nonnull state
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_CONFERENCE_PEER_NAME;
+    event.type = TOX_EVENT_TYPE_CONFERENCE_PEER_NAME;
     event.data.conference_peer_name = conference_peer_name;
 
     if (!tox_events_add(state->events, &event)) {
@@ -181,14 +181,19 @@ bool tox_event_conference_peer_name_unpack(
     Tox_Event_Conference_Peer_Name **event, Bin_Unpack *bu, const Memory *mem)
 {
     assert(event != nullptr);
-    assert(*event == nullptr);
-    *event = tox_event_conference_peer_name_new(mem);
+    Tox_Event_Conference_Peer_Name *const unpacked = tox_event_conference_peer_name_new(mem);
 
-    if (*event == nullptr) {
+    if (unpacked == nullptr) {
         return false;
     }
 
-    return tox_event_conference_peer_name_unpack_into(*event, bu);
+    if (!tox_event_conference_peer_name_unpack_into(unpacked, bu)) {
+        tox_event_conference_peer_name_free(unpacked, mem);
+        return false;
+    }
+
+    *event = unpacked;
+    return true;
 }
 
 /*****************************************************
@@ -223,11 +228,13 @@ void tox_events_handle_conference_peer_name(
 
 void tox_events_handle_conference_peer_name_dispatch(Tox *tox, const Tox_Event_Conference_Peer_Name *event, void *user_data)
 {
-    if (tox->conference_peer_name_callback == nullptr) {
+    tox_conference_peer_name_cb *const callback = tox->conference_peer_name_callback;
+
+    if (callback == nullptr) {
         return;
     }
 
     tox_unlock(tox);
-    tox->conference_peer_name_callback(tox, event->conference_number, event->peer_number, event->name, event->name_length, user_data);
+    callback(tox, event->conference_number, event->peer_number, event->name, event->name_length, user_data);
     tox_lock(tox);
 }

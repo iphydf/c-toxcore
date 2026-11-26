@@ -519,7 +519,7 @@ static int response_callback(void *object, uint8_t connection_id, const uint8_t 
 static int status_callback_good;
 static uint8_t status_callback_connection_id;
 static uint8_t status_callback_status;
-static int status_callback(void *object, uint32_t number, uint8_t connection_id, uint8_t status)
+static int status_callback(void *object, int number, uint8_t connection_id, uint8_t status)
 {
     if (object != (void *)2) {
         return 1;
@@ -535,7 +535,7 @@ static int status_callback(void *object, uint32_t number, uint8_t connection_id,
     return 0;
 }
 static int data_callback_good;
-static int data_callback(void *object, uint32_t number, uint8_t connection_id, const uint8_t *data, uint16_t length,
+static int data_callback(void *object, int number, uint8_t connection_id, const uint8_t *data, uint16_t length,
                          void *userdata)
 {
     if (object != (void *)3) {
@@ -611,7 +611,9 @@ static void test_client(void)
     ip_port_tcp_s.port = net_htons(ports[random_u32(rng) % NUM_PORTS]);
     ip_port_tcp_s.ip = get_loopback();
 
-    TCP_Client_Connection *conn = new_tcp_connection(logger, mem, mono_time, rng, ns, ev, &ip_port_tcp_s, self_public_key, f_public_key, f_secret_key, nullptr, nullptr);
+    int custom_object = 0;
+    TCP_Client_Connection *conn = new_tcp_connection(logger, mem, mono_time, rng, ns, ev, &ip_port_tcp_s, self_public_key, f_public_key, f_secret_key, nullptr, nullptr,
+                                  &custom_object, 0);
     ck_assert_msg(conn != nullptr, "Failed to create a TCP client connection.");
     // TCP sockets might need a moment before they can be written to.
     c_sleep(50);
@@ -648,7 +650,7 @@ static void test_client(void)
     crypto_new_keypair(rng, f2_public_key, f2_secret_key);
     ip_port_tcp_s.port = net_htons(ports[random_u32(rng) % NUM_PORTS]);
     TCP_Client_Connection *conn2 = new_tcp_connection(logger, mem, mono_time, rng, ns, ev, &ip_port_tcp_s, self_public_key, f2_public_key,
-                                   f2_secret_key, nullptr, nullptr);
+                                   f2_secret_key, nullptr, nullptr, &custom_object, 1);
     ck_assert_msg(conn2 != nullptr, "Failed to create a second TCP client connection.");
     c_sleep(50);
 
@@ -747,8 +749,9 @@ static void test_client_invalid(void)
     ip_port_tcp_s.port = net_htons(ports[random_u32(rng) % NUM_PORTS]);
     ip_port_tcp_s.ip = get_loopback();
     Ev *ev = os_event_new(mem, logger);
+    int custom_object = 0;
     TCP_Client_Connection *conn = new_tcp_connection(logger, mem, mono_time, rng, ns, ev, &ip_port_tcp_s,
-                                  self_public_key, f_public_key, f_secret_key, nullptr, nullptr);
+                                  self_public_key, f_public_key, f_secret_key, nullptr, nullptr, &custom_object, 0);
     ck_assert_msg(conn != nullptr, "Failed to create a TCP client connection.");
 
     // Run the client's main loop but not the server.
@@ -870,7 +873,7 @@ static void test_tcp_connection(void)
 }
 
 static bool tcp_oobdata_callback_called;
-static int tcp_oobdata_callback(void *object, const uint8_t *public_key, unsigned int id, const uint8_t *data,
+static int tcp_oobdata_callback(void *object, const uint8_t *public_key, int id, const uint8_t *data,
                                 uint16_t length, void *userdata)
 {
     const TCP_Connections *tcp_c = (const TCP_Connections *)object;

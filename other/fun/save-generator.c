@@ -80,7 +80,7 @@ static void print_information(const Tox *tox)
         return;
     }
 
-    tox_self_get_name(tox, name);
+    tox_self_get_name(tox, name, name_size, nullptr);
     name[name_size] = '\0';
 
     printf("INFORMATION\n");
@@ -158,7 +158,7 @@ int main(int argc, char *argv[])
         return -1;
     }
 
-    tox_get_savedata(tox, savedata);
+    tox_get_savedata(tox, savedata, length, nullptr);
 
     bool ret = write_save(savedata, length);
     free(savedata);

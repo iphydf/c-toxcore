@@ -18,102 +18,49 @@
 #include "ccompat.h"
 #include "mem.h"
 
-/**
- * Basically, the elements in the list are placed in order so that they can be searched for easily
- * - each element is seen as a big-endian integer when ordering them
- * - the ids array is maintained so that each id always matches
- * - the search algorithm cuts down the time to find the id associated with a piece of data
- *   at the cost of slow add/remove functions for large lists
- * - Starts at `1/2` of the array, compares the element in the array with the data,
- *   then moves `+/- 1/4` of the array depending on whether the value is greater or lower,
- *   then `+- 1/8`, etc, until the value is matched or its position where it should be in the array is found
- * - some considerations since the array size is never perfect
- */
-
-static int32_t list_index(uint32_t i)
-{
-    return ~i;
-}
-
-/** @brief Find data in list
+/** @brief Find data in list.
  *
- * @retval >=0 index of data in array
- * @retval <0  no match, returns index (return value is `list_index(index)`) where
- *   the data should be inserted
+ * @param index Where data is, or where it would go.
+ *
+ * @return true if data is in the list.
  */
-static int find(const BS_List *_Nonnull list, const uint8_t *_Nonnull data)
+static bool find(const BS_List *_Nonnull list, const void *_Nonnull data, uint32_t *_Nonnull index)
 {
-    // should work well, but could be improved
-    if (list->n == 0) {
-        return list_index(0);
-    }
+    // The elements before `lo` are less than data, those from `hi` on are
+    // greater.
+    uint32_t lo = 0;
+    uint32_t hi = list->n;
 
-    uint32_t i = list->n / 2; // current position in the array
-    uint32_t delta = i / 2;   // how much we move in the array
-
-    if (delta == 0) {
-        delta = 1;
-    }
-
-    int d = -1; // used to determine if closest match is found
-    // closest match is found if we move back to where we have already been
-
-    while (true) {
-        const int r = list->cmp_callback(data, list->data + list->element_size * i, list->element_size);
+    while (lo < hi) {
+        const uint32_t mid = lo + (hi - lo) / 2;
+        const int r = list->cmp_callback(data, list->data + list->element_size * mid, list->element_size);
 
         if (r == 0) {
-            return i;
+            *index = mid;
+            return true;
         }
 
         if (r > 0) {
-            // data is greater
-            // move down
-            i += delta;
-
-            if (d == 0 || i == list->n) {
-                // reached bottom of list, or closest match
-                return list_index(i);
-            }
-
-            delta = delta / 2;
-
-            if (delta == 0) {
-                delta = 1;
-                d = 1;
-            }
+            lo = mid + 1;
         } else {
-            // data is smaller
-            if (d == 1 || i == 0) {
-                // reached top or list or closest match
-                return list_index(i);
-            }
-
-            // move up
-            i -= delta;
-
-            delta = delta / 2;
-
-            if (delta == 0) {
-                delta = 1;
-                d = 0;
-            }
+            hi = mid;
         }
     }
+
+    *index = lo;
+    return false;
 }
 
 /**
- * Resizes the list.
+ * Resizes the list to hold new_size elements, which isn't 0.
  *
  * @return true on success.
  */
 static bool resize(BS_List *_Nonnull list, uint32_t new_size)
 {
-    if (new_size == 0) {
-        bs_list_free(list);
-        return true;
-    }
+    assert(new_size > 0);
 
-    uint8_t *data = (uint8_t *)mem_brealloc(list->mem, list->data, new_size * list->element_size);
+    uint8_t *data = (uint8_t *)mem_vrealloc(list->mem, list->data, new_size, list->element_size);
 
     if (data == nullptr) {
         return false;
@@ -124,10 +71,16 @@ static bool resize(BS_List *_Nonnull list, uint32_t new_size)
     int *ids = (int *)mem_vrealloc(list->mem, list->ids, new_size, sizeof(int));
 
     if (ids == nullptr) {
+        // The elements may have been shrunk: there's room for no more.
+        if (new_size < list->capacity) {
+            list->capacity = new_size;
+        }
+
         return false;
     }
 
     list->ids = ids;
+    list->capacity = new_size;
 
     return true;
 }
@@ -150,8 +103,6 @@ int bs_list_init(BS_List *list, const Memory *mem, uint32_t element_size, uint32
         }
     }
 
-    list->capacity = initial_capacity;
-
     return 1;
 }
 
@@ -167,32 +118,35 @@ void bs_list_free(BS_List *list)
 
     mem_delete(list->mem, list->ids);
     list->ids = nullptr;
+
+    list->n = 0;
+    list->capacity = 0;
 }
 
-int bs_list_find(const BS_List *list, const uint8_t *data)
+int bs_list_find(const BS_List *list, const void *data)
 {
-    const int r = find(list, data);
+    uint32_t i;
 
-    // return only -1 and positive values
-    if (r < 0) {
+    if (!find(list, data, &i)) {
         return -1;
     }
 
-    return list->ids[r];
+    return list->ids[i];
 }
 
-bool bs_list_add(BS_List *list, const uint8_t *data, int id)
+bool bs_list_add(BS_List *list, const void *data, int id)
 {
-    // find where the new element should be inserted
-    // see: return value of find()
-    int i = find(list, data);
+    uint32_t i;
 
-    if (i >= 0) {
+    if (find(list, data, &i)) {
         // already in list
         return false;
     }
 
-    i = ~i;
+    if (list->n >= INT32_MAX) {
+        // Keeps the new capacity below from wrapping.
+        return false;
+    }
 
     // increase the size of the arrays if needed
     if (list->n == list->capacity) {
@@ -202,8 +156,6 @@ bool bs_list_add(BS_List *list, const uint8_t *data, int id)
         if (!resize(list, new_capacity)) {
             return false;
         }
-
-        list->capacity = new_capacity;
     }
 
     // insert data to element array
@@ -222,11 +174,11 @@ bool bs_list_add(BS_List *list, const uint8_t *data, int id)
     return true;
 }
 
-bool bs_list_remove(BS_List *list, const uint8_t *data, int id)
+bool bs_list_remove(BS_List *list, const void *data, int id)
 {
-    const int i = find(list, data);
+    uint32_t i;
 
-    if (i < 0) {
+    if (!find(list, data, &i)) {
         return false;
     }
 
@@ -237,11 +189,8 @@ bool bs_list_remove(BS_List *list, const uint8_t *data, int id)
 
     // decrease the size of the arrays if needed
     if (list->n < list->capacity / 2) {
-        const uint32_t new_capacity = list->capacity / 2;
-
-        if (resize(list, new_capacity)) {
-            list->capacity = new_capacity;
-        }
+        // Where it fails, the list keeps the arrays it has.
+        resize(list, list->capacity / 2);
     }
 
     --list->n;

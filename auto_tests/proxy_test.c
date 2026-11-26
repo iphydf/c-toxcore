@@ -93,7 +93,7 @@ int main(int argc, char **argv)
     tox_options_set_udp_enabled(tox_options, false);
     tox_options_set_proxy_host(tox_options, "127.0.0.1");
     tox_options_set_proxy_port(tox_options, 7080);
-    tox_options_set_proxy_type(tox_options, TOX_PROXY_TYPE_HTTP);
+    tox_options_set_proxy_type(tox_options, TOX_OPTIONS_PROXY_TYPE_HTTP);
 
     Tox *tox3 = tox_new_log(tox_options, nullptr, &index[2]);
     ck_assert(tox3 != nullptr);
@@ -102,7 +102,7 @@ int main(int argc, char **argv)
     tox_options_set_udp_enabled(tox_options, false);
     tox_options_set_proxy_host(tox_options, "127.0.0.1");
     tox_options_set_proxy_port(tox_options, 7081);
-    tox_options_set_proxy_type(tox_options, TOX_PROXY_TYPE_SOCKS5);
+    tox_options_set_proxy_type(tox_options, TOX_OPTIONS_PROXY_TYPE_SOCKS5);
 
     Tox *tox4 = tox_new_log(tox_options, nullptr, &index[3]);
     ck_assert(tox4 != nullptr);

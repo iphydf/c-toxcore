@@ -62,7 +62,7 @@ typedef enum Afd_Poll {
 
 typedef struct OS_Ev {
     const Memory *_Nonnull mem;
-    const Logger *_Nonnull log;
+    const Logger *_Nullable log;
 
 #ifdef EV_USE_EPOLL
     int epoll_fd;

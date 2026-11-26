@@ -404,4 +404,47 @@ TEST(AnnounceNodes, SetAndTest)
     logger_kill(log);
 }
 
+TEST(AddFriend, GivesEachUserOfAKeyItsOwnLock)
+{
+    SimulatedEnvironment env{12345};
+    auto c_mem = env.fake_memory().c_memory();
+    auto c_rng = env.fake_random().c_random();
+    auto node = env.create_node(33445);
+    struct Network net_struct = node->c_network;
+
+    Logger *log = logger_new(&c_mem);
+    ASSERT_NE(log, nullptr);
+    Mono_Time *mono_time = mono_time_new(&c_mem, nullptr, nullptr);
+    ASSERT_NE(mono_time, nullptr);
+    Ptr<Ev> ev(os_event_new(&c_mem, log));
+    ASSERT_NE(ev, nullptr);
+    Ptr<Networking_Core> net(new_networking_no_udp(log, &c_mem, &net_struct, ev.get()));
+    ASSERT_NE(net, nullptr);
+    Ptr<DHT> dht(
+        new_dht(log, &c_mem, &c_mem, &c_rng, &net_struct, mono_time, net.get(), true, true));
+    ASSERT_NE(dht, nullptr);
+
+    const PublicKey pk = random_pk(&c_rng);
+    const std::uint16_t before = dht_get_num_friends(dht.get());
+
+    std::uint32_t first = 0;
+    std::uint32_t second = 0;
+    ASSERT_EQ(dht_addfriend(dht.get(), pk.data(), nullptr, nullptr, 0, &first), 0);
+    ASSERT_EQ(dht_addfriend(dht.get(), pk.data(), nullptr, nullptr, 1, &second), 0);
+    EXPECT_NE(first, 0);
+    EXPECT_NE(second, 0);
+    EXPECT_NE(first, second);
+
+    // The friend stays while either still holds its lock.
+    EXPECT_EQ(dht_delfriend(dht.get(), pk.data(), first), 0);
+    EXPECT_EQ(dht_get_num_friends(dht.get()), before + 1);
+    EXPECT_EQ(dht_delfriend(dht.get(), pk.data(), second), 0);
+    EXPECT_EQ(dht_get_num_friends(dht.get()), before);
+
+    dht.reset();
+    net.reset();
+    mono_time_free(&c_mem, mono_time);
+    logger_kill(log);
+}
+
 }  // namespace

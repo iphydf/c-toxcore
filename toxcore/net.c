@@ -96,20 +96,25 @@ int ns_freeaddrinfo(const Network *ns, const Memory *mem, IP_Port *addrs)
     return ns->funcs->freeaddrinfo(ns->obj, mem, addrs);
 }
 
-size_t net_pack_bool(uint8_t *bytes, bool v)
+int ns_broadcast_addresses(const Network *ns, const Memory *mem, IP ips[], uint32_t ips_count)
+{
+    return ns->funcs->broadcast_addresses(ns->obj, mem, ips, ips_count);
+}
+
+size_t net_pack_bool(uint8_t bytes[sizeof(bool)], bool v)
 {
     bytes[0] = v ? 1 : 0;
     return 1;
 }
 
-size_t net_pack_u16(uint8_t *bytes, uint16_t v)
+size_t net_pack_u16(uint8_t bytes[sizeof(uint16_t)], uint16_t v)
 {
     bytes[0] = (v >> 8) & 0xff;
     bytes[1] = v & 0xff;
     return sizeof(v);
 }
 
-size_t net_pack_u32(uint8_t *bytes, uint32_t v)
+size_t net_pack_u32(uint8_t bytes[sizeof(uint32_t)], uint32_t v)
 {
     uint8_t *p = bytes;
     p += net_pack_u16(p, (v >> 16) & 0xffff);
@@ -117,7 +122,7 @@ size_t net_pack_u32(uint8_t *bytes, uint32_t v)
     return p - bytes;
 }
 
-size_t net_pack_u64(uint8_t *bytes, uint64_t v)
+size_t net_pack_u64(uint8_t bytes[sizeof(uint64_t)], uint64_t v)
 {
     uint8_t *p = bytes;
     p += net_pack_u32(p, (v >> 32) & 0xffffffff);
@@ -125,13 +130,13 @@ size_t net_pack_u64(uint8_t *bytes, uint64_t v)
     return p - bytes;
 }
 
-size_t net_unpack_bool(const uint8_t *bytes, bool *v)
+size_t net_unpack_bool(const uint8_t bytes[sizeof(bool)], bool *v)
 {
     *v = bytes[0] != 0;
     return 1;
 }
 
-size_t net_unpack_u16(const uint8_t *bytes, uint16_t *v)
+size_t net_unpack_u16(const uint8_t bytes[sizeof(uint16_t)], uint16_t *v)
 {
     const uint8_t hi = bytes[0];
     const uint8_t lo = bytes[1];
@@ -139,7 +144,7 @@ size_t net_unpack_u16(const uint8_t *bytes, uint16_t *v)
     return sizeof(*v);
 }
 
-size_t net_unpack_u32(const uint8_t *bytes, uint32_t *v)
+size_t net_unpack_u32(const uint8_t bytes[sizeof(uint32_t)], uint32_t *v)
 {
     const uint8_t *p = bytes;
     uint16_t hi;
@@ -150,7 +155,7 @@ size_t net_unpack_u32(const uint8_t *bytes, uint32_t *v)
     return p - bytes;
 }
 
-size_t net_unpack_u64(const uint8_t *bytes, uint64_t *v)
+size_t net_unpack_u64(const uint8_t bytes[sizeof(uint64_t)], uint64_t *v)
 {
     const uint8_t *p = bytes;
     uint32_t hi;

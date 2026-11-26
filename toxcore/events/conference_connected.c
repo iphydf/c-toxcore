@@ -69,7 +69,7 @@ static bool tox_event_conference_connected_unpack_into(Tox_Event_Conference_Conn
 
 const Tox_Event_Conference_Connected *tox_event_get_conference_connected(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_CONFERENCE_CONNECTED ? event->data.conference_connected : nullptr;
+    return event->type == TOX_EVENT_TYPE_CONFERENCE_CONNECTED ? event->data.conference_connected : nullptr;
 }
 
 Tox_Event_Conference_Connected *tox_event_conference_connected_new(const Memory *mem)
@@ -101,7 +101,7 @@ static void tox_events_add_conference_connected(Tox_Events_State *_Nonnull state
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_CONFERENCE_CONNECTED;
+    event.type = TOX_EVENT_TYPE_CONFERENCE_CONNECTED;
     event.data.conference_connected = conference_connected;
 
     if (!tox_events_add(state->events, &event)) {
@@ -114,14 +114,19 @@ bool tox_event_conference_connected_unpack(
     Tox_Event_Conference_Connected **event, Bin_Unpack *bu, const Memory *mem)
 {
     assert(event != nullptr);
-    assert(*event == nullptr);
-    *event = tox_event_conference_connected_new(mem);
+    Tox_Event_Conference_Connected *const unpacked = tox_event_conference_connected_new(mem);
 
-    if (*event == nullptr) {
+    if (unpacked == nullptr) {
         return false;
     }
 
-    return tox_event_conference_connected_unpack_into(*event, bu);
+    if (!tox_event_conference_connected_unpack_into(unpacked, bu)) {
+        tox_event_conference_connected_free(unpacked, mem);
+        return false;
+    }
+
+    *event = unpacked;
+    return true;
 }
 
 /*****************************************************
@@ -148,11 +153,13 @@ void tox_events_handle_conference_connected(
 
 void tox_events_handle_conference_connected_dispatch(Tox *tox, const Tox_Event_Conference_Connected *event, void *user_data)
 {
-    if (tox->conference_connected_callback == nullptr) {
+    tox_conference_connected_cb *const callback = tox->conference_connected_callback;
+
+    if (callback == nullptr) {
         return;
     }
 
     tox_unlock(tox);
-    tox->conference_connected_callback(tox, event->conference_number, user_data);
+    callback(tox, event->conference_number, user_data);
     tox_lock(tox);
 }

@@ -122,7 +122,7 @@ static bool tox_event_friend_lossy_packet_unpack_into(Tox_Event_Friend_Lossy_Pac
 
 const Tox_Event_Friend_Lossy_Packet *tox_event_get_friend_lossy_packet(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_FRIEND_LOSSY_PACKET ? event->data.friend_lossy_packet : nullptr;
+    return event->type == TOX_EVENT_TYPE_FRIEND_LOSSY_PACKET ? event->data.friend_lossy_packet : nullptr;
 }
 
 Tox_Event_Friend_Lossy_Packet *tox_event_friend_lossy_packet_new(const Memory *mem)
@@ -154,7 +154,7 @@ static void tox_events_add_friend_lossy_packet(Tox_Events_State *_Nonnull state,
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_FRIEND_LOSSY_PACKET;
+    event.type = TOX_EVENT_TYPE_FRIEND_LOSSY_PACKET;
     event.data.friend_lossy_packet = friend_lossy_packet;
 
     if (!tox_events_add(state->events, &event)) {
@@ -167,14 +167,19 @@ bool tox_event_friend_lossy_packet_unpack(
     Tox_Event_Friend_Lossy_Packet **event, Bin_Unpack *bu, const Memory *mem)
 {
     assert(event != nullptr);
-    assert(*event == nullptr);
-    *event = tox_event_friend_lossy_packet_new(mem);
+    Tox_Event_Friend_Lossy_Packet *const unpacked = tox_event_friend_lossy_packet_new(mem);
 
-    if (*event == nullptr) {
+    if (unpacked == nullptr) {
         return false;
     }
 
-    return tox_event_friend_lossy_packet_unpack_into(*event, bu);
+    if (!tox_event_friend_lossy_packet_unpack_into(unpacked, bu)) {
+        tox_event_friend_lossy_packet_free(unpacked, mem);
+        return false;
+    }
+
+    *event = unpacked;
+    return true;
 }
 
 /*****************************************************
@@ -207,11 +212,17 @@ void tox_events_handle_friend_lossy_packet(
 
 void tox_events_handle_friend_lossy_packet_dispatch(Tox *tox, const Tox_Event_Friend_Lossy_Packet *event, void *user_data)
 {
-    if (event->data_length == 0 || tox->friend_lossy_packet_callback_per_pktid[event->data[0]] == nullptr) {
+    if (event->data_length == 0) {
+        return;
+    }
+
+    tox_friend_lossy_packet_cb *const callback = tox->friend_lossy_packet_callback_per_pktid[event->data[0]];
+
+    if (callback == nullptr) {
         return;
     }
 
     tox_unlock(tox);
-    tox->friend_lossy_packet_callback_per_pktid[event->data[0]](tox, event->friend_number, event->data, event->data_length, user_data);
+    callback(tox, event->friend_number, event->data, event->data_length, user_data);
     tox_lock(tox);
 }
