@@ -2,7 +2,7 @@
  * Copyright © 2016-2026 The TokTok team.
  * Copyright © 2013-2015 Tox project.
  */
-#include "toxav.h"
+#include "av_core.h"
 
 #include <assert.h>
 #include <limits.h>
@@ -15,18 +15,12 @@
 #include "rtp.h"
 #include "video.h"
 
-#include "../toxcore/Messenger.h"
 #include "../toxcore/ccompat.h"
 #include "../toxcore/logger.h"
+#include "../toxcore/mem.h"
 #include "../toxcore/mono_time.h"
-#include "../toxcore/net_crypto.h"
-#include "../toxcore/network.h"
-#include "../toxcore/tox.h"
-#include "../toxcore/tox_private.h"
-#include "../toxcore/tox_struct.h"  // IWYU pragma: keep
+#include "../toxcore/net.h"
 #include "../toxcore/util.h"
-
-static_assert(RTP_MAX_PACKET_SIZE == TOX_MAX_CUSTOM_PACKET_SIZE, "ToxAV and toxcore disagree on the packet size");
 
 #define VIDEO_SEND_X_KEYFRAMES_FIRST 7 // force the first n frames to be keyframes!
 
@@ -93,9 +87,15 @@ typedef struct DecodeTimeStats {
 
 struct ToxAV {
     const struct Memory *_Nonnull mem;
-    Logger *_Nonnull log;
-    Tox *_Nonnull tox;
+    const Logger *_Nonnull log;
     MSISession *_Nonnull msi;
+
+    /* How ToxAV reaches friends. */
+    av_core_send_packet_cb *_Nonnull send_lossy;
+    av_core_send_packet_cb *_Nonnull send_lossless;
+    av_core_friend_query_cb *_Nonnull friend_exists;
+    av_core_friend_query_cb *_Nonnull friend_connected;
+    void *_Nonnull network_user_data;
 
     ToxAVCall *_Nullable calls;
     pthread_mutex_t *_Nonnull mutex;
@@ -128,28 +128,29 @@ struct ToxAV {
 
 static void callback_bwc(BWController *_Nonnull bwc, Tox_Friend_Number friend_number, float loss, void *_Nonnull user_data);
 
-static int msi_send_packet(void *_Nonnull user_data, uint32_t friend_number, const uint8_t *_Nonnull data, size_t length)
+static bool friend_exists(const ToxAV *_Nonnull av, Tox_Friend_Number friend_number)
 {
-    Tox *tox = (Tox *)user_data;
-    const size_t length_new = length + 1;
-    VLA(uint8_t, data_new, length_new);
-    data_new[0] = PACKET_ID_MSI;
-    memcpy(data_new + 1, data, length);
-
-    Tox_Err_Friend_Custom_Packet error;
-    tox_friend_send_lossless_packet(tox, friend_number, data_new, length_new, &error);
-    return error == TOX_ERR_FRIEND_CUSTOM_PACKET_OK ? 0 : -1;
+    return av->friend_exists(friend_number, av->network_user_data);
 }
 
-static void handle_msi_packet(Tox *_Nonnull tox, uint32_t friend_number, const uint8_t *_Nonnull data, size_t length,
-                              void *_Nullable user_data)
+static bool friend_is_connected(const ToxAV *_Nonnull av, Tox_Friend_Number friend_number)
 {
-    ToxAV *toxav = (ToxAV *)tox_get_av_object(tox);
+    return av->friend_connected(friend_number, av->network_user_data);
+}
 
-    if (toxav == nullptr) {
-        return;
-    }
+static int msi_send_packet(void *_Nonnull user_data, uint32_t friend_number, const uint8_t *_Nonnull data, size_t length)
+{
+    ToxAV *av = (ToxAV *)user_data;
+    const size_t length_new = length + 1;
+    VLA(uint8_t, data_new, length_new);
+    data_new[0] = MSI_PACKET_ID;
+    memcpy(data_new + 1, data, length);
 
+    return av->send_lossless(av, friend_number, data_new, length_new, av->network_user_data) ? 0 : -1;
+}
+
+static void handle_msi_packet(ToxAV *_Nonnull toxav, Tox_Friend_Number friend_number, const uint8_t *_Nonnull data, size_t length)
+{
     if (length < 2) {
         LOGGER_ERROR(toxav->log, "MSI packet is less than 2 bytes in size");
         return;
@@ -160,10 +161,9 @@ static void handle_msi_packet(Tox *_Nonnull tox, uint32_t friend_number, const u
 
 static int rtp_send_packet(void *_Nonnull user_data, const uint8_t *_Nonnull data, uint16_t length)
 {
-    ToxAVCall *call = (ToxAVCall *)user_data;
-    Tox_Err_Friend_Custom_Packet error;
-    tox_friend_send_lossy_packet(call->av->tox, call->friend_number, data, length, &error);
-    return error == TOX_ERR_FRIEND_CUSTOM_PACKET_OK ? 0 : -1;
+    const ToxAVCall *call = (const ToxAVCall *)user_data;
+    ToxAV *av = call->av;
+    return av->send_lossy(av, call->friend_number, data, length, av->network_user_data) ? 0 : -1;
 }
 
 static void rtp_add_recv(void *_Nullable user_data, uint32_t bytes)
@@ -178,14 +178,8 @@ static void rtp_add_lost(void *_Nullable user_data, uint32_t bytes)
     bwc_add_lost(bwc, bytes);
 }
 
-static void handle_rtp_packet(Tox *_Nonnull tox, Tox_Friend_Number friend_number, const uint8_t *_Nonnull data, size_t length, void *_Nullable user_data)
+static void handle_rtp_packet(ToxAV *_Nonnull toxav, Tox_Friend_Number friend_number, const uint8_t *_Nonnull data, size_t length)
 {
-    ToxAV *toxav = (ToxAV *)tox_get_av_object(tox);
-
-    if (toxav == nullptr) {
-        return;
-    }
-
     ToxAVCall *call = call_get(toxav, friend_number);
 
     if (call == nullptr) {
@@ -205,14 +199,8 @@ static void handle_rtp_packet(Tox *_Nonnull tox, Tox_Friend_Number friend_number
     rtp_receive_packet(session, data, length);
 }
 
-static void handle_bwc_packet(Tox *_Nonnull tox, uint32_t friend_number, const uint8_t *_Nonnull data, size_t length, void *_Nullable user_data)
+static void handle_bwc_packet(ToxAV *_Nonnull toxav, Tox_Friend_Number friend_number, const uint8_t *_Nonnull data, size_t length)
 {
-    ToxAV *toxav = (ToxAV *)tox_get_av_object(tox);
-
-    if (toxav == nullptr) {
-        return;
-    }
-
     const ToxAVCall *call = call_get(toxav, friend_number);
 
     if (call == nullptr) {
@@ -226,6 +214,33 @@ static void handle_bwc_packet(Tox *_Nonnull tox, uint32_t friend_number, const u
     }
 
     bwc_handle_packet(bwc, data, length);
+}
+
+void av_core_receive_packet(ToxAV *av, Tox_Friend_Number friend_number, const uint8_t *data, size_t length)
+{
+    if (length == 0) {
+        return;
+    }
+
+    const uint8_t packet_id = data[0];
+    switch (packet_id) {
+        case MSI_PACKET_ID: {
+            handle_msi_packet(av, friend_number, data, length);
+            break;
+        }
+        case RTP_TYPE_AUDIO:
+        case RTP_TYPE_VIDEO: {
+            handle_rtp_packet(av, friend_number, data, length);
+            break;
+        }
+        case BWC_PACKET_ID: {
+            handle_bwc_packet(av, friend_number, data, length);
+            break;
+        }
+        default:
+            // Unknown packet
+            break;
+    }
 }
 
 static void handle_audio_frame(uint32_t friend_number, const int16_t *_Nonnull pcm, size_t sample_count, uint8_t channels,
@@ -319,7 +334,33 @@ static void init_decode_time_stats(DecodeTimeStats *_Nonnull d)
     d->interval = CALL_ITERATION_INTERVAL_MS;
 }
 
-ToxAV *toxav_new(Tox *tox, Toxav_Err_New *error)
+static pthread_mutex_t *_Nullable recursive_mutex_new(const Memory *_Nonnull mem)
+{
+    pthread_mutex_t *mutex = (pthread_mutex_t *)mem_alloc(mem, sizeof(pthread_mutex_t));
+
+    if (mutex != nullptr && create_recursive_mutex(mutex) != 0) {
+        mem_delete(mem, mutex);
+        return nullptr;
+    }
+
+    return mutex;
+}
+
+/** Frees what av_core_new made before its MSI session. */
+static void toxav_free(ToxAV *_Nonnull av)
+{
+    mono_time_free(av->mem, av->toxav_mono_time);
+
+    if (av->mutex != nullptr) {
+        pthread_mutex_destroy(av->mutex);
+        mem_delete(av->mem, av->mutex);
+    }
+
+    mem_delete(av->mem, av);
+}
+
+ToxAV *av_core_new(const Memory *mem, const Logger *log, mono_time_current_time_cb *current_time,
+                   void *current_time_user_data, const Av_Core_Network *network)
 {
     const MSICallbacks callbacks = {
         callback_invite,
@@ -330,104 +371,53 @@ ToxAV *toxav_new(Tox *tox, Toxav_Err_New *error)
         callback_capabilities,
     };
 
-    Toxav_Err_New rc = TOXAV_ERR_NEW_OK;
-    ToxAV *av = nullptr;
-
-    if (tox == nullptr) {
-        rc = TOXAV_ERR_NEW_NULL;
-        goto RETURN;
-    }
-
-    if (tox_get_av_object(tox) != nullptr) {
-        rc = TOXAV_ERR_NEW_MULTIPLE;
-        goto RETURN;
-    }
-
-    av = (ToxAV *)calloc(1, sizeof(ToxAV));
+    ToxAV *av = (ToxAV *)mem_alloc(mem, sizeof(ToxAV));
 
     if (av == nullptr) {
-        rc = TOXAV_ERR_NEW_MALLOC;
-        goto RETURN;
+        return nullptr;
     }
 
-    av->mutex = (pthread_mutex_t *)mem_alloc(tox->sys.mem, sizeof(pthread_mutex_t));
+    av->mem = mem;
+    av->log = log;
+    av->send_lossy = network->send_lossy;
+    av->send_lossless = network->send_lossless;
+    av->friend_exists = network->friend_exists;
+    av->friend_connected = network->friend_connected;
+    av->network_user_data = network->user_data;
+    av->mutex = recursive_mutex_new(av->mem);
+
     if (av->mutex == nullptr) {
-        rc = TOXAV_ERR_NEW_MALLOC;
-        goto RETURN;
+        toxav_free(av);
+        return nullptr;
     }
 
-    if (create_recursive_mutex(av->mutex) != 0) {
-        mem_delete(tox->sys.mem, av->mutex);
-        rc = TOXAV_ERR_NEW_MALLOC;
-        goto RETURN;
+    av->toxav_mono_time = mono_time_new(av->mem, current_time, current_time_user_data);
+
+    if (av->toxav_mono_time == nullptr) {
+        toxav_free(av);
+        return nullptr;
     }
 
-    av->mem = tox->sys.mem;
-    av->log = tox->m->log;
-    av->tox = tox;
-
-    av->msi = msi_new(av->log, msi_send_packet, av->tox, &callbacks, av);
-
-    tox_callback_friend_lossy_packet_per_pktid(av->tox, handle_rtp_packet, RTP_TYPE_AUDIO);
-    tox_callback_friend_lossy_packet_per_pktid(av->tox, handle_rtp_packet, RTP_TYPE_VIDEO);
-    tox_callback_friend_lossy_packet_per_pktid(av->tox, handle_bwc_packet, BWC_PACKET_ID);
-    tox_callback_friend_lossless_packet_per_pktid(av->tox, handle_msi_packet, PACKET_ID_MSI);
-
-    av->toxav_mono_time = mono_time_new(tox->sys.mem, nullptr, nullptr);
+    av->msi = msi_new(av->log, msi_send_packet, av, &callbacks, av);
 
     if (av->msi == nullptr) {
-        tox_callback_friend_lossy_packet_per_pktid(av->tox, nullptr, RTP_TYPE_AUDIO);
-        tox_callback_friend_lossy_packet_per_pktid(av->tox, nullptr, RTP_TYPE_VIDEO);
-        tox_callback_friend_lossy_packet_per_pktid(av->tox, nullptr, BWC_PACKET_ID);
-        tox_callback_friend_lossless_packet_per_pktid(av->tox, nullptr, PACKET_ID_MSI);
-
-        mono_time_free(tox->sys.mem, av->toxav_mono_time);
-
-        pthread_mutex_destroy(av->mutex);
-        mem_delete(tox->sys.mem, av->mutex);
-        rc = TOXAV_ERR_NEW_MALLOC;
-        goto RETURN;
+        toxav_free(av);
+        return nullptr;
     }
 
     init_decode_time_stats(&av->audio_stats);
     init_decode_time_stats(&av->video_stats);
 
-    // save ToxAV object into toxcore
-    tox_set_av_object(av->tox, av);
-
-RETURN:
-
-    if (error != nullptr) {
-        *error = rc;
-    }
-
-    if (rc != TOXAV_ERR_NEW_OK) {
-        if (av != nullptr) {
-            free(av);
-            av = nullptr;
-        }
-    }
-
     return av;
 }
 
-void toxav_kill(ToxAV *av)
+void av_core_kill(ToxAV *av)
 {
     if (av == nullptr) {
         return;
     }
 
     pthread_mutex_lock(av->mutex);
-
-    // unregister callbacks
-    for (uint8_t i = PACKET_ID_RANGE_LOSSY_AV_START; i <= PACKET_ID_RANGE_LOSSY_AV_END; ++i) {
-        tox_callback_friend_lossy_packet_per_pktid(av->tox, nullptr, i);
-    }
-
-    tox_callback_friend_lossy_packet_per_pktid(av->tox, nullptr, RTP_TYPE_AUDIO);
-    tox_callback_friend_lossy_packet_per_pktid(av->tox, nullptr, RTP_TYPE_VIDEO);
-    tox_callback_friend_lossy_packet_per_pktid(av->tox, nullptr, BWC_PACKET_ID);
-    tox_callback_friend_lossless_packet_per_pktid(av->tox, nullptr, PACKET_ID_MSI);
 
     /* To avoid possible deadlocks */
     while (av->msi != nullptr && msi_kill(av->log, av->msi) != 0) {
@@ -446,25 +436,13 @@ void toxav_kill(ToxAV *av)
         }
     }
 
-    mono_time_free(av->tox->sys.mem, av->toxav_mono_time);
-
     pthread_mutex_unlock(av->mutex);
-    pthread_mutex_destroy(av->mutex);
-    mem_delete(av->tox->sys.mem, av->mutex);
-
-    // set ToxAV object to NULL in toxcore, to signal ToxAV has been shutdown
-    tox_set_av_object(av->tox, nullptr);
-
-    free(av);
+    toxav_free(av);
 }
 
-Tox *toxav_get_tox(const ToxAV *av)
+void *av_core_network_user_data(const ToxAV *av)
 {
-    Tox *tox;
-    pthread_mutex_lock(av->mutex);
-    tox = av->tox;
-    pthread_mutex_unlock(av->mutex);
-    return tox;
+    return av->network_user_data;
 }
 
 uint32_t toxav_audio_iteration_interval(const ToxAV *av)
@@ -527,9 +505,8 @@ static void iterate_common(ToxAV *_Nonnull av, bool audio)
         pthread_mutex_lock(i->toxav_call_mutex);
         pthread_mutex_unlock(av->mutex);
 
-        const uint32_t fid = i->friend_number;
-        Tox_Err_Friend_Query f_con_query_error;
-        const bool is_offline = tox_friend_get_connection_status(av->tox, fid, &f_con_query_error) == TOX_CONNECTION_NONE;
+        const Tox_Friend_Number fid = i->friend_number;
+        const bool is_offline = !friend_is_connected(av, fid);
 
         /* A call still ringing ends too, or it would stay forever. */
         if (is_offline) {
@@ -603,6 +580,11 @@ bool toxav_call(ToxAV *av, Tox_Friend_Number friend_number, Toxav_Bit_Rate audio
         goto RETURN;
     }
 
+    if (!friend_exists(av, friend_number)) {
+        rc = TOXAV_ERR_CALL_FRIEND_NOT_FOUND;
+        goto RETURN;
+    }
+
     call = call_new(av, friend_number, &rc);
 
     if (call == nullptr) {
@@ -652,7 +634,7 @@ bool toxav_answer(ToxAV *av, Tox_Friend_Number friend_number, Toxav_Bit_Rate aud
     ToxAVCall *call;
     uint8_t capabilities;
 
-    if (!tox_friend_exists(av->tox, friend_number)) {
+    if (!friend_exists(av, friend_number)) {
         rc = TOXAV_ERR_ANSWER_FRIEND_NOT_FOUND;
         goto RETURN;
     }
@@ -850,7 +832,7 @@ static Toxav_Err_Call_Control call_control_handle(ToxAV *_Nonnull av, ToxAVCall 
 }
 static Toxav_Err_Call_Control call_control(ToxAV *_Nonnull av, Tox_Friend_Number friend_number, Toxav_Call_Control control)
 {
-    if (!tox_friend_exists(av->tox, friend_number)) {
+    if (!friend_exists(av, friend_number)) {
         return TOXAV_ERR_CALL_CONTROL_FRIEND_NOT_FOUND;
     }
 
@@ -883,7 +865,7 @@ bool toxav_audio_set_bit_rate(ToxAV *av, Tox_Friend_Number friend_number, Toxav_
     Toxav_Err_Bit_Rate_Set rc = TOXAV_ERR_BIT_RATE_SET_OK;
     ToxAVCall *call;
 
-    if (!tox_friend_exists(av->tox, friend_number)) {
+    if (!friend_exists(av, friend_number)) {
         rc = TOXAV_ERR_BIT_RATE_SET_FRIEND_NOT_FOUND;
         goto RETURN;
     }
@@ -956,7 +938,7 @@ bool toxav_video_set_bit_rate(ToxAV *av, Tox_Friend_Number friend_number, Toxav_
     Toxav_Err_Bit_Rate_Set rc = TOXAV_ERR_BIT_RATE_SET_OK;
     ToxAVCall *call;
 
-    if (!tox_friend_exists(av->tox, friend_number)) {
+    if (!friend_exists(av, friend_number)) {
         rc = TOXAV_ERR_BIT_RATE_SET_FRIEND_NOT_FOUND;
         goto RETURN;
     }
@@ -1050,7 +1032,7 @@ bool toxav_audio_send_frame(ToxAV *av, Tox_Friend_Number friend_number, const in
         goto RETURN;
     }
 
-    if (!tox_friend_exists(av->tox, friend_number)) {
+    if (!friend_exists(av, friend_number)) {
         rc = TOXAV_ERR_SEND_FRAME_FRIEND_NOT_FOUND;
         goto RETURN;
     }
@@ -1096,8 +1078,7 @@ bool toxav_audio_send_frame(ToxAV *av, Tox_Friend_Number friend_number, const in
         const size_t dest_size = sample_count + sizeof(sampling_rate);
         VLA(uint8_t, dest, dest_size);
 
-        sampling_rate = net_htonl(sampling_rate);
-        memcpy(dest, &sampling_rate, sizeof(sampling_rate));
+        net_pack_u32(dest, sampling_rate);
         const int vrc = ac_encode(call->audio, pcm, sample_count,
                                   dest + sizeof(sampling_rate), dest_size - sizeof(sampling_rate));
 
@@ -1139,8 +1120,7 @@ static Toxav_Err_Send_Frame send_frames(const ToxAV *_Nonnull av, ToxAVCall *_No
                             is_keyframe);
 
         if (res < 0) {
-            Net_Strerror error_str;
-            LOGGER_WARNING(av->log, "Could not send video frame: %s", net_strerror(net_error(), &error_str));
+            LOGGER_WARNING(av->log, "Could not send video frame");
             return TOXAV_ERR_SEND_FRAME_RTP_FAILED;
         }
     }
@@ -1161,7 +1141,7 @@ bool toxav_video_send_frame(ToxAV *av, Tox_Friend_Number friend_number, Toxav_Wi
         goto RETURN;
     }
 
-    if (!tox_friend_exists(av->tox, friend_number)) {
+    if (!friend_exists(av, friend_number)) {
         rc = TOXAV_ERR_SEND_FRAME_FRIEND_NOT_FOUND;
         goto RETURN;
     }
@@ -1474,17 +1454,7 @@ static ToxAVCall *call_new(ToxAV *av, Tox_Friend_Number friend_number, Toxav_Err
     Toxav_Err_Call rc = TOXAV_ERR_CALL_OK;
     ToxAVCall *call = nullptr;
 
-    Tox_Err_Friend_Query f_con_query_error;
-    Tox_Connection f_con_status = TOX_CONNECTION_NONE;
-
-    if (!tox_friend_exists(av->tox, friend_number)) {
-        rc = TOXAV_ERR_CALL_FRIEND_NOT_FOUND;
-        goto RETURN;
-    }
-
-    f_con_status = tox_friend_get_connection_status(av->tox, friend_number, &f_con_query_error);
-
-    if (f_con_status == TOX_CONNECTION_NONE) {
+    if (!friend_is_connected(av, friend_number)) {
         rc = TOXAV_ERR_CALL_FRIEND_NOT_CONNECTED;
         goto RETURN;
     }
@@ -1564,6 +1534,26 @@ static ToxAVCall *call_remove(ToxAV *av, ToxAVCall *call)
     return next;
 }
 
+static void call_kill_audio(ToxAVCall *_Nonnull call)
+{
+    pthread_mutex_lock(call->mutex_audio);
+    rtp_kill(call->av->log, call->audio_rtp);
+    ac_kill(call->audio);
+    call->audio_rtp = nullptr;
+    call->audio = nullptr;
+    pthread_mutex_unlock(call->mutex_audio);
+}
+
+static void call_kill_video(ToxAVCall *_Nonnull call)
+{
+    pthread_mutex_lock(call->mutex_video);
+    rtp_kill(call->av->log, call->video_rtp);
+    vc_kill(call->video);
+    call->video_rtp = nullptr;
+    call->video = nullptr;
+    pthread_mutex_unlock(call->mutex_video);
+}
+
 static bool call_prepare_transmission(ToxAVCall *call)
 {
     /* Assumes mutex locked */
@@ -1640,16 +1630,10 @@ static bool call_prepare_transmission(ToxAVCall *call)
     return true;
 
 FAILURE:
+    call_kill_audio(call);
+    call_kill_video(call);
     bwc_kill(call->bwc);
     call->bwc = nullptr;
-    rtp_kill(av->log, call->audio_rtp);
-    ac_kill(call->audio);
-    call->audio_rtp = nullptr;
-    call->audio = nullptr;
-    rtp_kill(av->log, call->video_rtp);
-    vc_kill(call->video);
-    call->video_rtp = nullptr;
-    call->video = nullptr;
     pthread_mutex_destroy(call->mutex_video);
 FAILURE_2:
     pthread_mutex_destroy(call->mutex_audio);
@@ -1664,27 +1648,13 @@ static void call_kill_transmission(ToxAVCall *call)
 
     call->active = false;
 
-    pthread_mutex_lock(call->mutex_audio);
-    pthread_mutex_unlock(call->mutex_audio);
-    pthread_mutex_lock(call->mutex_video);
-    pthread_mutex_unlock(call->mutex_video);
     pthread_mutex_lock(call->toxav_call_mutex);
     pthread_mutex_unlock(call->toxav_call_mutex);
 
+    call_kill_audio(call);
+    call_kill_video(call);
     bwc_kill(call->bwc);
     call->bwc = nullptr;
-
-    const ToxAV *av = call->av;
-
-    rtp_kill(av->log, call->audio_rtp);
-    ac_kill(call->audio);
-    call->audio_rtp = nullptr;
-    call->audio = nullptr;
-
-    rtp_kill(av->log, call->video_rtp);
-    vc_kill(call->video);
-    call->video_rtp = nullptr;
-    call->video = nullptr;
 
     pthread_mutex_destroy(call->mutex_audio);
     pthread_mutex_destroy(call->mutex_video);
