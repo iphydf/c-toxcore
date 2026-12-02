@@ -53,11 +53,9 @@ bool tox_options_set_proxy_host(Tox_Options *options, const char *proxy_host)
         return true;
     }
 
-    if (options->owned_proxy_host != nullptr) {
+    if (proxy_host == nullptr) {
         free(options->owned_proxy_host);
         options->owned_proxy_host = nullptr;
-    }
-    if (proxy_host == nullptr) {
         options->proxy_host = nullptr;
         return true;
     }
@@ -65,12 +63,13 @@ bool tox_options_set_proxy_host(Tox_Options *options, const char *proxy_host)
     const size_t proxy_host_length = strlen(proxy_host) + 1;
     char *owned_ptr = (char *)malloc(proxy_host_length);
     if (owned_ptr == nullptr) {
+        // We keep the old copy, because `proxy_host` may point into it.
         options->proxy_host = proxy_host;
-        options->owned_proxy_host = nullptr;
         return false;
     }
 
     memcpy(owned_ptr, proxy_host, proxy_host_length);
+    free(options->owned_proxy_host);
     options->proxy_host = owned_ptr;
     options->owned_proxy_host = owned_ptr;
     return true;
@@ -212,11 +211,9 @@ bool tox_options_set_savedata_data(Tox_Options *options, const uint8_t *savedata
         return true;
     }
 
-    if (options->owned_savedata_data != nullptr) {
+    if (savedata_data == nullptr) {
         free(options->owned_savedata_data);
         options->owned_savedata_data = nullptr;
-    }
-    if (savedata_data == nullptr) {
         options->savedata_data = nullptr;
         options->savedata_length = 0;
         return true;
@@ -224,13 +221,14 @@ bool tox_options_set_savedata_data(Tox_Options *options, const uint8_t *savedata
 
     uint8_t *owned_ptr = (uint8_t *)malloc(length);
     if (owned_ptr == nullptr) {
+        // We keep the old copy, because `savedata_data` may point into it.
         options->savedata_data = savedata_data;
         options->savedata_length = length;
-        options->owned_savedata_data = nullptr;
         return false;
     }
 
     memcpy(owned_ptr, savedata_data, length);
+    free(options->owned_savedata_data);
     options->savedata_data = owned_ptr;
     options->savedata_length = length;
     options->owned_savedata_data = owned_ptr;
@@ -262,10 +260,10 @@ void tox_options_default(Tox_Options *options)
 
 void tox_options_copy(Tox_Options *dest, const Tox_Options *src)
 {
-    if (dest != nullptr && src != nullptr) {
-        // Clear dest's owned pointers before copying src's members
-        dest->owned_proxy_host = nullptr;
-        dest->owned_savedata_data = nullptr;
+    if (dest != nullptr && src != nullptr && dest != src) {
+        // Free dest's owned data before copying src's members
+        free(dest->owned_proxy_host);
+        free(dest->owned_savedata_data);
 
         // Copy all non-owned members
         *dest = *src;
