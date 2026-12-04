@@ -55,6 +55,8 @@
  * stored or dereferenced by any library code, so can be any pointer, including
  * NULL.
  *
+ * A callback must not call tox_iterate, tox_events_iterate or tox_kill.
+ *
  * @section threading Threading implications
  *
  * It is possible to run multiple concurrent threads with a Tox instance for
