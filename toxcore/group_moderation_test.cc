@@ -30,7 +30,7 @@ TEST(ModList, PackedSizeOfEmptyModListIsZero)
     EXPECT_EQ(mod_list_packed_size(&mods), 0);
 
     std::uint8_t byte = 1;
-    mod_list_pack(&mods, &byte);
+    EXPECT_TRUE(mod_list_pack(&mods, &byte, 1));
     EXPECT_EQ(byte, 1);
 }
 
@@ -66,13 +66,27 @@ TEST(ModList, PackingAndUnpackingList)
     EXPECT_TRUE(mod_list_add_entry(&mods, ModListEntry{}.data()));
 
     std::vector<std::uint8_t> packed(mod_list_packed_size(&mods));
-    mod_list_pack(&mods, packed.data());
+    EXPECT_TRUE(mod_list_pack(&mods, packed.data(), packed.size()));
 
     EXPECT_TRUE(mod_list_remove_entry(&mods, ModListEntry{}.data()));
 
     Moderation mods2{&c_mem};
     EXPECT_EQ(mod_list_unpack(&mods2, packed.data(), packed.size(), 1), packed.size());
     EXPECT_TRUE(mod_list_remove_entry(&mods2, ModListEntry{}.data()));
+}
+
+TEST(ModList, PackingIntoTooSmallBufferFails)
+{
+    using ModListEntry = std::array<std::uint8_t, MOD_LIST_ENTRY_SIZE>;
+    SimulatedEnvironment env{12345};
+    auto c_mem = env.fake_memory().c_memory();
+    Moderation mods{&c_mem};
+    EXPECT_TRUE(mod_list_add_entry(&mods, ModListEntry{}.data()));
+
+    std::vector<std::uint8_t> packed(mod_list_packed_size(&mods) - 1);
+    EXPECT_FALSE(mod_list_pack(&mods, packed.data(), packed.size()));
+
+    EXPECT_TRUE(mod_list_remove_entry(&mods, ModListEntry{}.data()));
 }
 
 TEST(ModList, UnpackingTooManyModsFails)
@@ -84,7 +98,7 @@ TEST(ModList, UnpackingTooManyModsFails)
     EXPECT_TRUE(mod_list_add_entry(&mods, ModListEntry{}.data()));
 
     std::vector<std::uint8_t> packed(mod_list_packed_size(&mods));
-    mod_list_pack(&mods, packed.data());
+    EXPECT_TRUE(mod_list_pack(&mods, packed.data(), packed.size()));
 
     Moderation mods2{&c_mem};
     EXPECT_EQ(mod_list_unpack(&mods2, packed.data(), packed.size(), 2), -1);
@@ -99,6 +113,16 @@ TEST(ModList, UnpackingFromEmptyBufferFails)
     auto c_mem = env.fake_memory().c_memory();
     Moderation mods{&c_mem};
     EXPECT_EQ(mod_list_unpack(&mods, packed.data(), 0, 1), -1);
+}
+
+TEST(ModList, UnpackingMoreThanTheMostModeratorsFails)
+{
+    SimulatedEnvironment env{12345};
+    auto c_mem = env.fake_memory().c_memory();
+    Moderation mods{&c_mem};
+    std::vector<std::uint8_t> packed((MOD_MAX_NUM_MODERATORS + 1) * MOD_LIST_ENTRY_SIZE);
+    EXPECT_EQ(mod_list_unpack(&mods, packed.data(), packed.size(), MOD_MAX_NUM_MODERATORS + 1), -1);
+    mod_list_cleanup(&mods);
 }
 
 TEST(ModList, HashOfEmptyModListZeroesOutBuffer)

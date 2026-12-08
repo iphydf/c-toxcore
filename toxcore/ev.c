@@ -4,9 +4,8 @@
 
 #include "ev.h"
 
-#include <assert.h>
-
 #include "ccompat.h"
+#include "logger.h"
 #include "mem.h"
 
 /** How many ready sockets the backend reports at a time. */
@@ -84,7 +83,10 @@ Ev_Watch *ev_add(Ev *ev, Socket sock, Ev_Events events, ev_handler_cb *handler, 
 
 bool ev_mod(Ev *ev, Ev_Watch *watch, Ev_Events events, uint32_t key)
 {
-    assert(!watch->deleted);
+    if (watch == nullptr || watch->deleted) {
+        return false;
+    }
+
     watch->key = key;
 
     if (events == watch->events) {
@@ -101,11 +103,10 @@ bool ev_mod(Ev *ev, Ev_Watch *watch, Ev_Events events, uint32_t key)
 
 void ev_del(Ev *ev, Ev_Watch *watch)
 {
-    if (watch == nullptr) {
+    if (watch == nullptr || watch->deleted) {
         return;
     }
 
-    assert(!watch->deleted);
     ev->backend.funcs->del_callback(ev->backend.self, watch, watch->sock);
     --ev->watches_count;
 
@@ -122,7 +123,9 @@ void ev_del(Ev *ev, Ev_Watch *watch)
 
 int32_t ev_run(Ev *ev, int32_t timeout_ms)
 {
-    assert(!ev->running);
+    if (ev->running) {
+        return -1;
+    }
 
     Ev_Watch *ready[EV_MAX_READY];
     Ev_Events ready_events[EV_MAX_READY];
@@ -178,7 +181,10 @@ void ev_kill(Ev *ev)
         return;
     }
 
-    assert(ev->watches_count == 0);
+    if (ev->watches_count != 0) {
+        logger_abort();
+    }
+
     ev->backend.funcs->kill_callback(ev->backend.self);
     mem_delete(ev->mem, ev);
 }

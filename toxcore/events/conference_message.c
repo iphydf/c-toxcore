@@ -47,7 +47,7 @@ uint32_t tox_event_conference_message_get_conference_number(const Tox_Event_Conf
     return conference_message->conference_number;
 }
 
-static bool tox_event_conference_message_set_conference_id(Tox_Event_Conference_Message *_Nonnull conference_message, const uint8_t conference_id[TOX_CONFERENCE_ID_SIZE])
+static bool tox_event_conference_message_set_conference_id(Tox_Event_Conference_Message *_Nonnull conference_message, const uint8_t conference_id[_Nonnull TOX_CONFERENCE_ID_SIZE])
 {
     assert(conference_message != nullptr);
     memcpy(conference_message->conference_id, conference_id, TOX_CONFERENCE_ID_SIZE);
@@ -70,7 +70,7 @@ uint32_t tox_event_conference_message_get_peer_number(const Tox_Event_Conference
     return conference_message->peer_number;
 }
 
-static bool tox_event_conference_message_set_peer_public_key(Tox_Event_Conference_Message *_Nonnull conference_message, const uint8_t peer_public_key[TOX_PUBLIC_KEY_SIZE])
+static bool tox_event_conference_message_set_peer_public_key(Tox_Event_Conference_Message *_Nonnull conference_message, const uint8_t peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE])
 {
     assert(conference_message != nullptr);
     memcpy(conference_message->peer_public_key, peer_public_key, TOX_PUBLIC_KEY_SIZE);
@@ -182,7 +182,7 @@ static bool tox_event_conference_message_unpack_into(Tox_Event_Conference_Messag
 
 const Tox_Event_Conference_Message *tox_event_get_conference_message(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_CONFERENCE_MESSAGE ? event->data.conference_message : nullptr;
+    return event->type == TOX_EVENT_TYPE_CONFERENCE_MESSAGE ? event->data.conference_message : nullptr;
 }
 
 Tox_Event_Conference_Message *tox_event_conference_message_new(const Memory *mem)
@@ -214,7 +214,7 @@ static void tox_events_add_conference_message(Tox_Events_State *_Nonnull state, 
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_CONFERENCE_MESSAGE;
+    event.type = TOX_EVENT_TYPE_CONFERENCE_MESSAGE;
     event.data.conference_message = conference_message;
 
     if (!tox_events_add(state->events, &event)) {
@@ -227,14 +227,19 @@ bool tox_event_conference_message_unpack(
     Tox_Event_Conference_Message **event, Bin_Unpack *bu, const Memory *mem)
 {
     assert(event != nullptr);
-    assert(*event == nullptr);
-    *event = tox_event_conference_message_new(mem);
+    Tox_Event_Conference_Message *const unpacked = tox_event_conference_message_new(mem);
 
-    if (*event == nullptr) {
+    if (unpacked == nullptr) {
         return false;
     }
 
-    return tox_event_conference_message_unpack_into(*event, bu);
+    if (!tox_event_conference_message_unpack_into(unpacked, bu)) {
+        tox_event_conference_message_free(unpacked, mem);
+        return false;
+    }
+
+    *event = unpacked;
+    return true;
 }
 
 /*****************************************************
@@ -245,9 +250,9 @@ bool tox_event_conference_message_unpack(
 
 void tox_events_handle_conference_message(
     uint32_t conference_number,
-    const uint8_t *conference_id,
+    const uint8_t conference_id[_Nonnull TOX_CONFERENCE_ID_SIZE],
     uint32_t peer_number,
-    const uint8_t *peer_public_key,
+    const uint8_t peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE],
     Tox_Message_Type type,
     const uint8_t *message, size_t length,
     Tox_Events_State *state)
@@ -275,11 +280,13 @@ void tox_events_handle_conference_message(
 
 void tox_events_handle_conference_message_dispatch(Tox *tox, const Tox_Event_Conference_Message *event, void *user_data)
 {
-    if (tox->conference_message_callback == nullptr) {
+    tox_conference_message_cb *const callback = tox->conference_message_callback;
+
+    if (callback == nullptr) {
         return;
     }
 
     tox_unlock(tox);
-    tox->conference_message_callback(tox, event->conference_number, event->peer_number, event->type, event->message, event->message_length, user_data);
+    callback(tox, event->conference_number, event->peer_number, event->type, event->message, event->message_length, user_data);
     tox_lock(tox);
 }

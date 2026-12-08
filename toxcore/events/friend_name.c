@@ -42,7 +42,7 @@ uint32_t tox_event_friend_name_get_friend_number(const Tox_Event_Friend_Name *fr
     return friend_name->friend_number;
 }
 
-static bool tox_event_friend_name_set_friend_public_key(Tox_Event_Friend_Name *_Nonnull friend_name, const uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE])
+static bool tox_event_friend_name_set_friend_public_key(Tox_Event_Friend_Name *_Nonnull friend_name, const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE])
 {
     assert(friend_name != nullptr);
     memcpy(friend_name->friend_public_key, friend_public_key, TOX_PUBLIC_KEY_SIZE);
@@ -137,7 +137,7 @@ static bool tox_event_friend_name_unpack_into(Tox_Event_Friend_Name *_Nonnull ev
 
 const Tox_Event_Friend_Name *tox_event_get_friend_name(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_FRIEND_NAME ? event->data.friend_name : nullptr;
+    return event->type == TOX_EVENT_TYPE_FRIEND_NAME ? event->data.friend_name : nullptr;
 }
 
 Tox_Event_Friend_Name *tox_event_friend_name_new(const Memory *mem)
@@ -169,7 +169,7 @@ static void tox_events_add_friend_name(Tox_Events_State *_Nonnull state, Tox_Eve
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_FRIEND_NAME;
+    event.type = TOX_EVENT_TYPE_FRIEND_NAME;
     event.data.friend_name = friend_name;
 
     if (!tox_events_add(state->events, &event)) {
@@ -182,14 +182,19 @@ bool tox_event_friend_name_unpack(
     Tox_Event_Friend_Name **event, Bin_Unpack *bu, const Memory *mem)
 {
     assert(event != nullptr);
-    assert(*event == nullptr);
-    *event = tox_event_friend_name_new(mem);
+    Tox_Event_Friend_Name *const unpacked = tox_event_friend_name_new(mem);
 
-    if (*event == nullptr) {
+    if (unpacked == nullptr) {
         return false;
     }
 
-    return tox_event_friend_name_unpack_into(*event, bu);
+    if (!tox_event_friend_name_unpack_into(unpacked, bu)) {
+        tox_event_friend_name_free(unpacked, mem);
+        return false;
+    }
+
+    *event = unpacked;
+    return true;
 }
 
 /*****************************************************
@@ -200,7 +205,7 @@ bool tox_event_friend_name_unpack(
 
 void tox_events_handle_friend_name(
     uint32_t friend_number,
-    const uint8_t *friend_public_key,
+    const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE],
     const uint8_t *name, size_t length,
     Tox_Events_State *state)
 {
@@ -224,11 +229,13 @@ void tox_events_handle_friend_name(
 
 void tox_events_handle_friend_name_dispatch(Tox *tox, const Tox_Event_Friend_Name *event, void *user_data)
 {
-    if (tox->friend_name_callback == nullptr) {
+    tox_friend_name_cb *const callback = tox->friend_name_callback;
+
+    if (callback == nullptr) {
         return;
     }
 
     tox_unlock(tox);
-    tox->friend_name_callback(tox, event->friend_number, event->name, event->name_length, user_data);
+    callback(tox, event->friend_number, event->name, event->name_length, user_data);
     tox_lock(tox);
 }

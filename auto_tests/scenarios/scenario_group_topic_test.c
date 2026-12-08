@@ -41,7 +41,7 @@ static void on_group_peer_join(const Tox_Event_Group_Peer_Join *event, void *use
     size_t length = tox_group_peer_get_name_size(tox_node_get_tox(self), group_number, peer_id, &q_err);
     if (q_err == TOX_ERR_GROUP_PEER_QUERY_OK && length > 0) {
         uint8_t name[TOX_MAX_NAME_LENGTH + 1];
-        tox_group_peer_get_name(tox_node_get_tox(self), group_number, peer_id, name, &q_err);
+        tox_group_peer_get_name(tox_node_get_tox(self), group_number, peer_id, name, sizeof(name), &q_err);
         if (q_err == TOX_ERR_GROUP_PEER_QUERY_OK) {
             name[length] = 0;
             if (length >= 4 && memcmp(name, "Peer", 4) == 0) {
@@ -80,11 +80,11 @@ static void on_group_moderation(const Tox_Event_Group_Moderation *event, void *u
 static void common_init(ToxNode *self, TopicState *state)
 {
     Tox_Dispatch *dispatch = tox_node_get_dispatch(self);
-    tox_events_callback_group_self_join(dispatch, on_group_self_join);
-    tox_events_callback_group_peer_join(dispatch, on_group_peer_join);
-    tox_events_callback_group_topic(dispatch, on_group_topic);
-    tox_events_callback_group_topic_lock(dispatch, on_group_topic_lock);
-    tox_events_callback_group_moderation(dispatch, on_group_moderation);
+    tox_dispatch_callback_group_self_join(dispatch, on_group_self_join);
+    tox_dispatch_callback_group_peer_join(dispatch, on_group_peer_join);
+    tox_dispatch_callback_group_topic(dispatch, on_group_topic);
+    tox_dispatch_callback_group_topic_lock(dispatch, on_group_topic_lock);
+    tox_dispatch_callback_group_moderation(dispatch, on_group_moderation);
 
     for (uint32_t i = 0; i < NUM_PEERS; ++i) {
         state->peer_ids[i] = UINT32_MAX;
@@ -106,7 +106,7 @@ static bool topic_is(ToxNode *self, const char *topic)
     size_t current_len = tox_group_get_topic_size(tox_node_get_tox(self), state->group_number, &err);
     if (err == TOX_ERR_GROUP_STATE_QUERY_OK && current_len == len) {
         uint8_t current_topic[TOX_GROUP_MAX_TOPIC_LENGTH];
-        tox_group_get_topic(tox_node_get_tox(self), state->group_number, current_topic, &err);
+        tox_group_get_topic(tox_node_get_tox(self), state->group_number, current_topic, sizeof(current_topic), &err);
         if (err == TOX_ERR_GROUP_STATE_QUERY_OK && memcmp(current_topic, topic, len) == 0) {
             state->last_topic_len = current_len;
             memcpy(state->last_topic, current_topic, current_len);

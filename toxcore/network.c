@@ -186,11 +186,11 @@ bool net_socket_family_compatible(const Networking_Core *net, const IP_Port *ip_
     }
     Ip_Ntoa ip_str;
     if (log_warning) {
-        LOGGER_WARNING(net->log, "attempted to send message with IP type %d (probably IPv6) on IPv4 socket (%s)",
-                       (int)ip_port->ip.type, net_ip_ntoa(&ip_port->ip, &ip_str));
+        LOGGER_WARNING(net->log, "attempted to send message with IP type %u (probably IPv6) on IPv4 socket (%s)",
+                       (unsigned int)ip_port->ip.type, net_ip_ntoa(&ip_port->ip, &ip_str));
     } else {
-        LOGGER_TRACE(net->log, "attempted to send message with IP type %d (probably IPv6) on IPv4 socket (%s)",
-                     (int)ip_port->ip.type, net_ip_ntoa(&ip_port->ip, &ip_str));
+        LOGGER_TRACE(net->log, "attempted to send message with IP type %u (probably IPv6) on IPv4 socket (%s)",
+                     (unsigned int)ip_port->ip.type, net_ip_ntoa(&ip_port->ip, &ip_str));
     }
     return false;
 }
@@ -244,7 +244,7 @@ int net_send_packet(const Networking_Core *net, const IP_Port *ip_port, Net_Pack
 
     assert(res <= INT_MAX);
 
-    if (res == packet.length && packet.data != nullptr) {
+    if (res > 0 && res == packet.length && packet.data != nullptr) {
         netprof_record_packet(net->udp_net_profile, packet.data[0], packet.length, PACKET_DIRECTION_SEND);
     }
 
@@ -279,7 +279,7 @@ static int receivepacket(const Network *_Nonnull ns, const Logger *_Nonnull log,
 
         if (!net_should_ignore_recv_error(error)) {
             Net_Strerror error_str;
-            LOGGER_ERROR(log, "unexpected error reading from socket: %u, %s", (unsigned int)error, net_strerror(error, &error_str));
+            LOGGER_ERROR(log, "unexpected error reading from socket: %d, %s", error, net_strerror(error, &error_str));
         }
 
         return -1; /* Nothing received. */
@@ -375,7 +375,7 @@ Networking_Core *new_networking_ex(
 
     /* maybe check for invalid IPs like 224+.x.y.z? if there is any IP set ever */
     if (ip->type != IP_TYPE_V4 && ip->type != IP_TYPE_V6) {
-        LOGGER_ERROR(log, "invalid IP type: %d", (int)ip->type);
+        LOGGER_ERROR(log, "invalid IP type: %u", (unsigned int)ip->type);
         return nullptr;
     }
 
@@ -672,7 +672,10 @@ int ipport_cmp_handler(const void *a, const void *b, size_t size)
 {
     const IP_Port *ipp_a = (const IP_Port *)a;
     const IP_Port *ipp_b = (const IP_Port *)b;
-    assert(size == sizeof(IP_Port));
+
+    if (size != sizeof(IP_Port)) {
+        logger_abort();
+    }
 
     const int ip_res = ip_cmp(&ipp_a->ip, &ipp_b->ip);
     if (ip_res != 0) {
@@ -930,7 +933,7 @@ const char *net_ip_ntoa(const IP *ip, Ip_Ntoa *ip_str)
     }
 
     if (!ip_parse_addr(ip, ip_str->buf, sizeof(ip_str->buf))) {
-        snprintf(ip_str->buf, sizeof(ip_str->buf), "(IP invalid, type %d)", (int)ip->type);
+        snprintf(ip_str->buf, sizeof(ip_str->buf), "(IP invalid, type %u)", (unsigned int)ip->type);
         ip_str->length = (uint16_t)strlen(ip_str->buf);
         return ip_str->buf;
     }

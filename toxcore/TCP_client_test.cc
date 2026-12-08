@@ -97,7 +97,7 @@ TEST_F(TCPClientTest, ConnectsToRelay)
 
     TCP_Client_Connection *client_conn = new_tcp_connection(client_log, &client_node->c_memory,
         client_time, &client_node->c_random, &client_node->c_network, client_ev, &server_ip_port,
-        server_pk, client_pk, client_sk, nullptr, client_profile);
+        server_pk, client_pk, client_sk, nullptr, client_profile, this, 0);
     ASSERT_NE(client_conn, nullptr);
 
     // 3. Simulation Loop
@@ -240,7 +240,7 @@ TEST_F(TCPClientTest, SendDataIntegerOverflow)
 
     TCP_Client_Connection *client_conn = new_tcp_connection(client_log, &client_node->c_memory,
         client_time, &client_node->c_random, &client_node->c_network, client_ev, &server_ip_port,
-        server_pk, client_pk, client_sk, nullptr, client_profile);
+        server_pk, client_pk, client_sk, nullptr, client_profile, this, 0);
     ASSERT_NE(client_conn, nullptr);
 
     bool connected = false;

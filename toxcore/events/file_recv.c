@@ -46,7 +46,7 @@ uint32_t tox_event_file_recv_get_friend_number(const Tox_Event_File_Recv *file_r
     return file_recv->friend_number;
 }
 
-static bool tox_event_file_recv_set_friend_public_key(Tox_Event_File_Recv *_Nonnull file_recv, const uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE])
+static bool tox_event_file_recv_set_friend_public_key(Tox_Event_File_Recv *_Nonnull file_recv, const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE])
 {
     assert(file_recv != nullptr);
     memcpy(file_recv->friend_public_key, friend_public_key, TOX_PUBLIC_KEY_SIZE);
@@ -193,7 +193,7 @@ static bool tox_event_file_recv_unpack_into(Tox_Event_File_Recv *_Nonnull event,
 
 const Tox_Event_File_Recv *tox_event_get_file_recv(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_FILE_RECV ? event->data.file_recv : nullptr;
+    return event->type == TOX_EVENT_TYPE_FILE_RECV ? event->data.file_recv : nullptr;
 }
 
 Tox_Event_File_Recv *tox_event_file_recv_new(const Memory *mem)
@@ -225,7 +225,7 @@ static void tox_events_add_file_recv(Tox_Events_State *_Nonnull state, Tox_Event
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_FILE_RECV;
+    event.type = TOX_EVENT_TYPE_FILE_RECV;
     event.data.file_recv = file_recv;
 
     if (!tox_events_add(state->events, &event)) {
@@ -238,14 +238,19 @@ bool tox_event_file_recv_unpack(
     Tox_Event_File_Recv **event, Bin_Unpack *bu, const Memory *mem)
 {
     assert(event != nullptr);
-    assert(*event == nullptr);
-    *event = tox_event_file_recv_new(mem);
+    Tox_Event_File_Recv *const unpacked = tox_event_file_recv_new(mem);
 
-    if (*event == nullptr) {
+    if (unpacked == nullptr) {
         return false;
     }
 
-    return tox_event_file_recv_unpack_into(*event, bu);
+    if (!tox_event_file_recv_unpack_into(unpacked, bu)) {
+        tox_event_file_recv_free(unpacked, mem);
+        return false;
+    }
+
+    *event = unpacked;
+    return true;
 }
 
 /*****************************************************
@@ -256,7 +261,7 @@ bool tox_event_file_recv_unpack(
 
 void tox_events_handle_file_recv(
     uint32_t friend_number,
-    const uint8_t *friend_public_key,
+    const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE],
     uint32_t file_number,
     uint64_t file_serial,
     uint32_t kind,
@@ -288,11 +293,13 @@ void tox_events_handle_file_recv(
 
 void tox_events_handle_file_recv_dispatch(Tox *tox, const Tox_Event_File_Recv *event, void *user_data)
 {
-    if (tox->file_recv_callback == nullptr) {
+    tox_file_recv_cb *const callback = tox->file_recv_callback;
+
+    if (callback == nullptr) {
         return;
     }
 
     tox_unlock(tox);
-    tox->file_recv_callback(tox, event->friend_number, event->file_number, event->kind, event->file_size, event->filename, event->filename_length, user_data);
+    callback(tox, event->friend_number, event->file_number, event->kind, event->file_size, event->filename, event->filename_length, user_data);
     tox_lock(tox);
 }

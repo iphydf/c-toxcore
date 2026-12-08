@@ -10,6 +10,210 @@
 
 #include "ccompat.h" // nullptr
 
+struct Tox_Options {
+    /**
+     * The type of socket to create.
+     *
+     * If this is set to false, an IPv4 socket is created, which subsequently
+     * only allows IPv4 communication.
+     * If it is set to true, an IPv6 socket is created, allowing both IPv4 and
+     * IPv6 communication.
+     */
+    bool ipv6_enabled;
+
+    /**
+     * Enable the use of UDP communication when available.
+     *
+     * Setting this to false will force Tox to use TCP only. Communications will
+     * need to be relayed through a TCP relay node, potentially slowing them
+     * down.
+     *
+     * If a proxy is enabled, UDP will be disabled if either the Tox library or
+     * the proxy don't support proxying UDP messages.
+     */
+    bool udp_enabled;
+
+    /**
+     * Enable local network peer discovery.
+     *
+     * Disabling this will cause Tox to not look for peers on the local network.
+     */
+    bool local_discovery_enabled;
+
+    /**
+     * Enable storing DHT announcements and forwarding corresponding requests.
+     *
+     * Disabling this will cause Tox to ignore the relevant packets.
+     */
+    bool dht_announcements_enabled;
+
+    /**
+     * Pass communications through a proxy.
+     */
+    Tox_Options_Proxy_Type proxy_type;
+
+    /**
+     * The IP address or DNS name of the proxy to be used.
+     *
+     * If used, this must be non-NULL and be a valid DNS name. The name must not
+     * exceed TOX_MAX_HOSTNAME_LENGTH characters, and be in a NUL-terminated C
+     * string format (TOX_MAX_HOSTNAME_LENGTH includes the NUL byte).
+     *
+     * This member is ignored (it can be NULL) if proxy_type is
+     * TOX_OPTIONS_PROXY_TYPE_NONE.
+     *
+     * The data pointed at by this member is owned by the user, so must
+     * outlive the options object (unless experimental_owned_data is set).
+     */
+    const char *_Nullable proxy_host;
+
+    /**
+     * The port to use to connect to the proxy server.
+     *
+     * Ports must be in the range (1, 65535). The value is ignored if
+     * proxy_type is TOX_OPTIONS_PROXY_TYPE_NONE.
+     */
+    Tox_Port proxy_port;
+
+    /**
+     * The start port of the inclusive port range to attempt to use.
+     *
+     * If both start_port and end_port are 0, the default port range will be
+     * used: `[33445, 33545]`.
+     *
+     * If either start_port or end_port is 0 while the other is non-zero, the
+     * non-zero port will be the only port in the range.
+     *
+     * Having start_port > end_port will yield the same behavior as if
+     * start_port and end_port were swapped.
+     */
+    Tox_Port start_port;
+
+    /**
+     * The end port of the inclusive port range to attempt to use.
+     */
+    Tox_Port end_port;
+
+    /**
+     * The port to use for the TCP server (relay). If 0, the TCP server is
+     * disabled.
+     *
+     * Enabling it is not required for Tox to function properly.
+     *
+     * When enabled, your Tox instance can act as a TCP relay for other Tox
+     * instance. This leads to increased traffic, thus when writing a client
+     * it is recommended to enable TCP server only if the user has an option
+     * to disable it.
+     */
+    Tox_Port tcp_port;
+
+    /**
+     * Enables or disables UDP hole-punching. (Default: enabled).
+     */
+    bool hole_punching_enabled;
+
+    /**
+     * The type of savedata to load from.
+     */
+    Tox_Options_Savedata_Type savedata_type;
+
+    /**
+     * The savedata (either a Tox save or a secret key) to load from.
+     *
+     * The data pointed at by this member is owned by the user, so must
+     * outlive the options object (unless experimental_owned_data is set).
+     */
+    const uint8_t *_Nullable savedata_data;
+
+    /**
+     * The length of the savedata.
+     */
+    size_t savedata_length;
+
+    /**
+     * Logging callback for the new Tox instance.
+     */
+    tox_options_log_cb *_Nullable log_callback;
+
+    /**
+     * User data pointer passed to the logging callback.
+     */
+    void *_Nullable log_user_data;
+
+    /*
+     * These options are experimental, so avoid writing code that depends on
+     * them. Options marked "experimental" may change their behaviour or go away
+     * entirely in the future, or may be renamed to something non-experimental
+     * if they become part of the supported API.
+     */
+
+    /**
+     * Make public API functions thread-safe using a per-instance lock.
+     *
+     * Default: false.
+     */
+    bool experimental_thread_safety;
+
+    /**
+     * Enable saving DHT-based group chats to Tox save data (via
+     * `tox_get_savedata`). This format will change in the future, so don't rely
+     * on it.
+     *
+     * As an alternative, clients can save the group chat ID in client-owned
+     * savedata. Then, when the client starts, it can use `tox_group_join`
+     * with the saved chat ID to recreate the group chat.
+     *
+     * Default: false.
+     */
+    bool experimental_groups_persistence;
+
+    /**
+     * @brief Disable DNS hostname resolution.
+     *
+     * Hostnames or IP addresses are passed to the bootstrap/add_tcp_relay
+     * function and proxy host options. If disabled (this flag is true), only
+     * IP addresses are allowed.
+     *
+     * If this is set to true, the library will not attempt to resolve
+     * hostnames. This is useful for clients that want to resolve hostnames
+     * themselves and pass the resolved IP addresses to the library (e.g. in
+     * case it wants to use Tor).
+     * Passing hostnames will result in a TOX_ERR_BOOTSTRAP_BAD_HOST error if
+     * this is set to true.
+     *
+     * Default: false. May become true in the future (0.3.0).
+     */
+    bool experimental_disable_dns;
+
+    /**
+     * @brief Whether the savedata data is owned by the Tox_Options object.
+     *
+     * If true, the setters for savedata and proxy_host try to copy the string.
+     * If that fails, the value is not copied and the member is set to the
+     * user-provided pointer. In that case, the user must not free the string
+     * until the Tox_Options object is freed. Client code can check whether
+     * allocation succeeded by checking the returned bool. If
+     * experimental_owned_data is false, it will always return true. If set to
+     * true, the return value will be false on allocation failure.
+     *
+     * If set to true, this must be set before any other member that allocates
+     * memory is set.
+     */
+    bool experimental_owned_data;
+
+    /**
+     * @brief Owned pointer to the savedata data.
+     * @private
+     */
+    uint8_t *_Nullable owned_savedata_data;
+
+    /**
+     * @brief Owned pointer to the proxy host.
+     * @private
+     */
+    char *_Nullable owned_proxy_host;
+};
+
 #define SET_ERROR_PARAMETER(param, x) \
     do {                              \
         if (param != nullptr) {       \
@@ -34,11 +238,11 @@ void tox_options_set_udp_enabled(Tox_Options *options, bool udp_enabled)
 {
     options->udp_enabled = udp_enabled;
 }
-Tox_Proxy_Type tox_options_get_proxy_type(const Tox_Options *options)
+Tox_Options_Proxy_Type tox_options_get_proxy_type(const Tox_Options *options)
 {
     return options->proxy_type;
 }
-void tox_options_set_proxy_type(Tox_Options *options, Tox_Proxy_Type proxy_type)
+void tox_options_set_proxy_type(Tox_Options *options, Tox_Options_Proxy_Type proxy_type)
 {
     options->proxy_type = proxy_type;
 }
@@ -115,11 +319,11 @@ void tox_options_set_hole_punching_enabled(Tox_Options *options, bool hole_punch
 {
     options->hole_punching_enabled = hole_punching_enabled;
 }
-Tox_Savedata_Type tox_options_get_savedata_type(const Tox_Options *options)
+Tox_Options_Savedata_Type tox_options_get_savedata_type(const Tox_Options *options)
 {
     return options->savedata_type;
 }
-void tox_options_set_savedata_type(Tox_Options *options, Tox_Savedata_Type savedata_type)
+void tox_options_set_savedata_type(Tox_Options *options, Tox_Options_Savedata_Type savedata_type)
 {
     options->savedata_type = savedata_type;
 }
@@ -127,15 +331,11 @@ size_t tox_options_get_savedata_length(const Tox_Options *options)
 {
     return options->savedata_length;
 }
-void tox_options_set_savedata_length(Tox_Options *options, size_t savedata_length)
-{
-    options->savedata_length = savedata_length;
-}
-tox_log_cb *tox_options_get_log_callback(const Tox_Options *options)
+tox_options_log_cb *tox_options_get_log_callback(const Tox_Options *options)
 {
     return options->log_callback;
 }
-void tox_options_set_log_callback(Tox_Options *options, tox_log_cb *log_callback)
+void tox_options_set_log_callback(Tox_Options *options, tox_options_log_cb *log_callback)
 {
     options->log_callback = log_callback;
 }
@@ -249,7 +449,7 @@ void tox_options_default(Tox_Options *options)
         *options = default_options;
         tox_options_set_ipv6_enabled(options, true);
         tox_options_set_udp_enabled(options, true);
-        tox_options_set_proxy_type(options, TOX_PROXY_TYPE_NONE);
+        tox_options_set_proxy_type(options, TOX_OPTIONS_PROXY_TYPE_NONE);
         tox_options_set_hole_punching_enabled(options, true);
         tox_options_set_local_discovery_enabled(options, true);
         tox_options_set_dht_announcements_enabled(options, true);
@@ -303,3 +503,13 @@ void tox_options_free(Tox_Options *options)
         free(options);
     }
 }
+
+//!TOKSTYLE-
+
+/* The 0.2 API, until the clients have moved: see the start of tox.h. */
+void tox_options_set_savedata_length(Tox_Options *options, size_t savedata_length)
+{
+    options->savedata_length = savedata_length;
+}
+
+//!TOKSTYLE+

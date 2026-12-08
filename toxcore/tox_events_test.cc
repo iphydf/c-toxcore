@@ -53,7 +53,7 @@ TEST(ToxEvents, NullEventsPacksToEmptyArray)
 {
     std::array<std::uint8_t, 1> bytes;
     ASSERT_EQ(tox_events_bytes_size(nullptr), bytes.size());
-    tox_events_get_bytes(nullptr, bytes.data());
+    EXPECT_TRUE(tox_events_get_bytes(nullptr, bytes.data(), bytes.size(), nullptr));
     EXPECT_EQ(bytes, (std::array<std::uint8_t, 1>{0x90}));
 }
 
@@ -67,8 +67,12 @@ TEST(ToxEvents, PackedEventsCanBeUnpacked)
     ASSERT_NE(events, nullptr);
     std::array<std::uint8_t, 4> bytes;
     ASSERT_EQ(tox_events_bytes_size(events), bytes.size());
-    tox_events_get_bytes(events, bytes.data());
+    EXPECT_TRUE(tox_events_get_bytes(events, bytes.data(), bytes.size(), nullptr));
     EXPECT_EQ(bytes, (std::array<std::uint8_t, 4>{0x91, 0x92, 0x00, 0x01}));
+
+    Tox_Err_Events_Get_Bytes error;
+    EXPECT_FALSE(tox_events_get_bytes(events, bytes.data(), bytes.size() - 1, &error));
+    EXPECT_EQ(error, TOX_ERR_EVENTS_GET_BYTES_TOO_SMALL);
     tox_events_free(events);
 }
 
@@ -78,6 +82,16 @@ TEST(ToxEvents, DealsWithHugeMsgpackArrays)
     auto node = env.create_node(33445);
     std::vector<std::uint8_t> data{0xdd, 0xff, 0xff, 0xff, 0xff};
     EXPECT_EQ(tox_events_load(&node->system, data.data(), data.size()), nullptr);
+}
+
+TEST(ToxEvents, LoadsNothingWithoutAnAllocator)
+{
+    SimulatedEnvironment env{12345};
+    auto node = env.create_node(33445);
+    Tox_System sys = node->system;
+    sys.mem = nullptr;
+    std::vector<std::uint8_t> data{0x90};
+    EXPECT_EQ(tox_events_load(&sys, data.data(), data.size()), nullptr);
 }
 
 // A failed copy of a message leaves no half-made event in the list.

@@ -44,7 +44,7 @@ uint32_t tox_event_conference_peer_name_get_conference_number(const Tox_Event_Co
     return conference_peer_name->conference_number;
 }
 
-static bool tox_event_conference_peer_name_set_conference_id(Tox_Event_Conference_Peer_Name *_Nonnull conference_peer_name, const uint8_t conference_id[TOX_CONFERENCE_ID_SIZE])
+static bool tox_event_conference_peer_name_set_conference_id(Tox_Event_Conference_Peer_Name *_Nonnull conference_peer_name, const uint8_t conference_id[_Nonnull TOX_CONFERENCE_ID_SIZE])
 {
     assert(conference_peer_name != nullptr);
     memcpy(conference_peer_name->conference_id, conference_id, TOX_CONFERENCE_ID_SIZE);
@@ -67,7 +67,7 @@ uint32_t tox_event_conference_peer_name_get_peer_number(const Tox_Event_Conferen
     return conference_peer_name->peer_number;
 }
 
-static bool tox_event_conference_peer_name_set_peer_public_key(Tox_Event_Conference_Peer_Name *_Nonnull conference_peer_name, const uint8_t peer_public_key[TOX_PUBLIC_KEY_SIZE])
+static bool tox_event_conference_peer_name_set_peer_public_key(Tox_Event_Conference_Peer_Name *_Nonnull conference_peer_name, const uint8_t peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE])
 {
     assert(conference_peer_name != nullptr);
     memcpy(conference_peer_name->peer_public_key, peer_public_key, TOX_PUBLIC_KEY_SIZE);
@@ -166,7 +166,7 @@ static bool tox_event_conference_peer_name_unpack_into(Tox_Event_Conference_Peer
 
 const Tox_Event_Conference_Peer_Name *tox_event_get_conference_peer_name(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_CONFERENCE_PEER_NAME ? event->data.conference_peer_name : nullptr;
+    return event->type == TOX_EVENT_TYPE_CONFERENCE_PEER_NAME ? event->data.conference_peer_name : nullptr;
 }
 
 Tox_Event_Conference_Peer_Name *tox_event_conference_peer_name_new(const Memory *mem)
@@ -198,7 +198,7 @@ static void tox_events_add_conference_peer_name(Tox_Events_State *_Nonnull state
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_CONFERENCE_PEER_NAME;
+    event.type = TOX_EVENT_TYPE_CONFERENCE_PEER_NAME;
     event.data.conference_peer_name = conference_peer_name;
 
     if (!tox_events_add(state->events, &event)) {
@@ -211,14 +211,19 @@ bool tox_event_conference_peer_name_unpack(
     Tox_Event_Conference_Peer_Name **event, Bin_Unpack *bu, const Memory *mem)
 {
     assert(event != nullptr);
-    assert(*event == nullptr);
-    *event = tox_event_conference_peer_name_new(mem);
+    Tox_Event_Conference_Peer_Name *const unpacked = tox_event_conference_peer_name_new(mem);
 
-    if (*event == nullptr) {
+    if (unpacked == nullptr) {
         return false;
     }
 
-    return tox_event_conference_peer_name_unpack_into(*event, bu);
+    if (!tox_event_conference_peer_name_unpack_into(unpacked, bu)) {
+        tox_event_conference_peer_name_free(unpacked, mem);
+        return false;
+    }
+
+    *event = unpacked;
+    return true;
 }
 
 /*****************************************************
@@ -229,9 +234,9 @@ bool tox_event_conference_peer_name_unpack(
 
 void tox_events_handle_conference_peer_name(
     uint32_t conference_number,
-    const uint8_t *conference_id,
+    const uint8_t conference_id[_Nonnull TOX_CONFERENCE_ID_SIZE],
     uint32_t peer_number,
-    const uint8_t *peer_public_key,
+    const uint8_t peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE],
     const uint8_t *name, size_t length,
     Tox_Events_State *state)
 {
@@ -257,11 +262,13 @@ void tox_events_handle_conference_peer_name(
 
 void tox_events_handle_conference_peer_name_dispatch(Tox *tox, const Tox_Event_Conference_Peer_Name *event, void *user_data)
 {
-    if (tox->conference_peer_name_callback == nullptr) {
+    tox_conference_peer_name_cb *const callback = tox->conference_peer_name_callback;
+
+    if (callback == nullptr) {
         return;
     }
 
     tox_unlock(tox);
-    tox->conference_peer_name_callback(tox, event->conference_number, event->peer_number, event->name, event->name_length, user_data);
+    callback(tox, event->conference_number, event->peer_number, event->name, event->name_length, user_data);
     tox_lock(tox);
 }

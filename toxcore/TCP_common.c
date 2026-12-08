@@ -14,14 +14,19 @@
 #include "mem.h"
 #include "network.h"
 
-void wipe_priority_list(const Memory *mem, TCP_Priority_List *p)
+void wipe_priority_list(TCP_Connection *con)
 {
+    TCP_Priority_List *p = con->priority_queue_start;
+
     while (p != nullptr) {
         TCP_Priority_List *pp = p;
         p = p->next;
-        mem_delete(mem, pp->data);
-        mem_delete(mem, pp);
+        mem_delete(con->mem, pp->data);
+        mem_delete(con->mem, pp);
     }
+
+    con->priority_queue_start = nullptr;
+    con->priority_queue_end = nullptr;
 }
 
 /**
@@ -166,7 +171,7 @@ int write_packet_tcp_secure_connection(const Logger *logger, TCP_Connection *con
     memcpy(packet, &c_length, sizeof(uint16_t));
     int len = encrypt_data_symmetric(con->mem, con->shared_key, con->sent_nonce, data, length, packet + sizeof(uint16_t));
 
-    if ((unsigned int)len != (packet_size - sizeof(uint16_t))) {
+    if (len < 0 || (unsigned int)len != (packet_size - sizeof(uint16_t))) {
         return -1;
     }
 
@@ -293,7 +298,7 @@ int read_tcp_packet(const Logger *logger, TCP_Connection *con, uint8_t *data, ui
  *
  * return length on success
  * return 0 if nothing has been read from socket.
- * return -1 on failure.
+ * return UINT16_MAX on failure.
  */
 static uint16_t read_tcp_length(const Logger *_Nonnull logger, TCP_Connection *_Nonnull con)
 {
@@ -308,7 +313,7 @@ static uint16_t read_tcp_length(const Logger *_Nonnull logger, TCP_Connection *_
 
     if (length > MAX_PACKET_SIZE) {
         LOGGER_ERROR(logger, "TCP packet too large: %d > %d", length, MAX_PACKET_SIZE);
-        return -1;
+        return UINT16_MAX;
     }
 
     return length;
@@ -321,12 +326,12 @@ static uint16_t read_tcp_length(const Logger *_Nonnull logger, TCP_Connection *_
  */
 int read_packet_tcp_secure_connection(
     const Logger *logger, TCP_Connection *con, uint16_t *next_packet_length,
-    uint8_t *recv_nonce, uint8_t *data, uint16_t max_len)
+    uint8_t recv_nonce[CRYPTO_NONCE_SIZE], uint8_t *data, uint16_t max_len)
 {
     if (*next_packet_length == 0) {
         const uint16_t len = read_tcp_length(logger, con);
 
-        if (len == (uint16_t) -1) {
+        if (len == UINT16_MAX) {
             return -1;
         }
 

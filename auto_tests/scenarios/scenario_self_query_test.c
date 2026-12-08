@@ -22,7 +22,7 @@ static void alice_script(ToxNode *self, void *ctx)
     State *state = (State *)ctx;
 
     // Register dispatch callback
-    tox_events_callback_self_connection_status(tox_node_get_dispatch(self), on_self_connection_status);
+    tox_dispatch_callback_self_connection_status(tox_node_get_dispatch(self), on_self_connection_status);
 
     tox_node_wait_for_self_connected(self);
     ck_assert(state->connection_status_called);
@@ -44,7 +44,7 @@ static void alice_script(ToxNode *self, void *ctx)
     ck_assert(friend_count == 2);
 
     uint32_t friends[2];
-    tox_self_get_friend_list(tox, friends);
+    ck_assert(tox_self_get_friend_list(tox, friends, 2, nullptr));
     ck_assert(friends[0] == 0);
     ck_assert(friends[1] == 1);
 

@@ -42,7 +42,7 @@ uint32_t tox_event_group_password_get_group_number(const Tox_Event_Group_Passwor
     return group_password->group_number;
 }
 
-static bool tox_event_group_password_set_group_chat_id(Tox_Event_Group_Password *_Nonnull group_password, const uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE])
+static bool tox_event_group_password_set_group_chat_id(Tox_Event_Group_Password *_Nonnull group_password, const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE])
 {
     assert(group_password != nullptr);
     memcpy(group_password->group_chat_id, group_chat_id, TOX_GROUP_CHAT_ID_SIZE);
@@ -137,7 +137,7 @@ static bool tox_event_group_password_unpack_into(Tox_Event_Group_Password *_Nonn
 
 const Tox_Event_Group_Password *tox_event_get_group_password(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_GROUP_PASSWORD ? event->data.group_password : nullptr;
+    return event->type == TOX_EVENT_TYPE_GROUP_PASSWORD ? event->data.group_password : nullptr;
 }
 
 Tox_Event_Group_Password *tox_event_group_password_new(const Memory *mem)
@@ -169,7 +169,7 @@ static void tox_events_add_group_password(Tox_Events_State *_Nonnull state, Tox_
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_GROUP_PASSWORD;
+    event.type = TOX_EVENT_TYPE_GROUP_PASSWORD;
     event.data.group_password = group_password;
 
     if (!tox_events_add(state->events, &event)) {
@@ -182,14 +182,19 @@ bool tox_event_group_password_unpack(
     Tox_Event_Group_Password **event, Bin_Unpack *bu, const Memory *mem)
 {
     assert(event != nullptr);
-    assert(*event == nullptr);
-    *event = tox_event_group_password_new(mem);
+    Tox_Event_Group_Password *const unpacked = tox_event_group_password_new(mem);
 
-    if (*event == nullptr) {
+    if (unpacked == nullptr) {
         return false;
     }
 
-    return tox_event_group_password_unpack_into(*event, bu);
+    if (!tox_event_group_password_unpack_into(unpacked, bu)) {
+        tox_event_group_password_free(unpacked, mem);
+        return false;
+    }
+
+    *event = unpacked;
+    return true;
 }
 
 /*****************************************************
@@ -200,7 +205,7 @@ bool tox_event_group_password_unpack(
 
 void tox_events_handle_group_password(
     uint32_t group_number,
-    const uint8_t *group_chat_id,
+    const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE],
     const uint8_t *password, size_t password_length,
     Tox_Events_State *state)
 {
@@ -224,11 +229,13 @@ void tox_events_handle_group_password(
 
 void tox_events_handle_group_password_dispatch(Tox *tox, const Tox_Event_Group_Password *event, void *user_data)
 {
-    if (tox->group_password_callback == nullptr) {
+    tox_group_password_cb *const callback = tox->group_password_callback;
+
+    if (callback == nullptr) {
         return;
     }
 
     tox_unlock(tox);
-    tox->group_password_callback(tox, event->group_number, event->password, event->password_length, user_data);
+    callback(tox, event->group_number, event->password, event->password_length, user_data);
     tox_lock(tox);
 }
