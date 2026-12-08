@@ -55,23 +55,50 @@ void tox_av_callback_send_lossless_packet(Tox_Av *av, tox_av_send_lossless_packe
     pthread_mutex_unlock(av->send_mutex);
 }
 
-/** Where the friend is in the connected friends, or would go. Assumes mutex locked. */
-static uint32_t connected_index(const Tox_Av *_Nonnull av, Tox_Av_Friend_Number friend_number)
+/** Check whether the friend is in the connected friends. Assumes mutex locked. */
+static bool connected_contains(const Tox_Av *_Nonnull av, Tox_Av_Friend_Number friend_number)
 {
-    uint32_t low = 0;
-    uint32_t high = av->connected_count;
-
-    while (low < high) {
-        const uint32_t mid = low + (high - low) / 2;
-
-        if (av->connected[mid] < friend_number) {
-            low = mid + 1;
-        } else {
-            high = mid;
+    for (uint32_t i = 0; i < av->connected_count; ++i) {
+        if (av->connected[i] == friend_number) {
+            return true;
         }
     }
 
-    return low;
+    return false;
+}
+
+/** Add a friend that isn't connected yet. Returns false if we're out of memory. */
+static bool connected_add(Tox_Av *_Nonnull av, Tox_Av_Friend_Number friend_number)
+{
+    if (av->connected_count == UINT32_MAX) {
+        return false;
+    }
+
+    Tox_Av_Friend_Number *connected = (Tox_Av_Friend_Number *)mem_vrealloc(
+                                          av->mem, av->connected, av->connected_count + 1, sizeof(Tox_Av_Friend_Number));
+
+    if (connected == nullptr) {
+        return false;
+    }
+
+    connected[av->connected_count] = friend_number;
+    av->connected = connected;
+    ++av->connected_count;
+    return true;
+}
+
+/** Remove a connected friend. Returns false if the friend isn't connected. */
+static bool connected_remove(Tox_Av *_Nonnull av, Tox_Av_Friend_Number friend_number)
+{
+    for (uint32_t i = 0; i < av->connected_count; ++i) {
+        if (av->connected[i] == friend_number) {
+            --av->connected_count;
+            av->connected[i] = av->connected[av->connected_count];
+            return true;
+        }
+    }
+
+    return false;
 }
 
 /** Assumes mutex locked. */
@@ -81,8 +108,7 @@ static bool friend_is_connected(const Tox_Av *_Nonnull av, Tox_Av_Friend_Number 
         return av->friend_connected(friend_number, av->friend_connected_user_data);
     }
 
-    const uint32_t i = connected_index(av, friend_number);
-    return i < av->connected_count && av->connected[i] == friend_number;
+    return connected_contains(av, friend_number);
 }
 
 static void callback_bwc(BWController *_Nonnull bwc, Tox_Av_Friend_Number friend_number, float loss, void *_Nonnull user_data);
@@ -185,7 +211,7 @@ static void handle_bwc_packet(Tox_Av *_Nonnull toxav, Tox_Av_Friend_Number frien
 }
 
 static void handle_audio_frame(Tox_Av_Friend_Number friend_number, const int16_t *_Nonnull pcm, size_t sample_count, uint8_t channels,
-                               uint32_t sampling_rate, void *_Nullable user_data)
+                               uint32_t sampling_rate, void *_Nonnull user_data)
 {
     ToxAVCall *call = (ToxAVCall *)user_data;
     pthread_mutex_lock(call->toxav_call_mutex);
@@ -201,7 +227,7 @@ static void handle_audio_frame(Tox_Av_Friend_Number friend_number, const int16_t
 static void handle_video_frame(Tox_Av_Friend_Number friend_number, uint16_t width, uint16_t height,
                                const uint8_t *_Nonnull y, const uint8_t *_Nonnull u, const uint8_t *_Nonnull v,
                                int32_t ystride, int32_t ustride, int32_t vstride,
-                               void *_Nullable user_data)
+                               void *_Nonnull user_data)
 {
     ToxAVCall *call = (ToxAVCall *)user_data;
     pthread_mutex_lock(call->toxav_call_mutex);
@@ -223,8 +249,10 @@ static int callback_capabilities(void *_Nonnull object, MSICall *_Nonnull call);
 static bool audio_bit_rate_invalid(uint32_t bit_rate);
 static bool video_bit_rate_invalid(uint32_t bit_rate);
 static bool invoke_call_state_callback(Tox_Av *_Nonnull av, Tox_Av_Friend_Number friend_number, uint32_t state);
-static ToxAVCall *_Nullable call_new(Tox_Av *_Nonnull av, Tox_Av_Friend_Number friend_number, Tox_Err_Av_Call *_Nullable error);
-static ToxAVCall *_Nullable call_remove(Tox_Av *_Nonnull av, ToxAVCall *_Nullable call);
+static ToxAVCall *_Nullable call_new(Tox_Av *_Nonnull av, Tox_Av_Friend_Number friend_number, Tox_Err_Av_Call *_Nonnull error);
+static ToxAVCall *_Nullable call_from_msi(Tox_Av *_Nonnull av, const MSICall *_Nonnull msi_call);
+static void call_remove(Tox_Av *_Nonnull av, ToxAVCall *_Nonnull call);
+static void call_end(Tox_Av *_Nonnull av, ToxAVCall *_Nonnull call);
 static bool call_prepare_transmission(ToxAVCall *_Nullable call);
 static void call_kill_transmission(ToxAVCall *_Nullable call);
 
@@ -292,25 +320,19 @@ static void tox_av_free(Tox_Av *_Nonnull av)
 {
     mono_time_free(av->mem, av->toxav_mono_time);
     pthread_mutex_destroy(av->send_mutex);
-
-    if (av->mutex != nullptr) {
-        pthread_mutex_destroy(av->mutex);
-        mem_delete(av->mem, av->mutex);
-    }
-
+    pthread_mutex_destroy(av->mutex);
+    mem_delete(av->mem, av->mutex);
     logger_kill(av->log);
-
     mem_delete(av->mem, av->connected);
     mem_delete(av->mem, av);
 }
 
 Tox_Av *tox_av_new(Tox_Err_Av_New *error)
 {
-    Tox_Err_Av_New_Testing testing_error;
-    Tox_Av *av = tox_av_new_testing(os_memory(), nullptr, nullptr, &testing_error);
+    Tox_Av *av = tox_av_new_testing(os_memory(), nullptr, nullptr, nullptr);
 
     if (error != nullptr) {
-        *error = testing_error == TOX_ERR_AV_NEW_TESTING_OK ? TOX_ERR_AV_NEW_OK : TOX_ERR_AV_NEW_MALLOC;
+        *error = av != nullptr ? TOX_ERR_AV_NEW_OK : TOX_ERR_AV_NEW_MALLOC;
     }
 
     return av;
@@ -328,67 +350,53 @@ Tox_Av *tox_av_new_testing(const Memory *mem, mono_time_current_time_cb *current
         callback_capabilities,
     };
 
-    Tox_Err_Av_New_Testing rc = TOX_ERR_AV_NEW_TESTING_OK;
-    Tox_Av *av = nullptr;
+    Tox_Err_Av_New_Testing unused;
+    Tox_Err_Av_New_Testing *rc = error != nullptr ? error : &unused;
 
     if (mem == nullptr) {
-        rc = TOX_ERR_AV_NEW_TESTING_NULL;
-        goto RETURN;
+        *rc = TOX_ERR_AV_NEW_TESTING_NULL;
+        return nullptr;
     }
 
-    rc = TOX_ERR_AV_NEW_TESTING_MALLOC;
-    av = (Tox_Av *)mem_alloc(mem, sizeof(Tox_Av));
+    *rc = TOX_ERR_AV_NEW_TESTING_MALLOC;
+    Tox_Av *av = (Tox_Av *)mem_alloc(mem, sizeof(Tox_Av));
 
     if (av == nullptr) {
-        goto RETURN;
+        return nullptr;
     }
 
-    if (pthread_mutex_init(av->send_mutex, nullptr) != 0) {
+    pthread_mutex_t *mutex = recursive_mutex_new(mem);
+    Logger *log = logger_new(mem);
+    Mono_Time *mono_time = mono_time_new(mem, current_time, current_time_user_data);
+
+    if (mutex == nullptr || log == nullptr || mono_time == nullptr || pthread_mutex_init(av->send_mutex, nullptr) != 0) {
+        if (mutex != nullptr) {
+            pthread_mutex_destroy(mutex);
+            mem_delete(mem, mutex);
+        }
+
+        logger_kill(log);
+        mono_time_free(mem, mono_time);
         mem_delete(mem, av);
-        av = nullptr;
-        goto RETURN;
+        return nullptr;
     }
 
     av->mem = mem;
-    av->mutex = recursive_mutex_new(av->mem);
-
-    if (av->mutex == nullptr) {
-        goto RETURN;
-    }
-
-    av->log = logger_new(av->mem);
-
-    if (av->log == nullptr) {
-        goto RETURN;
-    }
-
-    av->toxav_mono_time = mono_time_new(av->mem, current_time, current_time_user_data);
-
-    if (av->toxav_mono_time == nullptr) {
-        goto RETURN;
-    }
-
-    av->msi = msi_new(av->log, msi_send_packet, av, &callbacks, av);
-
-    if (av->msi == nullptr) {
-        goto RETURN;
-    }
-
-    rc = TOX_ERR_AV_NEW_TESTING_OK;
-
+    av->mutex = mutex;
+    av->log = log;
+    av->toxav_mono_time = mono_time;
     init_decode_time_stats(&av->audio_stats);
     init_decode_time_stats(&av->video_stats);
 
-RETURN:
-    if (error != nullptr) {
-        *error = rc;
-    }
+    MSISession *msi = msi_new(log, msi_send_packet, av, &callbacks, av);
 
-    if (rc != TOX_ERR_AV_NEW_TESTING_OK && av != nullptr) {
+    if (msi == nullptr) {
         tox_av_free(av);
-        av = nullptr;
+        return nullptr;
     }
 
+    av->msi = msi;
+    *rc = TOX_ERR_AV_NEW_TESTING_OK;
     return av;
 }
 
@@ -401,20 +409,15 @@ void tox_av_kill(Tox_Av *av)
     pthread_mutex_lock(av->mutex);
 
     /* To avoid possible deadlocks */
-    while (av->msi != nullptr && msi_kill(av->log, av->msi) != 0) {
+    while (msi_kill(av->log, av->msi) != 0) {
         pthread_mutex_unlock(av->mutex);
         pthread_mutex_lock(av->mutex);
     }
 
     /* Msi kill will hang up all calls so just clean these calls */
-    if (av->calls != nullptr) {
-        ToxAVCall *it = av->calls;
-
-        while (it != nullptr) {
-            call_kill_transmission(it);
-            it->msi_call = nullptr; /* msi_kill() frees the call's msi_call handle; which causes #278 */
-            it = call_remove(av, it);
-        }
+    while (av->calls != nullptr) {
+        ToxAVCall *call = av->calls;
+        call_end(av, call);
     }
 
     pthread_mutex_unlock(av->mutex);
@@ -470,25 +473,11 @@ bool tox_av_friend_connection_status(Tox_Av *av, Tox_Av_Friend_Number friend_num
 
     pthread_mutex_lock(av->mutex);
 
-    const uint32_t i = connected_index(av, friend_number);
-    const bool known = i < av->connected_count && av->connected[i] == friend_number;
-
-    if (connected && !known) {
-        Tox_Av_Friend_Number *grown = (Tox_Av_Friend_Number *)mem_vrealloc(
-                                          av->mem, av->connected, av->connected_count + 1, sizeof(Tox_Av_Friend_Number));
-
-        if (grown == nullptr) {
+    if (connected) {
+        if (!connected_contains(av, friend_number) && !connected_add(av, friend_number)) {
             rc = TOX_ERR_AV_FRIEND_CONNECTION_STATUS_MALLOC;
-        } else {
-            memmove(grown + i + 1, grown + i, (av->connected_count - i) * sizeof(Tox_Av_Friend_Number));
-            grown[i] = friend_number;
-            av->connected = grown;
-            ++av->connected_count;
         }
-    } else if (!connected && known) {
-        memmove(av->connected + i, av->connected + i + 1, (av->connected_count - i - 1) * sizeof(Tox_Av_Friend_Number));
-        --av->connected_count;
-    } else if (!connected) {
+    } else if (!connected_remove(av, friend_number)) {
         rc = TOX_ERR_AV_FRIEND_CONNECTION_STATUS_FRIEND_NOT_FOUND;
     }
 
@@ -529,16 +518,16 @@ uint32_t tox_av_iteration_interval(const Tox_Av *av)
  * @param frame_time the duration of the current frame in ms
  * @param start_time the timestamp when decoding of this frame started
  */
-static void calc_interval(const Mono_Time *_Nonnull mono_time, DecodeTimeStats *_Nonnull stats, int32_t frame_time, uint64_t start_time)
+static void calc_interval(const Mono_Time *_Nonnull mono_time, DecodeTimeStats *_Nonnull stats, uint32_t frame_time, uint64_t start_time)
 {
-    stats->interval = frame_time < stats->average ? 0 : (frame_time - stats->average);
+    stats->interval = frame_time < stats->average ? 0 : frame_time - stats->average;
     stats->total += current_time_monotonic(mono_time) - start_time;
 
     ++stats->count;
 
     if (stats->count == 3) {
         /* NOTE: Magic Offset for precision */
-        stats->average = stats->total / 3 + 5;
+        stats->average = (uint32_t)min_u64(stats->total / 3 + 5, UINT32_MAX);
         stats->count = 0;
         stats->total = 0;
     }
@@ -560,10 +549,14 @@ static void iterate_common(Tox_Av *_Nonnull av, bool audio)
 
     const Mono_Time *mono_time = av->toxav_mono_time;
     const uint64_t start = current_time_monotonic(mono_time);
-    int32_t frame_time = CALL_ITERATION_INTERVAL_MS;
+    uint32_t frame_time = CALL_ITERATION_INTERVAL_MS;
 
     for (ToxAVCall *i = av->calls; i != nullptr; i = i->next) {
-        if (!i->active) {
+        ACSession *const ac = i->audio;
+        VCSession *const vc = i->video;
+        const MSICall *const msi_call = i->msi_call;
+
+        if (!i->active || ac == nullptr || vc == nullptr || msi_call == nullptr) {
             continue;
         }
 
@@ -573,21 +566,21 @@ static void iterate_common(Tox_Av *_Nonnull av, bool audio)
         const Tox_Av_Friend_Number fid = i->friend_number;
 
         if (audio) {
-            ac_iterate(i->audio);
+            ac_iterate(ac);
 
-            if ((i->msi_call->self_capabilities & MSI_CAP_R_AUDIO) != 0 &&
-                    (i->msi_call->peer_capabilities & MSI_CAP_S_AUDIO) != 0) {
-                frame_time = min_s32(ac_get_lp_frame_duration(i->audio), frame_time);
+            if ((msi_call->self_capabilities & MSI_CAP_R_AUDIO) != 0 &&
+                    (msi_call->peer_capabilities & MSI_CAP_S_AUDIO) != 0) {
+                frame_time = min_u32(ac_get_lp_frame_duration(ac), frame_time);
             }
         } else {
-            vc_iterate(i->video);
+            vc_iterate(vc);
 
-            if ((i->msi_call->self_capabilities & MSI_CAP_R_VIDEO) != 0 &&
-                    (i->msi_call->peer_capabilities & MSI_CAP_S_VIDEO) != 0) {
-                pthread_mutex_lock(vc_get_queue_mutex(i->video));
+            if ((msi_call->self_capabilities & MSI_CAP_R_VIDEO) != 0 &&
+                    (msi_call->peer_capabilities & MSI_CAP_S_VIDEO) != 0) {
+                pthread_mutex_lock(vc_get_queue_mutex(vc));
                 // Don't wait if there is another frame to decode.
-                frame_time = vc_has_frame(i->video) ? 0 : min_s32(vc_get_lcfd(i->video), frame_time);
-                pthread_mutex_unlock(vc_get_queue_mutex(i->video));
+                frame_time = vc_has_frame(vc) ? 0 : min_u32(vc_get_lcfd(vc), frame_time);
+                pthread_mutex_unlock(vc_get_queue_mutex(vc));
             }
         }
 
@@ -655,8 +648,6 @@ bool tox_av_call(Tox_Av *av, Tox_Av_Friend_Number friend_number, uint32_t audio_
         rc = TOX_ERR_AV_CALL_SYNC;
         goto RETURN;
     }
-
-    call->msi_call->user_data = call;
 
 RETURN:
     pthread_mutex_unlock(av->mutex);
@@ -735,14 +726,14 @@ void tox_av_callback_call_state(Tox_Av *av, tox_av_call_state_cb *callback, void
     pthread_mutex_unlock(av->mutex);
 }
 
-static Tox_Err_Av_Call_Control call_control_handle_resume(const ToxAVCall *_Nonnull call)
+static Tox_Err_Av_Call_Control call_control_handle_resume(const ToxAVCall *_Nonnull call, MSICall *_Nonnull msi_call)
 {
     /* Only act if paused and had media transfer active before */
-    if (call->msi_call->self_capabilities != 0 || call->previous_self_capabilities == 0) {
+    if (msi_call->self_capabilities != 0 || call->previous_self_capabilities == 0) {
         return TOX_ERR_AV_CALL_CONTROL_INVALID_TRANSITION;
     }
 
-    if (msi_change_capabilities(call->av->log, call->msi_call,
+    if (msi_change_capabilities(call->av->log, msi_call,
                                 call->previous_self_capabilities) == -1) {
         return TOX_ERR_AV_CALL_CONTROL_SYNC;
     }
@@ -752,16 +743,16 @@ static Tox_Err_Av_Call_Control call_control_handle_resume(const ToxAVCall *_Nonn
 
     return TOX_ERR_AV_CALL_CONTROL_OK;
 }
-static Tox_Err_Av_Call_Control call_control_handle_pause(ToxAVCall *_Nonnull call)
+static Tox_Err_Av_Call_Control call_control_handle_pause(ToxAVCall *_Nonnull call, MSICall *_Nonnull msi_call)
 {
     /* Only act if not already paused */
-    if (call->msi_call->self_capabilities == 0) {
+    if (msi_call->self_capabilities == 0) {
         return TOX_ERR_AV_CALL_CONTROL_INVALID_TRANSITION;
     }
 
-    call->previous_self_capabilities = call->msi_call->self_capabilities;
+    call->previous_self_capabilities = msi_call->self_capabilities;
 
-    if (msi_change_capabilities(call->av->log, call->msi_call, 0) == -1) {
+    if (msi_change_capabilities(call->av->log, msi_call, 0) == -1) {
         return TOX_ERR_AV_CALL_CONTROL_SYNC;
     }
 
@@ -784,19 +775,17 @@ static Tox_Err_Av_Call_Control call_control_handle_cancel(Tox_Av *_Nonnull av, T
     pthread_mutex_unlock(call->toxav_call_mutex);
 
     /* No matter the case, terminate the call */
-    call_kill_transmission(call);
-    call_remove(av, call);
+    call_end(av, call);
 
     return TOX_ERR_AV_CALL_CONTROL_OK;
 }
-static Tox_Err_Av_Call_Control call_control_handle_mute_audio(const ToxAVCall *_Nonnull call)
+static Tox_Err_Av_Call_Control call_control_handle_mute_audio(const ToxAVCall *_Nonnull call, MSICall *_Nonnull msi_call)
 {
-    if ((call->msi_call->self_capabilities & MSI_CAP_R_AUDIO) == 0) {
+    if ((msi_call->self_capabilities & MSI_CAP_R_AUDIO) == 0) {
         return TOX_ERR_AV_CALL_CONTROL_INVALID_TRANSITION;
     }
 
-    if (msi_change_capabilities(call->av->log, call->msi_call, call->
-                                msi_call->self_capabilities ^ MSI_CAP_R_AUDIO) == -1) {
+    if (msi_change_capabilities(call->av->log, msi_call, msi_call->self_capabilities ^ MSI_CAP_R_AUDIO) == -1) {
         return TOX_ERR_AV_CALL_CONTROL_SYNC;
 
     }
@@ -804,71 +793,68 @@ static Tox_Err_Av_Call_Control call_control_handle_mute_audio(const ToxAVCall *_
     rtp_stop_receiving_mark(call->audio_rtp);
     return TOX_ERR_AV_CALL_CONTROL_OK;
 }
-static Tox_Err_Av_Call_Control call_control_handle_unmute_audio(const ToxAVCall *_Nonnull call)
+static Tox_Err_Av_Call_Control call_control_handle_unmute_audio(const ToxAVCall *_Nonnull call, MSICall *_Nonnull msi_call)
 {
-    if ((call->msi_call->self_capabilities & MSI_CAP_R_AUDIO) != 0) {
+    if ((msi_call->self_capabilities & MSI_CAP_R_AUDIO) != 0) {
         return TOX_ERR_AV_CALL_CONTROL_INVALID_TRANSITION;
     }
 
-    if (msi_change_capabilities(call->av->log, call->msi_call, call->
-                                msi_call->self_capabilities | MSI_CAP_R_AUDIO) == -1) {
+    if (msi_change_capabilities(call->av->log, msi_call, msi_call->self_capabilities | MSI_CAP_R_AUDIO) == -1) {
         return TOX_ERR_AV_CALL_CONTROL_SYNC;
     }
 
     rtp_allow_receiving_mark(call->audio_rtp);
     return TOX_ERR_AV_CALL_CONTROL_OK;
 }
-static Tox_Err_Av_Call_Control call_control_handle_hide_video(const ToxAVCall *_Nonnull call)
+static Tox_Err_Av_Call_Control call_control_handle_hide_video(const ToxAVCall *_Nonnull call, MSICall *_Nonnull msi_call)
 {
-    if ((call->msi_call->self_capabilities & MSI_CAP_R_VIDEO) == 0) {
+    if ((msi_call->self_capabilities & MSI_CAP_R_VIDEO) == 0) {
         return TOX_ERR_AV_CALL_CONTROL_INVALID_TRANSITION;
     }
 
-    if (msi_change_capabilities(call->av->log, call->msi_call, call->
-                                msi_call->self_capabilities ^ MSI_CAP_R_VIDEO) == -1) {
+    if (msi_change_capabilities(call->av->log, msi_call, msi_call->self_capabilities ^ MSI_CAP_R_VIDEO) == -1) {
         return TOX_ERR_AV_CALL_CONTROL_SYNC;
     }
 
     rtp_stop_receiving_mark(call->video_rtp);
     return TOX_ERR_AV_CALL_CONTROL_OK;
 }
-static Tox_Err_Av_Call_Control call_control_handle_show_video(const ToxAVCall *_Nonnull call)
+static Tox_Err_Av_Call_Control call_control_handle_show_video(const ToxAVCall *_Nonnull call, MSICall *_Nonnull msi_call)
 {
-    if ((call->msi_call->self_capabilities & MSI_CAP_R_VIDEO) != 0) {
+    if ((msi_call->self_capabilities & MSI_CAP_R_VIDEO) != 0) {
         return TOX_ERR_AV_CALL_CONTROL_INVALID_TRANSITION;
     }
 
-    if (msi_change_capabilities(call->av->log, call->msi_call, call->
-                                msi_call->self_capabilities | MSI_CAP_R_VIDEO) == -1) {
+    if (msi_change_capabilities(call->av->log, msi_call, msi_call->self_capabilities | MSI_CAP_R_VIDEO) == -1) {
         return TOX_ERR_AV_CALL_CONTROL_SYNC;
     }
 
     rtp_allow_receiving_mark(call->video_rtp);
     return TOX_ERR_AV_CALL_CONTROL_OK;
 }
-static Tox_Err_Av_Call_Control call_control_handle(Tox_Av *_Nonnull av, ToxAVCall *_Nonnull call, Tox_Av_Call_Control control)
+static Tox_Err_Av_Call_Control call_control_handle(Tox_Av *_Nonnull av, ToxAVCall *_Nonnull call, MSICall *_Nonnull msi_call, Tox_Av_Call_Control control)
 {
     switch (control) {
         case TOX_AV_CALL_CONTROL_RESUME:
-            return call_control_handle_resume(call);
+            return call_control_handle_resume(call, msi_call);
 
         case TOX_AV_CALL_CONTROL_PAUSE:
-            return call_control_handle_pause(call);
+            return call_control_handle_pause(call, msi_call);
 
         case TOX_AV_CALL_CONTROL_CANCEL:
             return call_control_handle_cancel(av, call);
 
         case TOX_AV_CALL_CONTROL_MUTE_AUDIO:
-            return call_control_handle_mute_audio(call);
+            return call_control_handle_mute_audio(call, msi_call);
 
         case TOX_AV_CALL_CONTROL_UNMUTE_AUDIO:
-            return call_control_handle_unmute_audio(call);
+            return call_control_handle_unmute_audio(call, msi_call);
 
         case TOX_AV_CALL_CONTROL_HIDE_VIDEO:
-            return call_control_handle_hide_video(call);
+            return call_control_handle_hide_video(call, msi_call);
 
         case TOX_AV_CALL_CONTROL_SHOW_VIDEO:
-            return call_control_handle_show_video(call);
+            return call_control_handle_show_video(call, msi_call);
     }
 
     return TOX_ERR_AV_CALL_CONTROL_INVALID_TRANSITION;
@@ -881,11 +867,11 @@ static Tox_Err_Av_Call_Control call_control(Tox_Av *_Nonnull av, Tox_Av_Friend_N
         return TOX_ERR_AV_CALL_CONTROL_FRIEND_NOT_FOUND;
     }
 
-    if (call == nullptr || (!call->active && control != TOX_AV_CALL_CONTROL_CANCEL)) {
+    if (call == nullptr || call->msi_call == nullptr || (!call->active && control != TOX_AV_CALL_CONTROL_CANCEL)) {
         return TOX_ERR_AV_CALL_CONTROL_FRIEND_NOT_IN_CALL;
     }
 
-    return call_control_handle(av, call, control);
+    return call_control_handle(av, call, call->msi_call, control);
 }
 bool tox_av_call_control(Tox_Av *av, Tox_Av_Friend_Number friend_number, Tox_Av_Call_Control control, Tox_Err_Av_Call_Control *error)
 {
@@ -907,6 +893,7 @@ bool tox_av_audio_set_bit_rate(Tox_Av *av, Tox_Av_Friend_Number friend_number, u
 {
     Tox_Err_Av_Bit_Rate_Set rc = TOX_ERR_AV_BIT_RATE_SET_OK;
     ToxAVCall *call;
+    MSICall *msi_call;
 
     if (bit_rate > 0 && audio_bit_rate_invalid(bit_rate)) {
         rc = TOX_ERR_AV_BIT_RATE_SET_INVALID_BIT_RATE;
@@ -915,6 +902,7 @@ bool tox_av_audio_set_bit_rate(Tox_Av *av, Tox_Av_Friend_Number friend_number, u
 
     pthread_mutex_lock(av->mutex);
     call = call_get(av, friend_number);
+    msi_call = call != nullptr ? call->msi_call : nullptr;
 
     if (call == nullptr && !friend_is_connected(av, friend_number)) {
         pthread_mutex_unlock(av->mutex);
@@ -922,7 +910,7 @@ bool tox_av_audio_set_bit_rate(Tox_Av *av, Tox_Av_Friend_Number friend_number, u
         goto RETURN;
     }
 
-    if (call == nullptr || !call->active || call->msi_call->state != MSI_CALL_ACTIVE) {
+    if (call == nullptr || msi_call == nullptr || !call->active || msi_call->state != MSI_CALL_ACTIVE) {
         pthread_mutex_unlock(av->mutex);
         rc = TOX_ERR_AV_BIT_RATE_SET_FRIEND_NOT_IN_CALL;
         goto RETURN;
@@ -935,8 +923,7 @@ bool tox_av_audio_set_bit_rate(Tox_Av *av, Tox_Av_Friend_Number friend_number, u
     } else if (bit_rate == 0) {
         LOGGER_DEBUG(av->log, "Turned off audio sending");
 
-        if (msi_change_capabilities(av->log, call->msi_call, call->msi_call->
-                                    self_capabilities ^ MSI_CAP_S_AUDIO) != 0) {
+        if (msi_change_capabilities(av->log, msi_call, msi_call->self_capabilities ^ MSI_CAP_S_AUDIO) != 0) {
             pthread_mutex_unlock(av->mutex);
             rc = TOX_ERR_AV_BIT_RATE_SET_SYNC;
             goto RETURN;
@@ -951,8 +938,7 @@ bool tox_av_audio_set_bit_rate(Tox_Av *av, Tox_Av_Friend_Number friend_number, u
             LOGGER_DEBUG(av->log, "Turned on audio sending");
 
             /* The audio has been turned off before this */
-            if (msi_change_capabilities(av->log, call->msi_call, call->
-                                        msi_call->self_capabilities | MSI_CAP_S_AUDIO) != 0) {
+            if (msi_change_capabilities(av->log, msi_call, msi_call->self_capabilities | MSI_CAP_S_AUDIO) != 0) {
                 pthread_mutex_unlock(call->toxav_call_mutex);
                 pthread_mutex_unlock(av->mutex);
                 rc = TOX_ERR_AV_BIT_RATE_SET_SYNC;
@@ -981,6 +967,7 @@ bool tox_av_video_set_bit_rate(Tox_Av *av, Tox_Av_Friend_Number friend_number, u
 {
     Tox_Err_Av_Bit_Rate_Set rc = TOX_ERR_AV_BIT_RATE_SET_OK;
     ToxAVCall *call;
+    MSICall *msi_call;
 
     if (bit_rate > 0 && video_bit_rate_invalid(bit_rate)) {
         rc = TOX_ERR_AV_BIT_RATE_SET_INVALID_BIT_RATE;
@@ -989,6 +976,7 @@ bool tox_av_video_set_bit_rate(Tox_Av *av, Tox_Av_Friend_Number friend_number, u
 
     pthread_mutex_lock(av->mutex);
     call = call_get(av, friend_number);
+    msi_call = call != nullptr ? call->msi_call : nullptr;
 
     if (call == nullptr && !friend_is_connected(av, friend_number)) {
         pthread_mutex_unlock(av->mutex);
@@ -996,7 +984,7 @@ bool tox_av_video_set_bit_rate(Tox_Av *av, Tox_Av_Friend_Number friend_number, u
         goto RETURN;
     }
 
-    if (call == nullptr || !call->active || call->msi_call->state != MSI_CALL_ACTIVE) {
+    if (call == nullptr || msi_call == nullptr || !call->active || msi_call->state != MSI_CALL_ACTIVE) {
         pthread_mutex_unlock(av->mutex);
         rc = TOX_ERR_AV_BIT_RATE_SET_FRIEND_NOT_IN_CALL;
         goto RETURN;
@@ -1010,8 +998,7 @@ bool tox_av_video_set_bit_rate(Tox_Av *av, Tox_Av_Friend_Number friend_number, u
         LOGGER_DEBUG(av->log, "Turned off video sending");
 
         /* Video sending is turned off; notify peer */
-        if (msi_change_capabilities(av->log, call->msi_call, call->msi_call->
-                                    self_capabilities ^ MSI_CAP_S_VIDEO) != 0) {
+        if (msi_change_capabilities(av->log, msi_call, msi_call->self_capabilities ^ MSI_CAP_S_VIDEO) != 0) {
             pthread_mutex_unlock(av->mutex);
             rc = TOX_ERR_AV_BIT_RATE_SET_SYNC;
             goto RETURN;
@@ -1025,8 +1012,7 @@ bool tox_av_video_set_bit_rate(Tox_Av *av, Tox_Av_Friend_Number friend_number, u
             LOGGER_DEBUG(av->log, "Turned on video sending");
 
             /* The video has been turned off before this */
-            if (msi_change_capabilities(av->log, call->msi_call, call->
-                                        msi_call->self_capabilities | MSI_CAP_S_VIDEO) != 0) {
+            if (msi_change_capabilities(av->log, msi_call, msi_call->self_capabilities | MSI_CAP_S_VIDEO) != 0) {
                 pthread_mutex_unlock(call->toxav_call_mutex);
                 pthread_mutex_unlock(av->mutex);
                 rc = TOX_ERR_AV_BIT_RATE_SET_SYNC;
@@ -1071,6 +1057,7 @@ bool tox_av_audio_send_frame(Tox_Av *av, Tox_Av_Friend_Number friend_number, con
 {
     Tox_Err_Av_Send_Frame rc = TOX_ERR_AV_SEND_FRAME_OK;
     ToxAVCall *call;
+    MSICall *msi_call;
 
     if (pthread_mutex_trylock(av->mutex) != 0) {
         rc = TOX_ERR_AV_SEND_FRAME_SYNC;
@@ -1078,6 +1065,7 @@ bool tox_av_audio_send_frame(Tox_Av *av, Tox_Av_Friend_Number friend_number, con
     }
 
     call = call_get(av, friend_number);
+    msi_call = call != nullptr ? call->msi_call : nullptr;
 
     if (call == nullptr && !friend_is_connected(av, friend_number)) {
         pthread_mutex_unlock(av->mutex);
@@ -1085,15 +1073,15 @@ bool tox_av_audio_send_frame(Tox_Av *av, Tox_Av_Friend_Number friend_number, con
         goto RETURN;
     }
 
-    if (call == nullptr || !call->active || call->msi_call->state != MSI_CALL_ACTIVE) {
+    if (call == nullptr || msi_call == nullptr || !call->active || msi_call->state != MSI_CALL_ACTIVE) {
         pthread_mutex_unlock(av->mutex);
         rc = TOX_ERR_AV_SEND_FRAME_FRIEND_NOT_IN_CALL;
         goto RETURN;
     }
 
     if (call->audio_bit_rate == 0 ||
-            (call->msi_call->self_capabilities & MSI_CAP_S_AUDIO) == 0 ||
-            (call->msi_call->peer_capabilities & MSI_CAP_R_AUDIO) == 0) {
+            (msi_call->self_capabilities & MSI_CAP_S_AUDIO) == 0 ||
+            (msi_call->peer_capabilities & MSI_CAP_R_AUDIO) == 0) {
         pthread_mutex_unlock(av->mutex);
         rc = TOX_ERR_AV_SEND_FRAME_PAYLOAD_TYPE_DISABLED;
         goto RETURN;
@@ -1101,6 +1089,12 @@ bool tox_av_audio_send_frame(Tox_Av *av, Tox_Av_Friend_Number friend_number, con
 
     pthread_mutex_lock(call->mutex_audio);
     pthread_mutex_unlock(av->mutex);
+
+    if (call->audio == nullptr || call->audio_rtp == nullptr) {
+        pthread_mutex_unlock(call->mutex_audio);
+        rc = TOX_ERR_AV_SEND_FRAME_FRIEND_NOT_IN_CALL;
+        goto RETURN;
+    }
 
     if (pcm == nullptr) {
         pthread_mutex_unlock(call->mutex_audio);
@@ -1152,22 +1146,22 @@ RETURN:
     return rc == TOX_ERR_AV_SEND_FRAME_OK;
 }
 
-static Tox_Err_Av_Send_Frame send_frames(const Tox_Av *_Nonnull av, ToxAVCall *_Nonnull call)
+static Tox_Err_Av_Send_Frame send_frames(const Logger *_Nonnull log, VCSession *_Nonnull video, RTPSession *_Nonnull video_rtp)
 {
     uint8_t *data;
     uint32_t size;
     bool is_keyframe;
 
-    while (vc_get_cx_data(call->video, &data, &size, &is_keyframe) != 0) {
+    while (vc_get_cx_data(video, &data, &size, &is_keyframe) != 0) {
         const int res = rtp_send_data(
-                            av->log,
-                            call->video_rtp,
+                            log,
+                            video_rtp,
                             data,
                             size,
                             is_keyframe);
 
         if (res < 0) {
-            LOGGER_WARNING(av->log, "Could not send video frame");
+            LOGGER_WARNING(log, "Could not send video frame");
             return TOX_ERR_AV_SEND_FRAME_RTP_FAILED;
         }
     }
@@ -1180,6 +1174,7 @@ bool tox_av_video_send_frame(Tox_Av *av, Tox_Av_Friend_Number friend_number, uin
 {
     Tox_Err_Av_Send_Frame rc = TOX_ERR_AV_SEND_FRAME_OK;
     ToxAVCall *call;
+    MSICall *msi_call;
 
     int video_encode_flags = 0;
 
@@ -1189,6 +1184,7 @@ bool tox_av_video_send_frame(Tox_Av *av, Tox_Av_Friend_Number friend_number, uin
     }
 
     call = call_get(av, friend_number);
+    msi_call = call != nullptr ? call->msi_call : nullptr;
 
     if (call == nullptr && !friend_is_connected(av, friend_number)) {
         pthread_mutex_unlock(av->mutex);
@@ -1196,15 +1192,15 @@ bool tox_av_video_send_frame(Tox_Av *av, Tox_Av_Friend_Number friend_number, uin
         goto RETURN;
     }
 
-    if (call == nullptr || !call->active || call->msi_call->state != MSI_CALL_ACTIVE) {
+    if (call == nullptr || msi_call == nullptr || !call->active || msi_call->state != MSI_CALL_ACTIVE) {
         pthread_mutex_unlock(av->mutex);
         rc = TOX_ERR_AV_SEND_FRAME_FRIEND_NOT_IN_CALL;
         goto RETURN;
     }
 
     if (call->video_bit_rate == 0 ||
-            (call->msi_call->self_capabilities & MSI_CAP_S_VIDEO) == 0 ||
-            (call->msi_call->peer_capabilities & MSI_CAP_R_VIDEO) == 0) {
+            (msi_call->self_capabilities & MSI_CAP_S_VIDEO) == 0 ||
+            (msi_call->peer_capabilities & MSI_CAP_R_VIDEO) == 0) {
         pthread_mutex_unlock(av->mutex);
         rc = TOX_ERR_AV_SEND_FRAME_PAYLOAD_TYPE_DISABLED;
         goto RETURN;
@@ -1212,6 +1208,12 @@ bool tox_av_video_send_frame(Tox_Av *av, Tox_Av_Friend_Number friend_number, uin
 
     pthread_mutex_lock(call->mutex_video);
     pthread_mutex_unlock(av->mutex);
+
+    if (call->video == nullptr || call->video_rtp == nullptr) {
+        pthread_mutex_unlock(call->mutex_video);
+        rc = TOX_ERR_AV_SEND_FRAME_FRIEND_NOT_IN_CALL;
+        goto RETURN;
+    }
 
     if (y == nullptr || u == nullptr || v == nullptr) {
         pthread_mutex_unlock(call->mutex_video);
@@ -1248,7 +1250,7 @@ bool tox_av_video_send_frame(Tox_Av *av, Tox_Av_Friend_Number friend_number, uin
 
     vc_increment_frame_counter(call->video);
 
-    rc = send_frames(av, call);
+    rc = send_frames(av->log, call->video, call->video_rtp);
 
     pthread_mutex_unlock(call->mutex_video);
 
@@ -1353,15 +1355,15 @@ static int callback_invite(void *object, MSICall *call)
     Tox_Av *toxav = (Tox_Av *)object;
     pthread_mutex_lock(toxav->mutex);
 
-    ToxAVCall *av_call = call_new(toxav, call->friend_number, nullptr);
+    Tox_Err_Av_Call error;
+    ToxAVCall *av_call = call_new(toxav, call->friend_number, &error);
 
     if (av_call == nullptr) {
-        LOGGER_WARNING(toxav->log, "Failed to initialize call...");
+        LOGGER_WARNING(toxav->log, "Failed to initialize call: %s", tox_err_av_call_to_string(error));
         pthread_mutex_unlock(toxav->mutex);
         return -1;
     }
 
-    call->user_data = av_call;
     av_call->msi_call = call;
 
     if (toxav->ccb != nullptr) {
@@ -1377,14 +1379,16 @@ static int callback_invite(void *object, MSICall *call)
     return 0;
 }
 
-static void handle_call_error(Tox_Av *_Nonnull toxav, MSICall *_Nonnull call)
+/** End the call of an MSI call and tell the client. It can't use the call any more by then. */
+static void msi_call_end(Tox_Av *_Nonnull av, const MSICall *_Nonnull msi_call, uint32_t state)
 {
-    invoke_call_state_callback(toxav, call->friend_number, TOX_AV_FRIEND_CALL_STATE_ERROR);
+    ToxAVCall *call = call_from_msi(av, msi_call);
 
-    if (call->user_data != nullptr) {
-        call_kill_transmission((ToxAVCall *)call->user_data);
-        call_remove(toxav, (ToxAVCall *)call->user_data);
+    if (call != nullptr) {
+        call_end(av, call);
     }
+
+    invoke_call_state_callback(av, msi_call->friend_number, state);
 }
 
 static int callback_start(void *object, MSICall *call)
@@ -1401,13 +1405,15 @@ static int callback_start(void *object, MSICall *call)
     }
 
     if (!call_prepare_transmission(av_call)) {
-        handle_call_error(toxav, call);
+        call_end(toxav, av_call);
+        invoke_call_state_callback(toxav, call->friend_number, TOX_AV_FRIEND_CALL_STATE_ERROR);
         pthread_mutex_unlock(toxav->mutex);
         return -1;
     }
 
     if (!invoke_call_state_callback(toxav, call->friend_number, call->peer_capabilities)) {
-        handle_call_error(toxav, call);
+        call_end(toxav, av_call);
+        invoke_call_state_callback(toxav, call->friend_number, TOX_AV_FRIEND_CALL_STATE_ERROR);
         pthread_mutex_unlock(toxav->mutex);
         return -1;
     }
@@ -1421,12 +1427,7 @@ static int callback_end(void *object, MSICall *call)
     Tox_Av *toxav = (Tox_Av *)object;
     pthread_mutex_lock(toxav->mutex);
 
-    invoke_call_state_callback(toxav, call->friend_number, TOX_AV_FRIEND_CALL_STATE_FINISHED);
-
-    if (call->user_data != nullptr) {
-        call_kill_transmission((ToxAVCall *)call->user_data);
-        call_remove(toxav, (ToxAVCall *)call->user_data);
-    }
+    msi_call_end(toxav, call, TOX_AV_FRIEND_CALL_STATE_FINISHED);
 
     pthread_mutex_unlock(toxav->mutex);
     return 0;
@@ -1437,7 +1438,7 @@ static int callback_error(void *object, MSICall *call)
     Tox_Av *toxav = (Tox_Av *)object;
     pthread_mutex_lock(toxav->mutex);
 
-    handle_call_error(toxav, call);
+    msi_call_end(toxav, call, TOX_AV_FRIEND_CALL_STATE_ERROR);
 
     pthread_mutex_unlock(toxav->mutex);
     return 0;
@@ -1448,7 +1449,12 @@ static int callback_capabilities(void *object, MSICall *call)
     Tox_Av *toxav = (Tox_Av *)object;
     pthread_mutex_lock(toxav->mutex);
 
-    ToxAVCall *av_call = (ToxAVCall *)call->user_data;
+    ToxAVCall *av_call = call_from_msi(toxav, call);
+
+    if (av_call == nullptr) {
+        pthread_mutex_unlock(toxav->mutex);
+        return -1;
+    }
 
     if ((call->peer_capabilities & MSI_CAP_S_AUDIO) != 0) {
         rtp_allow_receiving_mark(av_call->audio_rtp);
@@ -1499,24 +1505,21 @@ static bool invoke_call_state_callback(Tox_Av *av, Tox_Av_Friend_Number friend_n
 static ToxAVCall *call_new(Tox_Av *av, Tox_Av_Friend_Number friend_number, Tox_Err_Av_Call *error)
 {
     /* Assumes mutex locked */
-    Tox_Err_Av_Call rc = TOX_ERR_AV_CALL_OK;
-    ToxAVCall *call = nullptr;
-
     if (!friend_is_connected(av, friend_number)) {
-        rc = TOX_ERR_AV_CALL_FRIEND_NOT_FOUND;
-        goto RETURN;
+        *error = TOX_ERR_AV_CALL_FRIEND_NOT_FOUND;
+        return nullptr;
     }
 
     if (call_get(av, friend_number) != nullptr) {
-        rc = TOX_ERR_AV_CALL_FRIEND_ALREADY_IN_CALL;
-        goto RETURN;
+        *error = TOX_ERR_AV_CALL_FRIEND_ALREADY_IN_CALL;
+        return nullptr;
     }
 
-    call = (ToxAVCall *)calloc(1, sizeof(ToxAVCall));
+    ToxAVCall *call = (ToxAVCall *)calloc(1, sizeof(ToxAVCall));
 
     if (call == nullptr) {
-        rc = TOX_ERR_AV_CALL_MALLOC;
-        goto RETURN;
+        *error = TOX_ERR_AV_CALL_MALLOC;
+        return nullptr;
     }
 
     call->av = av;
@@ -1524,11 +1527,11 @@ static ToxAVCall *call_new(Tox_Av *av, Tox_Av_Friend_Number friend_number, Tox_E
 
     if (create_recursive_mutex(call->toxav_call_mutex) != 0) {
         free(call);
-        call = nullptr;
-        rc = TOX_ERR_AV_CALL_MALLOC;
-        goto RETURN;
+        *error = TOX_ERR_AV_CALL_MALLOC;
+        return nullptr;
     }
 
+    call->prev = nullptr;
     call->next = av->calls;
 
     if (av->calls != nullptr) {
@@ -1536,50 +1539,43 @@ static ToxAVCall *call_new(Tox_Av *av, Tox_Av_Friend_Number friend_number, Tox_E
     }
 
     av->calls = call;
-
-RETURN:
-
-    if (error != nullptr) {
-        *error = rc;
-    }
-
+    *error = TOX_ERR_AV_CALL_OK;
     return call;
 }
 
-static ToxAVCall *call_remove(Tox_Av *av, ToxAVCall *call)
+/** Get the call of an MSI call. Returns null if we already removed it. */
+static ToxAVCall *call_from_msi(Tox_Av *av, const MSICall *msi_call)
 {
-    if (call == nullptr) {
-        return nullptr;
-    }
+    ToxAVCall *call = call_get(av, msi_call->friend_number);
+    return call != nullptr && call->msi_call == msi_call ? call : nullptr;
+}
 
-    ToxAVCall *prev = call->prev;
-    ToxAVCall *next = call->next;
-
-    /* Set av call in msi to NULL in order to know if call if ToxAVCall is
-     * removed from the msi call.
-     */
-    if (call->msi_call != nullptr) {
-        call->msi_call->user_data = nullptr;
-    }
-
+static void call_remove(Tox_Av *av, ToxAVCall *call)
+{
     // This acts as a barrier. `toxav_iterate` may still use the call in another thread.
     pthread_mutex_lock(call->toxav_call_mutex);
     pthread_mutex_unlock(call->toxav_call_mutex);
 
     pthread_mutex_destroy(call->toxav_call_mutex);
-    free(call);
 
-    if (prev != nullptr) {
-        prev->next = next;
+    if (call->prev != nullptr) {
+        call->prev->next = call->next;
     } else {
-        av->calls = next;
+        av->calls = call->next;
     }
 
-    if (next != nullptr) {
-        next->prev = prev;
+    if (call->next != nullptr) {
+        call->next->prev = call->prev;
     }
 
-    return next;
+    free(call);
+}
+
+/** Stop and free the call. */
+static void call_end(Tox_Av *av, ToxAVCall *call)
+{
+    call_kill_transmission(call);
+    call_remove(av, call);
 }
 
 static void call_kill_audio(ToxAVCall *_Nonnull call)
@@ -1602,6 +1598,21 @@ static void call_kill_video(ToxAVCall *_Nonnull call)
     pthread_mutex_unlock(call->mutex_video);
 }
 
+/** Create the mutexes for the audio and video of a call. */
+static bool call_mutexes_new(ToxAVCall *_Nonnull call)
+{
+    if (create_recursive_mutex(call->mutex_audio) != 0) {
+        return false;
+    }
+
+    if (create_recursive_mutex(call->mutex_video) != 0) {
+        pthread_mutex_destroy(call->mutex_audio);
+        return false;
+    }
+
+    return true;
+}
+
 static bool call_prepare_transmission(ToxAVCall *call)
 {
     /* Assumes mutex locked */
@@ -1622,70 +1633,41 @@ static bool call_prepare_transmission(ToxAVCall *call)
         return true;
     }
 
-    if (create_recursive_mutex(call->mutex_audio) != 0) {
+    if (!call_mutexes_new(call)) {
         return false;
     }
 
-    if (create_recursive_mutex(call->mutex_video) != 0) {
-        goto FAILURE_2;
-    }
-
-    /* Prepare bwc */
+    call->acb = av->acb;
+    call->acb_user_data = av->acb_user_data;
+    call->vcb = av->vcb;
+    call->vcb_user_data = av->vcb_user_data;
     call->bwc = bwc_new(av->log, call->friend_number, callback_bwc, call, rtp_send_packet, call, av->toxav_mono_time);
+    call->audio = ac_new(av->toxav_mono_time, av->log, call->friend_number, handle_audio_frame, call);
+    call->video = vc_new(av->mem, av->log, av->toxav_mono_time, call->friend_number, handle_video_frame, call);
 
-    { /* Prepare audio */
-        call->acb = av->acb;
-        call->acb_user_data = av->acb_user_data;
-        call->audio = ac_new(av->toxav_mono_time, av->log, call->friend_number, handle_audio_frame, call);
-
-        if (call->audio == nullptr) {
-            LOGGER_ERROR(av->log, "Failed to create audio codec session");
-            goto FAILURE;
-        }
-
+    if (call->audio != nullptr) {
         call->audio_rtp = rtp_new(av->log, RTP_TYPE_AUDIO, av->toxav_mono_time,
                                   rtp_send_packet, call,
                                   rtp_add_recv, rtp_add_lost, call->bwc,
                                   call->audio, ac_queue_message);
-
-        if (call->audio_rtp == nullptr) {
-            LOGGER_ERROR(av->log, "Failed to create audio rtp session");
-            goto FAILURE;
-        }
     }
-    { /* Prepare video */
-        call->vcb = av->vcb;
-        call->vcb_user_data = av->vcb_user_data;
-        call->video = vc_new(av->mem, av->log, av->toxav_mono_time, call->friend_number, handle_video_frame, call);
 
-        if (call->video == nullptr) {
-            LOGGER_ERROR(av->log, "Failed to create video codec session");
-            goto FAILURE;
-        }
-
+    if (call->video != nullptr) {
         call->video_rtp = rtp_new(av->log, RTP_TYPE_VIDEO, av->toxav_mono_time,
                                   rtp_send_packet, call,
                                   rtp_add_recv, rtp_add_lost, call->bwc,
                                   call->video, vc_queue_message);
-
-        if (call->video_rtp == nullptr) {
-            LOGGER_ERROR(av->log, "Failed to create video rtp session");
-            goto FAILURE;
-        }
     }
 
     call->active = true;
-    return true;
 
-FAILURE:
-    call_kill_audio(call);
-    call_kill_video(call);
-    bwc_kill(call->bwc);
-    call->bwc = nullptr;
-    pthread_mutex_destroy(call->mutex_video);
-FAILURE_2:
-    pthread_mutex_destroy(call->mutex_audio);
-    return false;
+    if (call->audio_rtp == nullptr || call->video_rtp == nullptr) {
+        LOGGER_ERROR(av->log, "Failed to create the audio and video sessions");
+        call_kill_transmission(call);
+        return false;
+    }
+
+    return true;
 }
 
 static void call_kill_transmission(ToxAVCall *call)

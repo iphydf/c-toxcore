@@ -41,7 +41,7 @@ public:
     // Auxiliary
     virtual int socket_nonblock(Socket sock, bool nonblock) = 0;
     virtual int getsockopt(
-        Socket sock, int level, int optname, void *_Nonnull optval, std::size_t *_Nonnull optlen)
+        Socket sock, int level, int optname, void *_Nonnull optval, std::size_t optlen)
         = 0;
     virtual int setsockopt(
         Socket sock, int level, int optname, const void *_Nonnull optval, std::size_t optlen)

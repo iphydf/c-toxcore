@@ -27,7 +27,7 @@ static void alice_on_peer_list_changed(const Tox_Event_Conference_Peer_List_Chan
 static void alice_script(ToxNode *self, void *ctx)
 {
     AliceState *state = (AliceState *)ctx;
-    tox_events_callback_conference_peer_list_changed(tox_node_get_dispatch(self), alice_on_peer_list_changed);
+    tox_dispatch_callback_conference_peer_list_changed(tox_node_get_dispatch(self), alice_on_peer_list_changed);
 
     tox_node_wait_for_self_connected(self);
     tox_node_wait_for_friend_connected(self, 0);
@@ -45,15 +45,17 @@ static void alice_script(ToxNode *self, void *ctx)
     WAIT_UNTIL(state->bob_joined);
     tox_node_log(self, "Bob joined. Reloading Alice...");
 
+    Tox_Public_Key bob;
+    ck_assert(tox_friend_get_public_key(tox, 0, bob, nullptr));
     tox_node_reload(self);
     tox_node_log(self, "Alice reloaded.");
 
     // Re-register callback after reload
-    tox_events_callback_conference_peer_list_changed(tox_node_get_dispatch(self), alice_on_peer_list_changed);
+    tox_dispatch_callback_conference_peer_list_changed(tox_node_get_dispatch(self), alice_on_peer_list_changed);
 
     // After reload, we need to get the conference number again
     uint32_t chatlist[1];
-    tox_conference_get_chatlist(tox_node_get_tox(self), chatlist);
+    ck_assert(tox_conference_get_chatlist(tox_node_get_tox(self), chatlist, 1, nullptr));
     state->conf_num = chatlist[0];
 
     tox_node_log(self, "Checking offline peer list for conference %u...", state->conf_num);
@@ -64,7 +66,11 @@ static void alice_script(ToxNode *self, void *ctx)
     tox_node_log(self, "Offline peer count: %u", offline_count);
 
     // Bob should be offline now because we just started and haven't connected to him in the conference yet.
-    ck_assert(offline_count >= 1);
+    ck_assert(offline_count == 1);
+    Tox_Public_Key restored;
+    ck_assert(tox_conference_offline_peer_get_public_key(tox_node_get_tox(self), state->conf_num, 0, restored, &q_err));
+    ck_assert(q_err == TOX_ERR_CONFERENCE_PEER_QUERY_OK);
+    ck_assert(memcmp(bob, restored, sizeof(bob)) == 0);
 
     tox_node_log(self, "Conference offline peer tests passed!");
 }
@@ -90,7 +96,7 @@ static void bob_on_conference_invite(const Tox_Event_Conference_Invite *event, v
 static void bob_script(ToxNode *self, void *ctx)
 {
     const BobState *state = (const BobState *)ctx;
-    tox_events_callback_conference_invite(tox_node_get_dispatch(self), bob_on_conference_invite);
+    tox_dispatch_callback_conference_invite(tox_node_get_dispatch(self), bob_on_conference_invite);
 
     tox_node_wait_for_self_connected(self);
     tox_node_wait_for_friend_connected(self, 0);

@@ -207,7 +207,7 @@ int main(int argc, char *argv[])
 
         uint8_t name[128];
         const char *const filename = "Save.bak";
-        getname(m, num, name);
+        getname(m, num, name, sizeof(name));
         printf("%s\n", name);
 
         m_send_message_generic(m, num, MESSAGE_NORMAL, (const uint8_t *)"Test", 5, nullptr);
@@ -234,7 +234,7 @@ int main(int argc, char *argv[])
             return 1;
         }
 
-        messenger_save(m, buffer);
+        messenger_save(m, buffer, messenger_size(m));
         const size_t write_result = fwrite(buffer, 1, messenger_size(m), file);
 
         if (write_result < messenger_size(m)) {

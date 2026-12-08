@@ -36,8 +36,8 @@ public:
     int recvbuf(Socket sock) override;
 
     int socket_nonblock(Socket sock, bool nonblock) override;
-    int getsockopt(Socket sock, int level, int optname, void *_Nonnull optval,
-        std::size_t *_Nonnull optlen) override;
+    int getsockopt(
+        Socket sock, int level, int optname, void *_Nonnull optval, std::size_t optlen) override;
     int setsockopt(Socket sock, int level, int optname, const void *_Nonnull optval,
         std::size_t optlen) override;
 

@@ -11,37 +11,24 @@
 #include "logger.h"
 #include "network.h"
 #include "os_memory.h"
+#include "os_network.h"
 #include "os_random.h"
 
 namespace {
 
 TEST(TCP_common, PriorityQueueOrderingAndIntegrity)
 {
-    constexpr Network_Funcs mock_funcs = {
-        nullptr,
-        nullptr,
-        nullptr,
-        nullptr,
-        nullptr,
-        nullptr,
-        nullptr,
-        nullptr,
-        // Mock net_send to simulate a full buffer (returns 0)
-        // This forces packets into the priority queue.
-        [](void *obj, Socket sock, const uint8_t *buf, std::size_t len) {
-            (void)obj;
-            (void)sock;
-            (void)buf;
-            (void)len;
-            return 0;
-        },
-        nullptr,
-        nullptr,
-        nullptr,
-        nullptr,
-        nullptr,
-        nullptr,
-        nullptr,
+    const Network *os_ns = os_network();
+    ASSERT_NE(os_ns, nullptr);
+    Network_Funcs mock_funcs = *os_ns->funcs;
+    // Mock net_send to simulate a full buffer (returns 0)
+    // This forces packets into the priority queue.
+    mock_funcs.send = [](void *obj, Socket sock, const uint8_t *buf, std::size_t len) {
+        (void)obj;
+        (void)sock;
+        (void)buf;
+        (void)len;
+        return 0;
     };
 
     TCP_Connection con;
@@ -98,34 +85,20 @@ TEST(TCP_common, PriorityQueueOrderingAndIntegrity)
         << "Priority queue lost packets! (likely due to incorrect tail pointer usage)";
 
     // Clean up
-    wipe_priority_list(con.mem, con.priority_queue_start);
+    wipe_priority_list(&con);
     logger_kill(logger);
 }
 
 TEST(TCP_common, PriorityQueueIsBoundedUntilDrained)
 {
-    constexpr Network_Funcs mock_funcs = {
-        nullptr,
-        nullptr,
-        nullptr,
-        nullptr,
-        nullptr,
-        nullptr,
-        nullptr,
-        nullptr,
-        // `send`: nothing goes out until the test makes the socket writable.
-        [](void *obj, Socket sock, const uint8_t *buf, std::size_t len) {
-            (void)sock;
-            (void)buf;
-            return *static_cast<const bool *>(obj) ? static_cast<int>(len) : 0;
-        },
-        nullptr,
-        nullptr,
-        nullptr,
-        nullptr,
-        nullptr,
-        nullptr,
-        nullptr,
+    const Network *os_ns = os_network();
+    ASSERT_NE(os_ns, nullptr);
+    Network_Funcs mock_funcs = *os_ns->funcs;
+    // `send`: nothing goes out until the test makes the socket writable.
+    mock_funcs.send = [](void *obj, Socket sock, const uint8_t *buf, std::size_t len) {
+        (void)sock;
+        (void)buf;
+        return *static_cast<const bool *>(obj) ? static_cast<int>(len) : 0;
     };
 
     bool writable = false;
@@ -160,7 +133,7 @@ TEST(TCP_common, PriorityQueueIsBoundedUntilDrained)
     writable = false;
     EXPECT_EQ(write_packet_tcp_secure_connection(logger, &con, data, sizeof(data), true), 1);
 
-    wipe_priority_list(con.mem, con.priority_queue_start);
+    wipe_priority_list(&con);
     logger_kill(logger);
 }
 

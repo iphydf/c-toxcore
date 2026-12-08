@@ -9,8 +9,7 @@
 #define NUM_PEERS 2
 
 typedef struct {
-    bool seen_udp;
-    bool seen_tcp;
+    uint8_t received;
 } State;
 
 static void wait_for_friend_connection_status(ToxNode *self, Tox_Connection expected_status)
@@ -27,9 +26,29 @@ static void wait_for_friend_connection_status(ToxNode *self, Tox_Connection expe
     }
 }
 
+static void on_message(const Tox_Event_Friend_Message *event, void *user_data)
+{
+    State *state = (State *)tox_node_get_script_ctx((ToxNode *)user_data);
+    ck_assert(tox_event_friend_message_get_friend_number(event) == 0);
+    ck_assert(tox_event_friend_message_get_message_length(event) == 1);
+    ck_assert(tox_event_friend_message_get_message(event)[0] == state->received + 1);
+    ++state->received;
+}
+
+// Keep the current route until both messages have arrived.
+static void exchange(ToxNode *self, const State *peer_state, uint8_t sequence)
+{
+    const State *state = (const State *)tox_node_get_script_ctx(self);
+
+    Tox_Err_Friend_Send_Message error;
+    tox_friend_send_message(tox_node_get_tox(self), 0, TOX_MESSAGE_TYPE_NORMAL, &sequence, 1, &error);
+    ck_assert(error == TOX_ERR_FRIEND_SEND_MESSAGE_OK);
+    WAIT_UNTIL(state->received >= sequence && peer_state->received >= sequence);
+}
+
 static void peer_script(ToxNode *self, void *ctx)
 {
-    State *state = (State *)ctx;
+    tox_dispatch_callback_friend_message(tox_node_get_dispatch(self), on_message);
     // The relay is node 0, the peers are nodes 1 and 2.
     ToxNode *peer = tox_scenario_get_node(tox_node_get_scenario(self), 3 - tox_node_get_index(self));
     const State *peer_state = (const State *)tox_node_get_peer_ctx(peer);
@@ -38,22 +57,21 @@ static void peer_script(ToxNode *self, void *ctx)
     tox_node_wait_for_friend_connected(self, 0);
 
     wait_for_friend_connection_status(self, TOX_CONNECTION_UDP);
-    state->seen_udp = true;
-    WAIT_UNTIL(peer_state->seen_udp);
+    exchange(self, peer_state, 1);
 
     tox_node_log(self, "Simulating failure of the direct connection");
     tox_scenario_set_send_loss(self, peer, 100);
 
     tox_node_log(self, "Waiting to switch to using TCP relay");
     wait_for_friend_connection_status(self, TOX_CONNECTION_TCP);
-    state->seen_tcp = true;
-    WAIT_UNTIL(peer_state->seen_tcp);
+    exchange(self, peer_state, 2);
 
     tox_node_log(self, "Simulating recovery of the direct connection");
     tox_scenario_set_send_loss(self, peer, 50);
 
     tox_node_log(self, "Waiting to switch to using direct connection");
     wait_for_friend_connection_status(self, TOX_CONNECTION_UDP);
+    exchange(self, peer_state, 3);
 }
 
 static void relay_script(ToxNode *self, void *ctx)

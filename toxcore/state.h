@@ -59,6 +59,9 @@ typedef State_Load_Status state_load_cb(void *_Nonnull outer, const uint8_t *_No
 /** state load/save */
 int state_load(const Logger *_Nonnull log, state_load_cb *_Nonnull state_load_callback, void *_Nonnull outer, const uint8_t *_Nonnull data, uint32_t length, uint16_t cookie_inner);
 
+/** The size of a section's header: its length, then its cookie and type. */
+#define STATE_SECTION_HEADER_SIZE (2 * sizeof(uint32_t))
+
 uint8_t *_Nonnull state_write_section_header(uint8_t *_Nonnull data, uint16_t cookie_type, uint32_t len, uint32_t section_type);
 
 // Utilities for state data serialisation.

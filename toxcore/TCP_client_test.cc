@@ -100,7 +100,7 @@ TEST_F(TCPClientTest, ConnectsToRelay)
 
     TCP_Client_Connection *client_conn = new_tcp_connection(client_log, &client_node->c_memory,
         client_time, &client_node->c_random, &client_node->c_network, client_ev, &server_ip_port,
-        server_pk, client_pk, client_sk, nullptr, client_profile);
+        server_pk, client_pk, client_sk, nullptr, client_profile, this, 0);
     ASSERT_NE(client_conn, nullptr);
 
     // 3. Simulation Loop
@@ -250,7 +250,7 @@ TEST_F(TCPClientTest, SendDataIntegerOverflow)
 
     TCP_Client_Connection *client_conn = new_tcp_connection(client_log, &client_node->c_memory,
         client_time, &client_node->c_random, &client_node->c_network, client_ev, &server_ip_port,
-        server_pk, client_pk, client_sk, nullptr, client_profile);
+        server_pk, client_pk, client_sk, nullptr, client_profile, this, 0);
     ASSERT_NE(client_conn, nullptr);
 
     bool connected = false;
@@ -426,7 +426,7 @@ protected:
         std::uint8_t sk[CRYPTO_SECRET_KEY_SIZE];
         crypto_new_keypair(&node_->c_random, pk, sk);
         client_ = new_tcp_connection(log_, &node_->c_memory, time_, &node_->c_random,
-            &node_->c_network, ev_, &relay, pk, pk, sk, &proxy, nullptr);
+            &node_->c_network, ev_, &relay, pk, pk, sk, &proxy, nullptr, this, 0);
         ASSERT_NE(client_, nullptr);
     }
 

@@ -44,7 +44,7 @@ uint32_t tox_event_file_chunk_request_get_friend_number(const Tox_Event_File_Chu
     return file_chunk_request->friend_number;
 }
 
-static bool tox_event_file_chunk_request_set_friend_public_key(Tox_Event_File_Chunk_Request *_Nonnull file_chunk_request, const uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE])
+static bool tox_event_file_chunk_request_set_friend_public_key(Tox_Event_File_Chunk_Request *_Nonnull file_chunk_request, const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE])
 {
     assert(file_chunk_request != nullptr);
     memcpy(file_chunk_request->friend_public_key, friend_public_key, TOX_PUBLIC_KEY_SIZE);
@@ -146,7 +146,7 @@ static bool tox_event_file_chunk_request_unpack_into(Tox_Event_File_Chunk_Reques
 
 const Tox_Event_File_Chunk_Request *tox_event_get_file_chunk_request(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_FILE_CHUNK_REQUEST ? event->data.file_chunk_request : nullptr;
+    return event->type == TOX_EVENT_TYPE_FILE_CHUNK_REQUEST ? event->data.file_chunk_request : nullptr;
 }
 
 Tox_Event_File_Chunk_Request *tox_event_file_chunk_request_new(const Memory *mem)
@@ -178,7 +178,7 @@ static void tox_events_add_file_chunk_request(Tox_Events_State *_Nonnull state, 
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_FILE_CHUNK_REQUEST;
+    event.type = TOX_EVENT_TYPE_FILE_CHUNK_REQUEST;
     event.data.file_chunk_request = file_chunk_request;
 
     if (!tox_events_add(state->events, &event)) {
@@ -191,14 +191,19 @@ bool tox_event_file_chunk_request_unpack(
     Tox_Event_File_Chunk_Request **event, Bin_Unpack *bu, const Memory *mem)
 {
     assert(event != nullptr);
-    assert(*event == nullptr);
-    *event = tox_event_file_chunk_request_new(mem);
+    Tox_Event_File_Chunk_Request *const unpacked = tox_event_file_chunk_request_new(mem);
 
-    if (*event == nullptr) {
+    if (unpacked == nullptr) {
         return false;
     }
 
-    return tox_event_file_chunk_request_unpack_into(*event, bu);
+    if (!tox_event_file_chunk_request_unpack_into(unpacked, bu)) {
+        tox_event_file_chunk_request_free(unpacked, mem);
+        return false;
+    }
+
+    *event = unpacked;
+    return true;
 }
 
 /*****************************************************
@@ -209,7 +214,7 @@ bool tox_event_file_chunk_request_unpack(
 
 void tox_events_handle_file_chunk_request(
     uint32_t friend_number,
-    const uint8_t *friend_public_key,
+    const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE],
     uint32_t file_number,
     uint64_t file_serial,
     uint64_t position,
@@ -235,11 +240,13 @@ void tox_events_handle_file_chunk_request(
 
 void tox_events_handle_file_chunk_request_dispatch(Tox *tox, const Tox_Event_File_Chunk_Request *event, void *user_data)
 {
-    if (tox->file_chunk_request_callback == nullptr) {
+    tox_file_chunk_request_cb *const callback = tox->file_chunk_request_callback;
+
+    if (callback == nullptr) {
         return;
     }
 
     tox_unlock(tox);
-    tox->file_chunk_request_callback(tox, event->friend_number, event->file_number, event->position, event->length, user_data);
+    callback(tox, event->friend_number, event->file_number, event->position, event->length, user_data);
     tox_lock(tox);
 }
