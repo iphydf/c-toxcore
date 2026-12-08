@@ -78,8 +78,6 @@ typedef struct MSICall {
     uint32_t friend_number; /* Index of this call in MSISession */
     MSIError error; /* Last error */
 
-    void *_Nullable user_data; /* Pointer to av call handler */
-
     struct MSICall *_Nullable next;
     struct MSICall *_Nullable prev;
 } MSICall;

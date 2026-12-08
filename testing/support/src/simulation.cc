@@ -320,8 +320,8 @@ SimulatedNode::ToxPtr SimulatedNode::create_tox(const Tox_Options *_Nullable opt
     system.rng = &c_random;
     system.mem = &c_memory;
     system.secure_mem = &c_memory;
-    system.ev_new_callback = FakeEvent::tox_ev_new;
-    system.ev_new_user_data = network_.get();
+    events_.push_back(std::make_unique<FakeEvent>(*network_));
+    system.ev_backend = events_.back()->backend();
     system.mono_time_callback = [](void *_Nullable user_data) -> uint64_t {
         return static_cast<FakeClock *>(user_data)->current_time_ms();
     };

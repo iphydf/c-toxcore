@@ -227,6 +227,48 @@ TEST_F(ToxAvTest, AudioVideoCall)
     ASSERT_EQ(bob_state, TOX_AV_FRIEND_CALL_STATE_FINISHED);
 }
 
+TEST_F(ToxAvTest, AnsweringAnActiveCallKeepsItRunning)
+{
+    ASSERT_TRUE(tox_av_call(alice, 0, 48, 0, nullptr));
+    step();
+    ASSERT_TRUE(tox_av_answer(bob, 0, 48, 0, nullptr));
+    step();
+
+    Tox_Err_Av_Answer answer_err;
+    EXPECT_FALSE(tox_av_answer(bob, 0, 48, 0, &answer_err));
+    EXPECT_EQ(answer_err, TOX_ERR_AV_ANSWER_FRIEND_NOT_CALLING);
+
+    std::vector<int16_t> pcm(960);
+    fill_audio_frame(48000, 1, 0, 960, pcm);
+    Tox_Err_Av_Send_Frame send_err;
+    EXPECT_TRUE(tox_av_audio_send_frame(bob, 0, pcm.data(), 960, 1, 48000, &send_err));
+    EXPECT_EQ(send_err, TOX_ERR_AV_SEND_FRAME_OK);
+}
+
+TEST_F(ToxAvTest, HangingUpWhenTheCallEndedFails)
+{
+    ASSERT_TRUE(tox_av_call(alice, 0, 48, 0, nullptr));
+    step();
+    ASSERT_TRUE(tox_av_answer(bob, 0, 48, 0, nullptr));
+    step();
+
+    // Clients should not do this, but it must not free the call twice.
+    static Tox_Err_Av_Call_Control hangup_err;
+    hangup_err = TOX_ERR_AV_CALL_CONTROL_OK;
+    tox_av_callback_call_state(
+        bob,
+        [](Tox_Av *av, uint32_t friend_number, uint32_t state, void *) {
+            if (state == TOX_AV_FRIEND_CALL_STATE_FINISHED) {
+                tox_av_call_control(av, friend_number, TOX_AV_CALL_CONTROL_CANCEL, &hangup_err);
+            }
+        },
+        nullptr);
+
+    ASSERT_TRUE(tox_av_call_control(alice, 0, TOX_AV_CALL_CONTROL_CANCEL, nullptr));
+    step();
+    EXPECT_EQ(hangup_err, TOX_ERR_AV_CALL_CONTROL_FRIEND_NOT_IN_CALL);
+}
+
 TEST_F(ToxAvTest, BidirectionalCall)
 {
     Tox_Err_Av_Call call_err;

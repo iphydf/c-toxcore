@@ -14,7 +14,7 @@ static void alice_script(ToxNode *self, void *ctx)
     WAIT_UNTIL(tox_node_is_friend_connected(self, 0));
     tox_node_log(self, "Connected to Bob. Connection type: %u", tox_friend_get_connection_status(tox, 0, nullptr));
 
-    const size_t packet_size = tox_max_custom_packet_size();
+    const size_t packet_size = tox_max_custom_packet_length();
     uint8_t *packet = (uint8_t *)malloc(packet_size);
     memset(packet, LOSSLESS_PACKET_FILLER, packet_size);
 
@@ -38,7 +38,7 @@ static void bob_script(ToxNode *self, void *ctx)
     tox_node_log(self, "Connected to Alice. Connection type: %u", tox_friend_get_connection_status(tox, 0, nullptr));
 
     tox_node_log(self, "Waiting for lossless packet from Alice...");
-    WAIT_FOR_EVENT(TOX_EVENT_FRIEND_LOSSLESS_PACKET);
+    WAIT_FOR_EVENT(TOX_EVENT_TYPE_FRIEND_LOSSLESS_PACKET);
     if (tox_scenario_is_running(self)) {
         tox_node_log(self, "Received lossless packet from Alice!");
     } else {

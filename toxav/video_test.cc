@@ -384,6 +384,25 @@ TEST_F(VideoTest, QueueInvalidMessage)
     vc_kill(vc);
 }
 
+TEST_F(VideoTest, QueuesAFrameOfOneByte)
+{
+    VideoTestData data;
+    VCSession *vc = vc_new(mem, log, mono_time, 123, VideoTestData::receive_frame, &data);
+    ASSERT_NE(vc, nullptr);
+
+    RtpMock rtp_mock;
+    RTPSession *video_rtp = rtp_new(log, RTP_TYPE_VIDEO, mono_time, RtpMock::send_packet, &rtp_mock,
+        nullptr, nullptr, nullptr, vc, RtpMock::video_cb);
+    rtp_mock.recv_session = video_rtp;
+
+    const std::uint8_t frame[1] = {1};
+    EXPECT_EQ(rtp_send_data(log, video_rtp, frame, sizeof(frame), false), 0);
+    EXPECT_TRUE(vc_has_frame(vc));
+
+    rtp_kill(log, video_rtp);
+    vc_kill(vc);
+}
+
 TEST_F(VideoTest, ReconfigureOptimizations)
 {
     VideoTestData data;

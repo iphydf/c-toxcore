@@ -76,7 +76,7 @@ struct Friend_Connections {
     Onion_Client *_Nonnull onion_c;
 
     Friend_Conn *_Nullable conns;
-    uint32_t num_cons;
+    uint32_t num_conns;
 
     fr_request_cb *_Nullable fr_request_callback;
     void *_Nullable fr_request_object;
@@ -113,7 +113,7 @@ const IP_Port *friend_conn_get_dht_ip_port(const Friend_Conn *fc)
  */
 static bool friendconn_id_valid(const Friend_Connections *_Nonnull fr_c, int friendcon_id)
 {
-    return (unsigned int)friendcon_id < fr_c->num_cons &&
+    return friendcon_id >= 0 && (unsigned int)friendcon_id < fr_c->num_conns &&
            fr_c->conns != nullptr &&
            fr_c->conns[friendcon_id].status != FRIENDCONN_STATUS_NONE;
 }
@@ -148,18 +148,22 @@ static bool realloc_friendconns(Friend_Connections *_Nonnull fr_c, uint32_t num)
  */
 static int create_friend_conn(Friend_Connections *_Nonnull fr_c)
 {
-    for (uint32_t i = 0; i < fr_c->num_cons; ++i) {
+    for (uint32_t i = 0; i < fr_c->num_conns; ++i) {
         if (fr_c->conns[i].status == FRIENDCONN_STATUS_NONE) {
             return i;
         }
     }
 
-    if (!realloc_friendconns(fr_c, fr_c->num_cons + 1)) {
+    if (fr_c->num_conns >= INT32_MAX) {
         return -1;
     }
 
-    const int id = fr_c->num_cons;
-    ++fr_c->num_cons;
+    if (!realloc_friendconns(fr_c, fr_c->num_conns + 1)) {
+        return -1;
+    }
+
+    const int id = fr_c->num_conns;
+    ++fr_c->num_conns;
     fr_c->conns[id] = empty_friend_conn;
 
     return id;
@@ -180,15 +184,15 @@ static int wipe_friend_conn(Friend_Connections *_Nonnull fr_c, int friendcon_id)
 
     uint32_t i;
 
-    for (i = fr_c->num_cons; i != 0; --i) {
+    for (i = fr_c->num_conns; i != 0; --i) {
         if (fr_c->conns[i - 1].status != FRIENDCONN_STATUS_NONE) {
             break;
         }
     }
 
-    if (fr_c->num_cons != i) {
-        fr_c->num_cons = i;
-        realloc_friendconns(fr_c, fr_c->num_cons);
+    if (fr_c->num_conns != i) {
+        fr_c->num_conns = i;
+        realloc_friendconns(fr_c, fr_c->num_conns);
     }
 
     return 0;
@@ -207,9 +211,9 @@ Friend_Conn *get_conn(const Friend_Connections *fr_c, int friendcon_id)
  * @return friendcon_id corresponding to the real public key on success.
  * @retval -1 on failure.
  */
-int getfriend_conn_id_pk(const Friend_Connections *fr_c, const uint8_t *real_pk)
+int getfriend_conn_id_pk(const Friend_Connections *fr_c, const uint8_t real_pk[CRYPTO_PUBLIC_KEY_SIZE])
 {
-    for (uint32_t i = 0; i < fr_c->num_cons; ++i) {
+    for (uint32_t i = 0; i < fr_c->num_conns; ++i) {
         const Friend_Conn *friend_con = get_conn(fr_c, i);
 
         if (friend_con != nullptr) {
@@ -257,7 +261,7 @@ const Node_format *friend_tcp_relays_get(const Friend_TCP_Relays *relays, uint32
  * @retval -1 on failure.
  * @retval 0 on success.
  */
-static int friend_add_tcp_relay(Friend_Connections *_Nonnull fr_c, int friendcon_id, const IP_Port *_Nonnull ip_port, const uint8_t *_Nonnull public_key)
+static int friend_add_tcp_relay(Friend_Connections *_Nonnull fr_c, int friendcon_id, const IP_Port *_Nonnull ip_port, const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE])
 {
     IP_Port ipp_copy = *ip_port;
 
@@ -341,7 +345,7 @@ static unsigned int send_relays(Friend_Connections *_Nonnull fr_c, int friendcon
 }
 
 /** callback for recv TCP relay nodes. */
-static int tcp_relay_node_callback(void *_Nonnull object, uint32_t number, const IP_Port *_Nonnull ip_port, const uint8_t *_Nonnull public_key)
+static int tcp_relay_node_callback(void *_Nonnull object, int32_t number, const IP_Port *_Nonnull ip_port, const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE])
 {
     Friend_Connections *fr_c = (Friend_Connections *)object;
 
@@ -372,7 +376,7 @@ static void dht_ip_callback(void *_Nonnull object, int32_t number, const IP_Port
     }
 }
 
-static void change_dht_pk(Friend_Connections *_Nonnull fr_c, int friendcon_id, const uint8_t *_Nonnull dht_public_key)
+static void change_dht_pk(Friend_Connections *_Nonnull fr_c, int friendcon_id, const uint8_t dht_public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE])
 {
     Friend_Conn *const friend_con = get_conn(fr_c, friendcon_id);
 
@@ -397,7 +401,7 @@ static void change_dht_pk(Friend_Connections *_Nonnull fr_c, int friendcon_id, c
 static int handle_status(void *_Nonnull object, int id, bool status, void *_Nullable userdata)
 {
     Friend_Connections *const fr_c = (Friend_Connections *)object;
-    Friend_Conn *const friend_con = get_conn(fr_c, id);
+    Friend_Conn *friend_con = get_conn(fr_c, id);
 
     if (friend_con == nullptr) {
         return -1;
@@ -436,6 +440,13 @@ static int handle_status(void *_Nonnull object, int id, bool status, void *_Null
         }
 
         for (unsigned i = 0; i < MAX_FRIEND_CONNECTION_CALLBACKS; ++i) {
+            /* The callback before might have killed the connection. */
+            friend_con = get_conn(fr_c, id);
+
+            if (friend_con == nullptr) {
+                return -1;
+            }
+
             if (friend_con->callbacks[i].status_callback != nullptr) {
                 friend_con->callbacks[i].status_callback(
                     friend_con->callbacks[i].callback_object,
@@ -448,7 +459,7 @@ static int handle_status(void *_Nonnull object, int id, bool status, void *_Null
 }
 
 /** Callback for dht public key changes. */
-static void dht_pk_callback(void *_Nonnull object, int32_t number, const uint8_t *_Nonnull dht_public_key, void *_Nullable userdata)
+static void dht_pk_callback(void *_Nonnull object, int32_t number, const uint8_t dht_public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE], void *_Nullable userdata)
 {
     Friend_Connections *const fr_c = (Friend_Connections *)object;
     Friend_Conn *friend_con = get_conn(fr_c, number);
@@ -720,7 +731,7 @@ int get_friendcon_public_keys(uint8_t *real_pk, uint8_t *dht_temp_pk, const Frie
 }
 
 /** Set temp dht key for connection. */
-void set_dht_temp_pk(Friend_Connections *fr_c, int friendcon_id, const uint8_t *dht_temp_pk, void *userdata)
+void set_dht_temp_pk(Friend_Connections *fr_c, int friendcon_id, const uint8_t dht_temp_pk[CRYPTO_PUBLIC_KEY_SIZE], void *userdata)
 {
     dht_pk_callback(fr_c, friendcon_id, dht_temp_pk, userdata);
 }
@@ -797,7 +808,7 @@ int friend_connection_crypt_connection_id(const Friend_Connections *fr_c, int fr
  * @retval -1 on failure.
  * @return connection id on success.
  */
-int new_friend_connection(Friend_Connections *fr_c, const uint8_t *real_public_key)
+int new_friend_connection(Friend_Connections *fr_c, const uint8_t real_public_key[CRYPTO_PUBLIC_KEY_SIZE])
 {
     int friendcon_id = getfriend_conn_id_pk(fr_c, real_public_key);
 
@@ -831,6 +842,30 @@ int new_friend_connection(Friend_Connections *fr_c, const uint8_t *real_public_k
     return friendcon_id;
 }
 
+/** @brief Remove a friend connection, however many times it's locked.
+ *
+ * @retval -1 on failure.
+ * @retval 0 on success.
+ */
+static int remove_friend_conn(Friend_Connections *_Nonnull fr_c, int friendcon_id)
+{
+    Friend_Conn *const friend_con = get_conn(fr_c, friendcon_id);
+
+    if (friend_con == nullptr) {
+        return -1;
+    }
+
+    onion_delfriend(fr_c->onion_c, friend_con->onion_friendnum);
+    crypto_kill(fr_c->net_crypto, friend_con->crypt_connection_id);
+
+    if (friend_con->dht_lock_token > 0) {
+        dht_delfriend(fr_c->dht, friend_con->dht_temp_pk, friend_con->dht_lock_token);
+        friend_con->dht_lock_token = 0;
+    }
+
+    return wipe_friend_conn(fr_c, friendcon_id);
+}
+
 /** @brief Kill a friend connection.
  *
  * @retval -1 on failure.
@@ -849,15 +884,7 @@ int kill_friend_connection(Friend_Connections *fr_c, int friendcon_id)
         return 0;
     }
 
-    onion_delfriend(fr_c->onion_c, friend_con->onion_friendnum);
-    crypto_kill(fr_c->net_crypto, friend_con->crypt_connection_id);
-
-    if (friend_con->dht_lock_token > 0) {
-        dht_delfriend(fr_c->dht, friend_con->dht_temp_pk, friend_con->dht_lock_token);
-        friend_con->dht_lock_token = 0;
-    }
-
-    return wipe_friend_conn(fr_c, friendcon_id);
+    return remove_friend_conn(fr_c, friendcon_id);
 }
 
 /** @brief Set friend request callback.
@@ -993,7 +1020,7 @@ void do_friend_connections(Friend_Connections *fr_c, void *userdata)
                             && fr_c->last_run + FRIEND_CONNECTION_TIMEOUT - FRIEND_PING_INTERVAL < temp_time;
     fr_c->last_run = temp_time;
 
-    for (uint32_t i = 0; i < fr_c->num_cons; ++i) {
+    for (uint32_t i = 0; i < fr_c->num_conns; ++i) {
         Friend_Conn *const friend_con = get_conn(fr_c, i);
 
         if (friend_con != nullptr) {
@@ -1047,8 +1074,10 @@ void kill_friend_connections(Friend_Connections *fr_c)
         return;
     }
 
-    for (uint32_t i = 0; i < fr_c->num_cons; ++i) {
-        kill_friend_connection(fr_c, i);
+    new_connection_handler(fr_c->net_crypto, nullptr, nullptr);
+
+    for (uint32_t i = 0; i < fr_c->num_conns; ++i) {
+        remove_friend_conn(fr_c, i);
     }
 
     // there might be allocated NONE connections

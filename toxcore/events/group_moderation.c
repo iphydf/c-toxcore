@@ -47,7 +47,7 @@ uint32_t tox_event_group_moderation_get_group_number(const Tox_Event_Group_Moder
     return group_moderation->group_number;
 }
 
-static bool tox_event_group_moderation_set_group_chat_id(Tox_Event_Group_Moderation *_Nonnull group_moderation, const uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE])
+static bool tox_event_group_moderation_set_group_chat_id(Tox_Event_Group_Moderation *_Nonnull group_moderation, const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE])
 {
     assert(group_moderation != nullptr);
     memcpy(group_moderation->group_chat_id, group_chat_id, TOX_GROUP_CHAT_ID_SIZE);
@@ -70,7 +70,7 @@ uint32_t tox_event_group_moderation_get_source_peer_id(const Tox_Event_Group_Mod
     return group_moderation->source_peer_id;
 }
 
-static bool tox_event_group_moderation_set_source_peer_public_key(Tox_Event_Group_Moderation *_Nonnull group_moderation, const uint8_t source_peer_public_key[TOX_PUBLIC_KEY_SIZE])
+static bool tox_event_group_moderation_set_source_peer_public_key(Tox_Event_Group_Moderation *_Nonnull group_moderation, const uint8_t source_peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE])
 {
     assert(group_moderation != nullptr);
     memcpy(group_moderation->source_peer_public_key, source_peer_public_key, TOX_PUBLIC_KEY_SIZE);
@@ -93,7 +93,7 @@ uint32_t tox_event_group_moderation_get_target_peer_id(const Tox_Event_Group_Mod
     return group_moderation->target_peer_id;
 }
 
-static bool tox_event_group_moderation_set_target_peer_public_key(Tox_Event_Group_Moderation *_Nonnull group_moderation, const uint8_t target_peer_public_key[TOX_PUBLIC_KEY_SIZE])
+static bool tox_event_group_moderation_set_target_peer_public_key(Tox_Event_Group_Moderation *_Nonnull group_moderation, const uint8_t target_peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE])
 {
     assert(group_moderation != nullptr);
     memcpy(group_moderation->target_peer_public_key, target_peer_public_key, TOX_PUBLIC_KEY_SIZE);
@@ -164,7 +164,7 @@ static bool tox_event_group_moderation_unpack_into(Tox_Event_Group_Moderation *_
 
 const Tox_Event_Group_Moderation *tox_event_get_group_moderation(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_GROUP_MODERATION ? event->data.group_moderation : nullptr;
+    return event->type == TOX_EVENT_TYPE_GROUP_MODERATION ? event->data.group_moderation : nullptr;
 }
 
 Tox_Event_Group_Moderation *tox_event_group_moderation_new(const Memory *mem)
@@ -196,7 +196,7 @@ static void tox_events_add_group_moderation(Tox_Events_State *_Nonnull state, To
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_GROUP_MODERATION;
+    event.type = TOX_EVENT_TYPE_GROUP_MODERATION;
     event.data.group_moderation = group_moderation;
 
     if (!tox_events_add(state->events, &event)) {
@@ -209,14 +209,19 @@ bool tox_event_group_moderation_unpack(
     Tox_Event_Group_Moderation **event, Bin_Unpack *bu, const Memory *mem)
 {
     assert(event != nullptr);
-    assert(*event == nullptr);
-    *event = tox_event_group_moderation_new(mem);
+    Tox_Event_Group_Moderation *const unpacked = tox_event_group_moderation_new(mem);
 
-    if (*event == nullptr) {
+    if (unpacked == nullptr) {
         return false;
     }
 
-    return tox_event_group_moderation_unpack_into(*event, bu);
+    if (!tox_event_group_moderation_unpack_into(unpacked, bu)) {
+        tox_event_group_moderation_free(unpacked, mem);
+        return false;
+    }
+
+    *event = unpacked;
+    return true;
 }
 
 /*****************************************************
@@ -227,11 +232,11 @@ bool tox_event_group_moderation_unpack(
 
 void tox_events_handle_group_moderation(
     uint32_t group_number,
-    const uint8_t *group_chat_id,
+    const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE],
     uint32_t source_peer_id,
-    const uint8_t *source_peer_public_key,
+    const uint8_t source_peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE],
     uint32_t target_peer_id,
-    const uint8_t *target_peer_public_key,
+    const uint8_t target_peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE],
     Tox_Group_Mod_Event mod_type,
     Tox_Events_State *state)
 {
@@ -255,11 +260,13 @@ void tox_events_handle_group_moderation(
 
 void tox_events_handle_group_moderation_dispatch(Tox *tox, const Tox_Event_Group_Moderation *event, void *user_data)
 {
-    if (tox->group_moderation_callback == nullptr) {
+    tox_group_moderation_cb *const callback = tox->group_moderation_callback;
+
+    if (callback == nullptr) {
         return;
     }
 
     tox_unlock(tox);
-    tox->group_moderation_callback(tox, event->group_number, event->source_peer_id, event->target_peer_id, event->mod_type, user_data);
+    callback(tox, event->group_number, event->source_peer_id, event->target_peer_id, event->mod_type, user_data);
     tox_lock(tox);
 }

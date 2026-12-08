@@ -11,7 +11,7 @@ TEST(ToxEncryptSave, NullArgumentsGetTheirDocumentedErrors)
 {
     const std::array<std::uint8_t, 4> passphrase = {'p', 'a', 's', 's'};
     const std::array<std::uint8_t, 4> plaintext = {'d', 'a', 't', 'a'};
-    std::array<std::uint8_t, plaintext.size() + TOX_PASS_ENCRYPTION_EXTRA_LENGTH> ciphertext{};
+    std::array<std::uint8_t, plaintext.size() + TOX_PASS_ENCRYPTION_EXTRA_SIZE> ciphertext{};
     Tox_Pass_Salt salt{};
 
     Tox_Err_Key_Derivation derive_err;
@@ -41,7 +41,7 @@ TEST(ToxEncryptSave, NullArgumentsGetTheirDocumentedErrors)
 TEST(ToxEncryptSave, NullPassphraseOfLengthZeroIsTheEmptyPassphrase)
 {
     const std::array<std::uint8_t, 4> plaintext = {'d', 'a', 't', 'a'};
-    std::array<std::uint8_t, plaintext.size() + TOX_PASS_ENCRYPTION_EXTRA_LENGTH> ciphertext{};
+    std::array<std::uint8_t, plaintext.size() + TOX_PASS_ENCRYPTION_EXTRA_SIZE> ciphertext{};
     ASSERT_TRUE(tox_pass_encrypt(
         plaintext.data(), plaintext.size(), nullptr, 0, ciphertext.data(), nullptr));
 

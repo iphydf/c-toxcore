@@ -57,7 +57,7 @@ int main(int argc, char *argv[])
         free(plaintext);
         return 1;
     }
-    if (fwrite(plaintext, 1, len - TOX_PASS_ENCRYPTION_EXTRA_LENGTH, fp) != len - TOX_PASS_ENCRYPTION_EXTRA_LENGTH) {
+    if (fwrite(plaintext, 1, len - TOX_PASS_ENCRYPTION_EXTRA_SIZE, fp) != len - TOX_PASS_ENCRYPTION_EXTRA_SIZE) {
         printf("Could not write %s\n", argv[3]);
         free(data);
         free(plaintext);

@@ -1,5 +1,6 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//hs-hic/tools:hic.bzl", "hic_test")
 load("//hs-tokstyle/tools:tokstyle.bzl", "tokstyle_c_test")
 
 CIMPLE_FILES = [
@@ -57,6 +58,65 @@ sh_test(
     srcs = ["//hs-cimple/tools:cimplefmt"],
     args = ["--reparse"] + ["$(rootpaths %s)" % f for f in CIMPLE_FILES],
     data = CIMPLE_FILES,
+    tags = [
+        "haskell",
+        "no-cross",
+    ],
+)
+
+# The public headers, held to the API's standards (see hs-apigen's
+# Apigen.Check).
+API_HEADERS = [
+    "//c-toxcore:tox/tox.h",
+    "//c-toxcore:tox/tox_attributes.h",
+    "//c-toxcore:tox/tox_dispatch.h",
+    "//c-toxcore:tox/tox_event.h",
+    "//c-toxcore:tox/tox_events.h",
+    "//c-toxcore:tox/tox_log_level.h",
+    "//c-toxcore:tox/tox_machine.h",
+    "//c-toxcore:tox/tox_options.h",
+    "//c-toxcore:tox/toxav.h",
+    "//c-toxcore:tox/toxencryptsave.h",
+]
+
+sh_test(
+    name = "apigen_test",
+    size = "small",
+    srcs = ["//hs-apigen/tools:apigen"],
+    args = [
+        "--check",
+        # Read for the callbacks of private events, not checked.
+        "--context",
+        "$(rootpath //c-toxcore:tox/tox_private.h)",
+    ] + ["$(rootpath %s)" % h for h in API_HEADERS],
+    data = API_HEADERS + ["//c-toxcore:tox/tox_private.h"],
+    tags = [
+        "haskell",
+        "no-cross",
+    ],
+)
+
+# Checks buffer sizes, null pointers, integers and lifetimes in all of toxcore
+# and toxav. The known reports are in hic_known.txt. The list should only get
+# shorter.
+hic_test(
+    name = "hic_test",
+    size = "enormous",
+    srcs = [
+        "//c-toxcore/toxav:cimple_files",
+        "//c-toxcore/toxcore:cimple_files",
+        "//c-toxcore/toxencryptsave:defines.h",
+    ],
+    # Clients may call the public functions. The bootstrap nodes also call
+    # internal ones.
+    callers = API_HEADERS + [
+        "//c-toxcore:tox/tox_av.h",
+        "//c-toxcore:tox/tox_private.h",
+        "//c-toxcore/other:c_files",
+        "//c-toxcore/toxencryptsave:cimple_files",
+    ],
+    known = "hic_known.txt",
+    libraries = ["//c-toxcore/third_party:cimple_files"],
     tags = [
         "haskell",
         "no-cross",

@@ -62,7 +62,7 @@ extern "C" {
 #define NUM_ONION_TCP_CONNECTIONS RECOMMENDED_FRIEND_TCP_CONNECTIONS
 
 typedef struct TCP_Conn_to {
-    uint32_t tcp_connection;
+    int tcp_connection;
     uint8_t status;
     uint8_t connection_id;
 } TCP_Conn_to;
@@ -105,7 +105,7 @@ uint32_t tcp_connections_count(const TCP_Connections *_Nonnull tcp_c);
 uint32_t tcp_connected_relays_count(const TCP_Connections *_Nonnull tcp_c);
 
 /** @brief Returns true if we know of a valid TCP relay with the passed public key. */
-bool tcp_relay_is_valid(const TCP_Connections *_Nonnull tcp_c, const uint8_t *_Nonnull relay_pk);
+bool tcp_relay_is_valid(const TCP_Connections *_Nonnull tcp_c, const uint8_t relay_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE]);
 
 /** @brief Send a packet to the TCP connection.
  *
@@ -187,7 +187,7 @@ int tcp_send_oob_packet(const TCP_Connections *_Nonnull tcp_c, TCP_Connections_N
 
 typedef int tcp_data_cb(void *_Nonnull object, int crypt_connection_id, const uint8_t *_Nonnull packet, uint16_t length, void *_Nullable userdata);
 
-int tcp_send_oob_packet_using_relay(const TCP_Connections *_Nonnull tcp_c, const uint8_t *_Nonnull relay_pk, const uint8_t *_Nonnull public_key, const uint8_t *_Nonnull packet,
+int tcp_send_oob_packet_using_relay(const TCP_Connections *_Nonnull tcp_c, const uint8_t relay_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE], const uint8_t *_Nonnull public_key, const uint8_t *_Nonnull packet,
                                     uint16_t length);
 
 /** @brief Set the callback for TCP data packets. */
@@ -219,7 +219,7 @@ Destination tcp_connections_number_to_destination(TCP_Connections_Number tcp_con
  * return connections_number on success.
  * return -1 on failure.
  */
-int new_tcp_connection_to(TCP_Connections *_Nonnull tcp_c, const uint8_t *_Nonnull public_key, int id);
+int new_tcp_connection_to(TCP_Connections *_Nonnull tcp_c, const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE], int id);
 
 /**
  * @retval 0 on success.
@@ -261,14 +261,14 @@ int add_tcp_number_relay_connection(const TCP_Connections *_Nonnull tcp_c, int c
  * return 0 on success.
  * return -1 on failure.
  */
-int add_tcp_relay_connection(TCP_Connections *_Nonnull tcp_c, int connections_number, const IP_Port *_Nonnull ip_port, const uint8_t *_Nonnull relay_pk);
+int add_tcp_relay_connection(TCP_Connections *_Nonnull tcp_c, int connections_number, const IP_Port *_Nonnull ip_port, const uint8_t relay_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE]);
 
 /** @brief Add a TCP relay to the TCP_Connections instance.
  *
  * return 0 on success.
  * return -1 on failure.
  */
-int add_tcp_relay_global(TCP_Connections *_Nonnull tcp_c, const IP_Port *_Nonnull ip_port, const uint8_t *_Nonnull relay_pk);
+int add_tcp_relay_global(TCP_Connections *_Nonnull tcp_c, const IP_Port *_Nonnull ip_port, const uint8_t relay_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE]);
 
 /** @brief Copy a maximum of max_num TCP relays we are connected to to tcp_relays.
  *
@@ -298,8 +298,6 @@ uint32_t tcp_copy_connected_relays_index(const TCP_Connections *_Nonnull tcp_c, 
 TCP_Connections *_Nullable new_tcp_connections(const Logger *_Nonnull logger, const Memory *_Nonnull mem, const Random *_Nonnull rng, const Network *_Nonnull ns, Mono_Time *_Nonnull mono_time,
         Ev *_Nonnull ev,
         const uint8_t *_Nonnull secret_key, const TCP_Proxy_Info *_Nonnull proxy_info, Net_Profile *_Nonnull tcp_np);
-
-int kill_tcp_relay_connection(TCP_Connections *_Nonnull tcp_c, TCP_Connections_Number tcp_connections_number);
 
 void do_tcp_connections(const Logger *_Nonnull logger, TCP_Connections *_Nonnull tcp_c, void *_Nullable userdata);
 void kill_tcp_connections(TCP_Connections *_Nullable tcp_c);

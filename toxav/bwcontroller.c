@@ -9,8 +9,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "ring_buffer.h"
-
 #include "../toxcore/ccompat.h"
 #include "../toxcore/logger.h"
 #include "../toxcore/mono_time.h"
@@ -19,7 +17,6 @@
 
 
 #define BWC_SEND_INTERVAL_MS 950     // 0.95s
-#define BWC_AVG_PKT_COUNT 20
 #define BWC_AVG_LOSS_OVER_CYCLES_COUNT 30
 
 typedef struct BWCCycle {
@@ -31,11 +28,6 @@ typedef struct BWCCycle {
     uint32_t recv;
 } BWCCycle;
 
-typedef struct BWCRcvPkt {
-    uint32_t packet_length_array[BWC_AVG_PKT_COUNT];
-    RingBuffer *_Nonnull rb;
-} BWCRcvPkt;
-
 struct BWController {
     bwc_loss_report_cb *_Nullable mcb;
     void *_Nullable mcb_user_data;
@@ -46,12 +38,13 @@ struct BWController {
 
     BWCCycle cycle;
 
-    BWCRcvPkt rcvpkt; /* To calculate average received packet (this means split parts, not the full message!) */
-
     uint32_t packet_loss_counted_cycles;
     Mono_Time *_Nonnull bwc_mono_time;
     bool bwc_receive_active; /* if this is set to false then incoming bwc packets will not be processed by bwc_handle_data() */
 };
+
+/** Size of a packet. It has the packet id and the numbers of lost and received bytes. */
+#define BWC_PACKET_SIZE (1 + 2 * sizeof(uint32_t))
 
 struct BWCMessage {
     uint32_t lost;
@@ -85,15 +78,9 @@ BWController *bwc_new(const Logger *log, uint32_t friendnumber,
     retu->cycle.last_refresh_timestamp = now;
     retu->log = log;
     retu->bwc_receive_active = true;
-    retu->rcvpkt.rb = rb_new(BWC_AVG_PKT_COUNT);
     retu->cycle.lost = 0;
     retu->cycle.recv = 0;
     retu->packet_loss_counted_cycles = 0;
-
-    /* Fill with zeros */
-    for (int i = 0; i < BWC_AVG_PKT_COUNT; ++i) {
-        rb_write(retu->rcvpkt.rb, &retu->rcvpkt.packet_length_array[i]);
-    }
 
     return retu;
 }
@@ -104,7 +91,6 @@ void bwc_kill(BWController *bwc)
         return;
     }
 
-    rb_kill(bwc->rcvpkt.rb);
     free(bwc);
 }
 
@@ -115,7 +101,7 @@ void bwc_add_lost(BWController *bwc, uint32_t bytes_lost)
     }
 
     if (bytes_lost > 0) {
-        LOGGER_DEBUG(bwc->log, "BWC lost(1): %d", (int)bytes_lost);
+        LOGGER_DEBUG(bwc->log, "BWC lost(1): %u", bytes_lost);
         bwc->cycle.lost += bytes_lost;
         send_update(bwc);
     }
@@ -142,7 +128,7 @@ static void send_update(BWController *bwc)
             LOGGER_DEBUG(bwc->log, "%p Sent update rcv: %u lost: %u percent: %f %%",
                          (void *)bwc, bwc->cycle.recv, bwc->cycle.lost,
                          ((double)bwc->cycle.lost / ((double)bwc->cycle.recv + (double)bwc->cycle.lost)) * 100.0);
-            uint8_t bwc_packet[sizeof(struct BWCMessage) + 1];
+            uint8_t bwc_packet[BWC_PACKET_SIZE];
             size_t offset = 0;
 
             bwc_packet[offset] = BWC_PACKET_ID; // set packet ID
@@ -195,7 +181,7 @@ void bwc_handle_packet(BWController *bwc, const uint8_t *data, size_t length)
         return;
     }
 
-    if (length - 1 != sizeof(struct BWCMessage)) {
+    if (length != BWC_PACKET_SIZE) {
         LOGGER_ERROR(bwc->log, "Got BWCMessage of insufficient size.");
         return;
     }
@@ -205,11 +191,10 @@ void bwc_handle_packet(BWController *bwc, const uint8_t *data, size_t length)
         return;
     }
 
-    size_t offset = 1;  // Ignore packet id.
     struct BWCMessage msg;
-    offset += net_unpack_u32(data + offset, &msg.lost);
-    offset += net_unpack_u32(data + offset, &msg.recv);
-    assert(offset == length);
+    // The packet id comes first.
+    net_unpack_u32(&data[1], &msg.lost);
+    net_unpack_u32(&data[1 + sizeof(uint32_t)], &msg.recv);
 
     on_update(bwc, &msg);
 }

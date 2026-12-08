@@ -345,6 +345,78 @@ TEST_F(FriendConnectionTest, ReconnectsRightAfterSleeping)
     EXPECT_EQ(run(5000, false), FRIENDCONN_STATUS_CONNECTED);
 }
 
+TEST_F(FriendConnectionTest, StatusCallbackCanKillTheConnection)
+{
+    FriendConnNode alice(env, 33445);
+    FriendConnNode bob(env, 33446);
+
+    const int alice_conn_id
+        = new_friend_connection(alice.get_friend_connections(), bob.real_public_key());
+    ASSERT_NE(alice_conn_id, -1);
+    const int bob_conn_id
+        = new_friend_connection(bob.get_friend_connections(), alice.real_public_key());
+    ASSERT_NE(bob_conn_id, -1);
+
+    IP_Port alice_ip = alice.get_ip_port();
+    IP_Port bob_ip = bob.get_ip_port();
+    addto_lists(alice.get_dht(), &bob_ip, bob.dht_public_key());
+    addto_lists(bob.get_dht(), &alice_ip, alice.dht_public_key());
+    set_dht_temp_pk(alice.get_friend_connections(), alice_conn_id, bob.dht_public_key(), nullptr);
+    set_dht_temp_pk(bob.get_friend_connections(), bob_conn_id, alice.dht_public_key(), nullptr);
+
+    auto poll_until = [&](auto done) {
+        for (int i = 0; i < 500 && !done(); ++i) {
+            alice.poll();
+            bob.poll();
+            env.advance_time(10);
+        }
+        return done();
+    };
+    ASSERT_TRUE(poll_until([&] {
+        return friend_con_connected(alice.get_friend_connections(), alice_conn_id)
+            == FRIENDCONN_STATUS_CONNECTED
+            && friend_con_connected(bob.get_friend_connections(), bob_conn_id)
+            == FRIENDCONN_STATUS_CONNECTED;
+    }));
+
+    struct Calls {
+        Friend_Connections *fr_c;
+        int first = 0;
+        int second = 0;
+    } calls{alice.get_friend_connections()};
+
+    auto on_status = [&](unsigned int index, fc_status_cb *callback) {
+        return friend_connection_callbacks(
+            calls.fr_c, alice_conn_id, index, callback,
+            [](void *object, int id, const std::uint8_t *data, std::uint16_t length,
+                void *userdata) { return 0; },
+            [](void *object, int id, const std::uint8_t *data, std::uint16_t length,
+                void *userdata) { return 0; },
+            &calls, alice_conn_id);
+    };
+    ASSERT_EQ(on_status(0,
+                  [](void *object, int id, bool status, void *userdata) {
+                      Calls *c = static_cast<Calls *>(object);
+                      ++c->first;
+                      return kill_friend_connection(c->fr_c, id);
+                  }),
+        0);
+    // There's nothing left to tell this one.
+    ASSERT_EQ(on_status(1,
+                  [](void *object, int id, bool status, void *userdata) {
+                      ++static_cast<Calls *>(object)->second;
+                      return 0;
+                  }),
+        0);
+
+    ASSERT_EQ(kill_friend_connection(bob.get_friend_connections(), bob_conn_id), 0);
+    ASSERT_TRUE(poll_until([&] { return calls.first != 0; }));
+
+    EXPECT_EQ(calls.first, 1);
+    EXPECT_EQ(calls.second, 0);
+    EXPECT_EQ(friend_con_connected(calls.fr_c, alice_conn_id), FRIENDCONN_STATUS_NONE);
+}
+
 TEST(FriendTcpRelays, NewestFirstJustPastSixteenBitCount)
 {
     Friend_TCP_Relays relays{};

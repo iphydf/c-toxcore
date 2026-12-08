@@ -7,6 +7,11 @@ exports_files(
     visibility = ["//c-toxcore:__pkg__"],
 )
 
+exports_files(
+    srcs = ["defines.h"],
+    visibility = ["//c-toxcore/testing:__pkg__"],
+)
+
 cc_library(
     name = "defines",
     hdrs = ["defines.h"],

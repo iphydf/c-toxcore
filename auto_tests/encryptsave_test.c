@@ -11,7 +11,7 @@
 #include "auto_test_support.h"
 #include "check_compat.h"
 
-static unsigned char test_salt[TOX_PASS_SALT_LENGTH] = {0xB1, 0xC2, 0x09, 0xEE, 0x50, 0x6C, 0xF0, 0x20, 0xC4, 0xD6, 0xEB, 0xC0, 0x44, 0x51, 0x3B, 0x60, 0x4B, 0x39, 0x4A, 0xCF, 0x09, 0x53, 0x4F, 0xEA, 0x08, 0x41, 0xFA, 0xCA, 0x66, 0xD2, 0x68, 0x7F};
+static unsigned char test_salt[TOX_PASS_SALT_SIZE] = {0xB1, 0xC2, 0x09, 0xEE, 0x50, 0x6C, 0xF0, 0x20, 0xC4, 0xD6, 0xEB, 0xC0, 0x44, 0x51, 0x3B, 0x60, 0x4B, 0x39, 0x4A, 0xCF, 0x09, 0x53, 0x4F, 0xEA, 0x08, 0x41, 0xFA, 0xCA, 0x66, 0xD2, 0x68, 0x7F};
 static unsigned char known_key[CRYPTO_SHARED_KEY_SIZE] = {0x7a, 0xfa, 0x95, 0x45, 0x36, 0x8a, 0xa2, 0x5c, 0x40, 0xfd, 0xc0, 0xe2, 0x35, 0x8, 0x7, 0x88, 0xfa, 0xf9, 0x37, 0x86, 0xeb, 0xff, 0x50, 0x4f, 0x3, 0xe2, 0xf6, 0xd9, 0xef, 0x9, 0x17, 0x1};
 static const char *pw = "hunter2";
 static unsigned int pwlen = 7;
@@ -42,8 +42,8 @@ static void test_save_friend(void)
     size_t size = tox_get_savedata_size(tox1);
     uint8_t *data = (uint8_t *)malloc(size);
     ck_assert(data != nullptr);
-    tox_get_savedata(tox1, data);
-    size_t size2 = size + TOX_PASS_ENCRYPTION_EXTRA_LENGTH;
+    ck_assert(tox_get_savedata(tox1, data, size, nullptr));
+    size_t size2 = size + TOX_PASS_ENCRYPTION_EXTRA_SIZE;
     uint8_t *enc_data = (uint8_t *)malloc(size2);
     ck_assert(enc_data != nullptr);
     Tox_Err_Encryption error1;
@@ -53,7 +53,7 @@ static void test_save_friend(void)
 
     struct Tox_Options *options = tox_options_new(nullptr);
     ck_assert(options != nullptr);
-    tox_options_set_savedata_type(options, TOX_SAVEDATA_TYPE_TOX_SAVE);
+    tox_options_set_savedata_type(options, TOX_OPTIONS_SAVEDATA_TYPE_TOX_SAVE);
     tox_options_set_savedata_data(options, enc_data, size2);
 
     Tox_Err_New err2;
@@ -77,13 +77,13 @@ static void test_save_friend(void)
     size = tox_get_savedata_size(tox3);
     uint8_t *data2 = (uint8_t *)malloc(size);
     ck_assert(data2 != nullptr);
-    tox_get_savedata(tox3, data2);
+    ck_assert(tox_get_savedata(tox3, data2, size, nullptr));
     Tox_Err_Key_Derivation keyerr;
     Tox_Pass_Key *key = tox_pass_key_derive((const uint8_t *)"123qweasdzxc", 12, &keyerr);
     ck_assert_msg(key != nullptr, "pass key allocation failure");
-    memcpy((uint8_t *)key, test_salt, TOX_PASS_SALT_LENGTH);
-    memcpy((uint8_t *)key + TOX_PASS_SALT_LENGTH, known_key, TOX_PASS_KEY_LENGTH);
-    size2 = size + TOX_PASS_ENCRYPTION_EXTRA_LENGTH;
+    memcpy((uint8_t *)key, test_salt, TOX_PASS_SALT_SIZE);
+    memcpy((uint8_t *)key + TOX_PASS_SALT_SIZE, known_key, TOX_PASS_KEY_SIZE);
+    size2 = size + TOX_PASS_ENCRYPTION_EXTRA_SIZE;
     uint8_t *encdata2 = (uint8_t *)malloc(size2);
     ck_assert(encdata2 != nullptr);
     ret = tox_pass_key_encrypt(key, data2, size, encdata2, &error1);
@@ -137,13 +137,13 @@ static void test_keys(void)
     ck_assert_msg(key != nullptr, "generic failure 1: %u", keyerr);
     const uint8_t *string = (const uint8_t *)"No Patrick, mayonnaise is not an instrument."; // 44
 
-    uint8_t encrypted[44 + TOX_PASS_ENCRYPTION_EXTRA_LENGTH];
+    uint8_t encrypted[44 + TOX_PASS_ENCRYPTION_EXTRA_SIZE];
     bool ret = tox_pass_key_encrypt(key, string, 44, encrypted, &encerr);
     ck_assert_msg(ret, "generic failure 2: %u", encerr);
 
     // Testing how tox handles encryption of large messages.
     int size_large = 30 * 1024 * 1024;
-    int ciphertext_length2a = size_large + TOX_PASS_ENCRYPTION_EXTRA_LENGTH;
+    int ciphertext_length2a = size_large + TOX_PASS_ENCRYPTION_EXTRA_SIZE;
     int plaintext_length2a = size_large;
     uint8_t *encrypted2a = (uint8_t *)malloc(ciphertext_length2a);
     ck_assert(encrypted2a != nullptr);
@@ -165,39 +165,39 @@ static void test_keys(void)
     free(in_plaintext2a);
     free(out_plaintext2a);
 
-    uint8_t encrypted2[44 + TOX_PASS_ENCRYPTION_EXTRA_LENGTH];
+    uint8_t encrypted2[44 + TOX_PASS_ENCRYPTION_EXTRA_SIZE];
     ret = tox_pass_encrypt(string, 44, key_char, 12, encrypted2, &encerr);
     ck_assert_msg(ret, "generic failure 3: %u", encerr);
 
-    uint8_t out1[44 + TOX_PASS_ENCRYPTION_EXTRA_LENGTH];
-    uint8_t out2[44 + TOX_PASS_ENCRYPTION_EXTRA_LENGTH];
+    uint8_t out1[44 + TOX_PASS_ENCRYPTION_EXTRA_SIZE];
+    uint8_t out2[44 + TOX_PASS_ENCRYPTION_EXTRA_SIZE];
 
-    ret = tox_pass_key_decrypt(key, encrypted, 44 + TOX_PASS_ENCRYPTION_EXTRA_LENGTH, out1, &decerr);
+    ret = tox_pass_key_decrypt(key, encrypted, 44 + TOX_PASS_ENCRYPTION_EXTRA_SIZE, out1, &decerr);
     ck_assert_msg(ret, "generic failure 4: %u", decerr);
     ck_assert_msg(memcmp(out1, string, 44) == 0, "decryption 1 failed");
 
-    ret = tox_pass_decrypt(encrypted2, 44 + TOX_PASS_ENCRYPTION_EXTRA_LENGTH, (const uint8_t *)"123qweasdzxc", 12, out2,
+    ret = tox_pass_decrypt(encrypted2, 44 + TOX_PASS_ENCRYPTION_EXTRA_SIZE, (const uint8_t *)"123qweasdzxc", 12, out2,
                            &decerr);
     ck_assert_msg(ret, "generic failure 5: %u", decerr);
     ck_assert_msg(memcmp(out2, string, 44) == 0, "decryption 2 failed");
 
-    ret = tox_pass_decrypt(encrypted2, 44 + TOX_PASS_ENCRYPTION_EXTRA_LENGTH, nullptr, 0, out2, &decerr);
+    ret = tox_pass_decrypt(encrypted2, 44 + TOX_PASS_ENCRYPTION_EXTRA_SIZE, nullptr, 0, out2, &decerr);
     ck_assert_msg(!ret, "Decrypt succeeded with wrong pass");
     ck_assert_msg(decerr == TOX_ERR_DECRYPTION_FAILED, "Bad error code %u", decerr);
 
     // test that pass_decrypt can decrypt things from pass_key_encrypt
-    ret = tox_pass_decrypt(encrypted, 44 + TOX_PASS_ENCRYPTION_EXTRA_LENGTH, (const uint8_t *)"123qweasdzxc", 12, out1,
+    ret = tox_pass_decrypt(encrypted, 44 + TOX_PASS_ENCRYPTION_EXTRA_SIZE, (const uint8_t *)"123qweasdzxc", 12, out1,
                            &decerr);
     ck_assert_msg(ret, "generic failure 6: %u", decerr);
     ck_assert_msg(memcmp(out1, string, 44) == 0, "decryption 3 failed");
 
-    uint8_t salt[TOX_PASS_SALT_LENGTH];
+    uint8_t salt[TOX_PASS_SALT_SIZE];
     Tox_Err_Get_Salt salt_err;
     ck_assert_msg(tox_get_salt(encrypted, salt, &salt_err), "couldn't get salt");
     ck_assert_msg(salt_err == TOX_ERR_GET_SALT_OK, "get_salt returned an error");
     Tox_Pass_Key *key2 = tox_pass_key_derive_with_salt((const uint8_t *)"123qweasdzxc", 12, salt, &keyerr);
     ck_assert_msg(key2 != nullptr, "generic failure 7: %u", keyerr);
-    ck_assert_msg(0 == memcmp(key, key2, TOX_PASS_KEY_LENGTH + TOX_PASS_SALT_LENGTH), "salt comparison failed");
+    ck_assert_msg(0 == memcmp(key, key2, TOX_PASS_KEY_SIZE + TOX_PASS_SALT_SIZE), "salt comparison failed");
     tox_pass_key_free(key2);
     tox_pass_key_free(key);
 }

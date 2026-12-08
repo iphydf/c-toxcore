@@ -14,7 +14,6 @@
 #include "../toxcore/logger.h"
 #include "../toxcore/mono_time.h"
 #include "../toxcore/net.h"
-#include "../toxcore/util.h"
 
 /**
  * Maximum size of a single RTP frame in bytes.
@@ -23,6 +22,9 @@
  * excessive memory.
  */
 #define MAX_RTP_FRAME_SIZE (32 * 1024 * 1024)
+
+/** Number of payload bytes that fit in one packet. */
+#define RTP_MAX_PIECE_SIZE (RTP_MAX_PACKET_SIZE - (RTP_HEADER_SIZE + 1))
 
 struct RTPHeader {
     /* Standard RTP header */
@@ -81,6 +83,10 @@ struct RTPMessage {
     uint32_t len;
 
     struct RTPHeader header;
+    /**
+     * The number of bytes allocated for `data`.
+     */
+    uint32_t data_size;
     uint8_t data[];
 };
 
@@ -107,7 +113,7 @@ struct RTPWorkBuffer {
 };
 
 struct RTPWorkBufferList {
-    int8_t next_free_entry;
+    uint8_t next_free_entry;
     struct RTPWorkBuffer work_buffer[USED_RTP_WORKBUFFER_COUNT];
 
     // The last frame that we decoded, if there is one.
@@ -151,6 +157,11 @@ const uint8_t *rtp_message_data(const RTPMessage *msg)
 uint32_t rtp_message_len(const RTPMessage *msg)
 {
     return msg->len;
+}
+
+uint32_t rtp_message_data_size(const RTPMessage *msg)
+{
+    return msg->data_size;
 }
 
 uint8_t rtp_message_pt(const RTPMessage *msg)
@@ -202,25 +213,55 @@ void rtp_session_set_ssrc(RTPSession *session, uint32_t ssrc)
  */
 #define VIDEO_KEEP_KEYFRAME_IN_BUFFER_FOR_MS 15
 
-// allocate_len is NOT including header!
-static struct RTPMessage *_Nullable new_message(const Logger *_Nonnull log, const struct RTPHeader *_Nonnull header, size_t allocate_len,
-        const uint8_t *_Nonnull data, uint16_t data_length)
+/** Allocate a message with room for `data_size` bytes, not including the header. */
+static struct RTPMessage *_Nullable alloc_message(const struct RTPHeader *_Nonnull header, uint32_t data_size)
 {
-    if (allocate_len < data_length) {
-        LOGGER_WARNING(log, "new_message: allocate_len (%zu) < data_length (%u)", allocate_len, data_length);
+    const size_t size = sizeof(struct RTPMessage) + data_size;
+    struct RTPMessage *msg = (struct RTPMessage *)calloc(1, size);
+
+    if (msg == nullptr) {
         return nullptr;
     }
 
-    struct RTPMessage *msg = (struct RTPMessage *)calloc(1, sizeof(struct RTPMessage) + allocate_len);
+    msg->header = *header;
+    msg->data_size = data_size;
+    return msg;
+}
+
+/**
+ * Copy a part of a message to its place in `msg`.
+ *
+ * @retval false if the part doesn't fit. Nothing is copied then.
+ */
+static bool message_put(struct RTPMessage *_Nonnull msg, uint32_t offset, const uint8_t *_Nonnull data, uint16_t length)
+{
+    if (offset > msg->data_size || length > msg->data_size - offset) {
+        return false;
+    }
+
+    memcpy(&msg->data[offset], data, length);
+    return true;
+}
+
+/** Create a message with room for `data_size` bytes, and put its first received part at `offset`. */
+static struct RTPMessage *_Nullable new_message(const Logger *_Nonnull log, const struct RTPHeader *_Nonnull header, uint32_t data_size,
+        uint32_t offset, const uint8_t *_Nonnull data, uint16_t data_length)
+{
+    struct RTPMessage *msg = alloc_message(header, data_size);
 
     if (msg == nullptr) {
         LOGGER_WARNING(log, "Could not allocate RTPMessage buffer");
         return nullptr;
     }
 
+    if (!message_put(msg, offset, data, data_length)) {
+        LOGGER_WARNING(log, "Packet too long for buffer: offset %u + len %u > total %u",
+                       (unsigned)offset, (unsigned)data_length, (unsigned)data_size);
+        free(msg);
+        return nullptr;
+    }
+
     msg->len = data_length; // result without header
-    msg->header = *header;
-    memcpy(msg->data, data, msg->len);
     return msg;
 }
 
@@ -255,9 +296,7 @@ static int8_t get_slot(const Logger *_Nonnull log, struct RTPWorkBufferList *_No
         for (uint8_t i = 0; i < wkbl->next_free_entry; ++i) {
             const struct RTPWorkBuffer *slot = &wkbl->work_buffer[i];
 
-            assert(slot->buf != nullptr);
-
-            if ((slot->buf->header.sequnum == header->sequnum) && (slot->buf->header.timestamp == header->timestamp)) {
+            if (slot->buf != nullptr && slot->buf->header.sequnum == header->sequnum && slot->buf->header.timestamp == header->timestamp) {
                 // Sequence number and timestamp match, so this slot belongs to
                 // the same frame.
                 //
@@ -308,7 +347,7 @@ static int8_t get_slot(const Logger *_Nonnull log, struct RTPWorkBufferList *_No
 
             // If the incoming packet is older than our newest slot, drop it.
             // This is the first situation in the above diagram.
-            if (slot->buf->header.timestamp > header->timestamp) {
+            if (slot->buf != nullptr && slot->buf->header.timestamp > header->timestamp) {
                 LOGGER_DEBUG(log, "workbuffer:2:timestamp too old");
                 return GET_SLOT_RESULT_DROP_INCOMING;
             }
@@ -317,7 +356,7 @@ static int8_t get_slot(const Logger *_Nonnull log, struct RTPWorkBufferList *_No
         // Not all slots are filled, and the packet is newer than our most
         // recent slot, so it's a new frame we want to start assembling. This is
         // the second situation in the above diagram.
-        return wkbl->next_free_entry;
+        return (int8_t)wkbl->next_free_entry;
     }
 
     // If the incoming frame is a key frame, then stop assembling the oldest
@@ -339,7 +378,7 @@ static int8_t get_slot(const Logger *_Nonnull log, struct RTPWorkBufferList *_No
 
     // If this key frame is fully received, we also stop assembling and clear
     // slot 0.  This also means sending the frame to the decoder.
-    if (slot->received_len == slot->buf->header.data_length_full) {
+    if (slot->buf == nullptr || slot->received_len == slot->buf->header.data_length_full) {
         return GET_SLOT_RESULT_DROP_OLDEST_SLOT;
     }
 
@@ -356,86 +395,57 @@ static int8_t get_slot(const Logger *_Nonnull log, struct RTPWorkBufferList *_No
     return GET_SLOT_RESULT_DROP_INCOMING;
 }
 
-/**
- * Returns an assembled frame (as much data as we currently have for this frame,
- * some pieces may be missing)
- *
- * If there are no frames ready, we return NULL. If this function returns
- * non-NULL, it transfers ownership of the message to the caller, i.e. the
- * caller is responsible for storing it elsewhere or calling `free()`.
- */
-static struct RTPMessage *_Nullable process_frame(const Logger *_Nonnull log, struct RTPWorkBufferList *_Nonnull wkbl, uint8_t slot_id)
+/** Check whether the frame in a slot can go to the decoder now. */
+static bool can_deliver_frame(const Logger *_Nonnull log, const struct RTPWorkBufferList *_Nonnull wkbl, uint8_t slot_id)
 {
-    assert(wkbl->next_free_entry >= 0);
-
     if (wkbl->next_free_entry == 0) {
         // There are no frames in any slot.
-        return nullptr;
+        return false;
     }
 
     // Slot 0 contains a key frame, slot_id points at an interframe that is
     // relative to that key frame, so we don't use it yet.
     if (wkbl->work_buffer[0].is_keyframe && slot_id != 0) {
-        LOGGER_DEBUG(log, "process_frame:KEYFRAME waiting in slot 0");
-        return nullptr;
+        LOGGER_DEBUG(log, "can_deliver_frame: KEYFRAME waiting in slot 0");
+        return false;
     }
 
     // Either slot_id is 0 and slot 0 is a key frame, or there is no key frame
     // in slot 0 (and slot_id is anything).
-    struct RTPWorkBuffer *const slot = &wkbl->work_buffer[slot_id];
+    return true;
+}
 
-    // Move ownership of the frame out of the slot into m_new.
-    struct RTPMessage *msg = slot->buf;
-    msg->len = msg->header.data_length_full;
-    slot->buf = nullptr;
-
-    wkbl->has_last_frame = true;
-    wkbl->last_sequnum = msg->header.sequnum;
-    wkbl->last_timestamp = msg->header.timestamp;
-
-    assert(wkbl->next_free_entry >= 1 && wkbl->next_free_entry <= USED_RTP_WORKBUFFER_COUNT);
-
-    if (slot_id != wkbl->next_free_entry - 1) {
-        // The slot is not the last slot, so we created a gap. We move all the
-        // entries after it one step up.
-        for (uint8_t i = slot_id; i < wkbl->next_free_entry - 1; ++i) {
-            // Move entry (i+1) into entry (i).
-            wkbl->work_buffer[i] = wkbl->work_buffer[i + 1];
-        }
+/** Remove an empty slot, and move all the entries after it one step up. */
+static void remove_slot(struct RTPWorkBufferList *_Nonnull wkbl, uint8_t slot_id)
+{
+    for (uint8_t i = slot_id; i + 1 < USED_RTP_WORKBUFFER_COUNT; ++i) {
+        wkbl->work_buffer[i] = wkbl->work_buffer[i + 1];
     }
 
-    // We now have a free entry at the end of the array.
-    --wkbl->next_free_entry;
-
-    // Clear the newly freed entry.
     const struct RTPWorkBuffer empty = {false};
-    wkbl->work_buffer[wkbl->next_free_entry] = empty;
+    wkbl->work_buffer[USED_RTP_WORKBUFFER_COUNT - 1] = empty;
 
-    // Move ownership of the frame to the caller.
-    return msg;
+    if (wkbl->next_free_entry > 0) {
+        --wkbl->next_free_entry;
+    }
 }
 
 /**
  * @param log A pointer to the Logger object.
  * @param wkbl The list of in-progress frames, i.e. all the slots.
  * @param slot_id The slot we want to fill the data into.
- * @param is_keyframe Whether the data is part of a key frame.
  * @param header The RTP header from the incoming packet.
  * @param incoming_data The pure payload without header.
  * @param incoming_data_length The length in bytes of the incoming data payload.
  */
 static bool fill_data_into_slot(const Logger *_Nonnull log, struct RTPWorkBufferList *_Nonnull wkbl, const uint8_t slot_id,
-                                bool is_keyframe, const struct RTPHeader *_Nonnull header,
+                                const struct RTPHeader *_Nonnull header,
                                 const uint8_t *_Nonnull incoming_data, uint16_t incoming_data_length)
 {
     // We're either filling the data into an existing slot, or in a new one that
     // is the next free entry.
-    assert(slot_id <= wkbl->next_free_entry);
     assert(slot_id < USED_RTP_WORKBUFFER_COUNT);
     struct RTPWorkBuffer *const slot = &wkbl->work_buffer[slot_id];
-
-    assert(header != nullptr);
-    assert(is_keyframe == (bool)((header->flags & RTP_KEY_FRAME) != 0));
 
     if (slot->buf == nullptr) {
         if (header->data_length_full > MAX_RTP_FRAME_SIZE) {
@@ -445,7 +455,7 @@ static bool fill_data_into_slot(const Logger *_Nonnull log, struct RTPWorkBuffer
 
         // No data for this slot has been received, yet, so we create a new
         // message for it with enough memory for the entire frame.
-        struct RTPMessage *msg = (struct RTPMessage *)calloc(1, sizeof(struct RTPMessage) + header->data_length_full);
+        struct RTPMessage *msg = alloc_message(header, header->data_length_full);
 
         if (msg == nullptr) {
             LOGGER_ERROR(log, "Out of memory while trying to allocate for frame of size %u",
@@ -457,14 +467,12 @@ static bool fill_data_into_slot(const Logger *_Nonnull log, struct RTPWorkBuffer
         // Unused in the new video receiving code, as it's 16 bit and can't hold
         // the full length of large frames. Instead, we use slot->received_len.
         msg->len = 0;
-        msg->header = *header;
 
         slot->buf = msg;
-        slot->is_keyframe = is_keyframe;
+        slot->is_keyframe = (header->flags & RTP_KEY_FRAME) != 0;
         slot->received_len = 0;
 
-        assert(wkbl->next_free_entry < USED_RTP_WORKBUFFER_COUNT);
-        ++wkbl->next_free_entry;
+        wkbl->next_free_entry = slot_id + 1;
     } else {
         if (slot->buf->header.data_length_full != header->data_length_full) {
             LOGGER_WARNING(log, "Received packet with different length than previous packets in same frame: %u != %u",
@@ -473,23 +481,13 @@ static bool fill_data_into_slot(const Logger *_Nonnull log, struct RTPWorkBuffer
         }
     }
 
-    // We already checked this when we received the packet, but we rely on it
-    // here, so assert again.
-    assert(header->offset_full < header->data_length_full);
-
-    if (header->data_length_full - header->offset_full < incoming_data_length) {
+    // Copy the incoming chunk of data into the correct position in the full
+    // frame data array.
+    if (!message_put(slot->buf, header->offset_full, incoming_data, incoming_data_length)) {
         LOGGER_ERROR(log, "Packet too long for buffer: offset %u + len %u > total %u",
                      (unsigned)header->offset_full, (unsigned)incoming_data_length, (unsigned)header->data_length_full);
         return false;
     }
-
-    // Copy the incoming chunk of data into the correct position in the full
-    // frame data array.
-    memcpy(
-        slot->buf->data + header->offset_full,
-        incoming_data,
-        incoming_data_length
-    );
 
     // Update the total received length of this slot.
     slot->received_len += incoming_data_length;
@@ -535,6 +533,37 @@ static bool is_too_late(const struct RTPWorkBufferList *_Nonnull wkbl, const str
     }
 
     return age <= INT32_MAX;
+}
+
+/**
+ * Pass the frame in a slot to the video session and remove the slot. Some pieces
+ * of the frame may be missing. If it can't be used yet, we do nothing.
+ */
+static void deliver_frame(const Logger *_Nonnull log, RTPSession *_Nonnull session, uint8_t slot_id)
+{
+    struct RTPWorkBufferList *wkbl = session->work_buffer_list;
+
+    if (!can_deliver_frame(log, wkbl, slot_id)) {
+        return;
+    }
+
+    // Move ownership of the frame out of the slot.
+    struct RTPMessage *msg = wkbl->work_buffer[slot_id].buf;
+    wkbl->work_buffer[slot_id].buf = nullptr;
+
+    if (msg != nullptr) {
+        wkbl->has_last_frame = true;
+        wkbl->last_sequnum = msg->header.sequnum;
+        wkbl->last_timestamp = msg->header.timestamp;
+
+        msg->len = msg->data_size;
+        LOGGER_DEBUG(log, "deliver_frame: slot=%u len=%u", (unsigned)slot_id, (unsigned)msg->len);
+        update_bwc_values(session, msg);
+        // Pass ownership of the message to the callback.
+        session->mcb(session->mono_time, session->cs, msg);
+    }
+
+    remove_slot(wkbl, slot_id);
 }
 
 /**
@@ -590,40 +619,17 @@ static int handle_video_packet(const Logger *_Nonnull log, RTPSession *_Nonnull 
     // get_slot said there is no free slot.
     if (slot_id == GET_SLOT_RESULT_DROP_OLDEST_SLOT) {
         LOGGER_DEBUG(log, "there was no free slot, so we process the oldest frame");
-        // We now own the frame.
-        struct RTPMessage *m_new = process_frame(log, session->work_buffer_list, 0);
-
-        // The process_frame function returns NULL if there is no slot 0, i.e.
-        // the work buffer list is completely empty. It can't be empty, because
-        // get_slot just told us it's full, so process_frame must return non-null.
-        assert(m_new != nullptr);
-
-        if (m_new->len >= 2) {
-            LOGGER_DEBUG(log, "-- handle_video_packet -- CALLBACK-001a b0=%d b1=%d", (int)m_new->data[0],
-                         (int)m_new->data[1]);
-        } else if (m_new->len == 1) {
-            LOGGER_DEBUG(log, "-- handle_video_packet -- CALLBACK-001a b0=%d", (int)m_new->data[0]);
-        } else {
-            LOGGER_DEBUG(log, "-- handle_video_packet -- CALLBACK-001a (empty)");
-        }
-        update_bwc_values(session, m_new);
-        // Pass ownership of m_new to the callback.
-        session->mcb(session->mono_time, session->cs, m_new);
-        // Now we no longer own m_new.
-        m_new = nullptr;
+        deliver_frame(log, session, 0);
 
         // Now we must have a free slot, so we either get that slot, i.e. >= 0,
         // or get told to drop the incoming packet if it's too old.
         slot_id = get_slot(log, session->work_buffer_list, is_keyframe, header, /* is_multipart */false);
 
-        if (slot_id == GET_SLOT_RESULT_DROP_INCOMING) {
+        if (slot_id < 0) {
             // The incoming frame is too old, so we drop it.
             return -1;
         }
     }
-
-    // We must have a valid slot here.
-    assert(slot_id >= 0);
 
     LOGGER_DEBUG(log, "fill_data_into_slot.1");
 
@@ -632,7 +638,6 @@ static int handle_video_packet(const Logger *_Nonnull log, RTPSession *_Nonnull 
                 log,
                 session->work_buffer_list,
                 slot_id,
-                is_keyframe,
                 header,
                 incoming_data,
                 incoming_data_length)) {
@@ -643,30 +648,11 @@ static int handle_video_packet(const Logger *_Nonnull log, RTPSession *_Nonnull 
     // Decode the older frames first, even if they have missing parts. We can't use them later. Only
     // a key frame is worth waiting for.
     while (slot_id > 0 && !session->work_buffer_list->work_buffer[0].is_keyframe) {
-        struct RTPMessage *m_old = process_frame(log, session->work_buffer_list, 0);
-        assert(m_old != nullptr);
-        update_bwc_values(session, m_old);
-        session->mcb(session->mono_time, session->cs, m_old);
+        deliver_frame(log, session, 0);
         --slot_id;
     }
 
-    struct RTPMessage *m_new = process_frame(log, session->work_buffer_list, slot_id);
-
-    if (m_new != nullptr) {
-        if (m_new->len >= 2) {
-            LOGGER_DEBUG(log, "-- handle_video_packet -- CALLBACK-003a b0=%d b1=%d", (int)m_new->data[0],
-                         (int)m_new->data[1]);
-        } else if (m_new->len == 1) {
-            LOGGER_DEBUG(log, "-- handle_video_packet -- CALLBACK-003a b0=%d", (int)m_new->data[0]);
-        } else {
-            LOGGER_DEBUG(log, "-- handle_video_packet -- CALLBACK-003a (empty)");
-        }
-        update_bwc_values(session, m_new);
-        session->mcb(session->mono_time, session->cs, m_new);
-
-        m_new = nullptr;
-    }
-
+    deliver_frame(log, session, slot_id);
     return 0;
 }
 
@@ -677,7 +663,7 @@ void rtp_receive_packet(RTPSession *session, const uint8_t *data, size_t length)
 {
     const Logger *log = session->log;
 
-    if (length < RTP_HEADER_SIZE + 1) {
+    if (length < RTP_HEADER_SIZE + 1 || length > UINT16_MAX) {
         LOGGER_WARNING(log, "Invalid length of received buffer!");
         return;
     }
@@ -685,7 +671,6 @@ void rtp_receive_packet(RTPSession *session, const uint8_t *data, size_t length)
     // Get the packet type.
     const uint8_t packet_type = data[0];
     const uint8_t *payload = &data[1];
-    assert(length - 1 < UINT16_MAX);
     const uint16_t payload_size = (uint16_t)length - 1;
 
     // Unpack the header.
@@ -746,15 +731,20 @@ void rtp_receive_packet(RTPSession *session, const uint8_t *data, size_t length)
         /* The message came in the allowed time;
          */
 
-        session->mp = new_message(log, &header, payload_size - RTP_HEADER_SIZE, &payload[RTP_HEADER_SIZE], payload_size - RTP_HEADER_SIZE);
-        session->mcb(session->mono_time, session->cs, session->mp);
-        session->mp = nullptr;
+        struct RTPMessage *msg = new_message(log, &header, payload_size - RTP_HEADER_SIZE, 0, &payload[RTP_HEADER_SIZE], payload_size - RTP_HEADER_SIZE);
+
+        if (msg != nullptr) {
+            session->mcb(session->mono_time, session->cs, msg);
+        }
+
         return;
     }
 
     /* The message is sent in multiple parts */
 
-    if (session->mp != nullptr) {
+    struct RTPMessage *const mp = session->mp;
+
+    if (mp != nullptr) {
         /* There are 2 possible situations in this case:
          *      1) being that we got the part of already processing message.
          *      2) being that we got the part of a new/old message.
@@ -762,31 +752,30 @@ void rtp_receive_packet(RTPSession *session, const uint8_t *data, size_t length)
          * We handle them differently as we only allow a single multiparted
          * processing message
          */
-        if (session->mp->header.sequnum == header.sequnum &&
-                session->mp->header.timestamp == header.timestamp) {
+        if (mp->header.sequnum == header.sequnum &&
+                mp->header.timestamp == header.timestamp) {
             /* First case */
 
             /* Make sure we have enough allocated memory */
-            if (session->mp->header.data_length_lower - session->mp->len < payload_size - RTP_HEADER_SIZE ||
-                    session->mp->header.data_length_lower <= header.offset_lower ||
-                    session->mp->header.data_length_lower - header.offset_lower < payload_size - RTP_HEADER_SIZE) {
+            if (mp->data_size - mp->len < (uint32_t)(payload_size - RTP_HEADER_SIZE) ||
+                    !message_put(mp, header.offset_lower, &payload[RTP_HEADER_SIZE], payload_size - RTP_HEADER_SIZE)) {
                 LOGGER_WARNING(log, "Corruption on the stream: multipart audio packet does not fit");
                 return;
             }
 
-            memcpy(session->mp->data + header.offset_lower, &payload[RTP_HEADER_SIZE],
-                   payload_size - RTP_HEADER_SIZE);
-            session->mp->len += payload_size - RTP_HEADER_SIZE;
+            mp->len += payload_size - RTP_HEADER_SIZE;
+            const bool complete = mp->len == mp->data_size;
+
             if (session->add_recv != nullptr) {
                 session->add_recv(session->bwc_user_data, payload_size);
             }
 
-            if (session->mp->len == session->mp->header.data_length_lower) {
+            if (complete) {
                 /* Received a full message; now push it for the further
                  * processing.
                  */
-                session->mcb(session->mono_time, session->cs, session->mp);
                 session->mp = nullptr;
+                session->mcb(session->mono_time, session->cs, mp);
             }
         } else {
             /* Second case */
@@ -825,11 +814,9 @@ NEW_MULTIPARTED:
 
         /* Store message.
          */
-        session->mp = new_message(log, &header, header.data_length_lower, &payload[RTP_HEADER_SIZE], payload_size - RTP_HEADER_SIZE);
+        session->mp = new_message(log, &header, header.data_length_lower, header.offset_lower, &payload[RTP_HEADER_SIZE], payload_size - RTP_HEADER_SIZE);
 
-        if (session->mp != nullptr) {
-            memmove(session->mp->data + header.offset_lower, session->mp->data, session->mp->len);
-        } else {
+        if (session->mp == nullptr) {
             LOGGER_WARNING(log, "new_message() returned a null pointer");
             return;
         }
@@ -838,7 +825,7 @@ NEW_MULTIPARTED:
     return;
 }
 
-size_t rtp_header_pack(uint8_t *const rdata, const struct RTPHeader *header)
+size_t rtp_header_pack(uint8_t *rdata, const struct RTPHeader *header)
 {
     uint8_t *p = rdata;
     *p = (header->ve & 3) << 6
@@ -918,16 +905,17 @@ RTPSession *rtp_new(const Logger *log, int payload_type, Mono_Time *mono_time,
         return nullptr;
     }
 
-    session->work_buffer_list = (struct RTPWorkBufferList *)calloc(1, sizeof(struct RTPWorkBufferList));
+    struct RTPWorkBufferList *work_buffer_list = (struct RTPWorkBufferList *)calloc(1, sizeof(struct RTPWorkBufferList));
 
-    if (session->work_buffer_list == nullptr) {
+    if (work_buffer_list == nullptr) {
         LOGGER_ERROR(log, "out of memory while allocating work buffer list");
         free(session);
         return nullptr;
     }
 
     // First entry is free.
-    session->work_buffer_list->next_free_entry = 0;
+    work_buffer_list->next_free_entry = 0;
+    session->work_buffer_list = work_buffer_list;
 
     session->ssrc = payload_type == RTP_TYPE_VIDEO ? 0 : rtp_random_u32(); // Zoff: what is this??
     session->payload_type = payload_type;
@@ -964,7 +952,7 @@ void rtp_kill(const Logger *log, RTPSession *session)
                  (int)session->work_buffer_list->next_free_entry);
 
     if (session->work_buffer_list != nullptr) {
-        for (int8_t i = 0; i < session->work_buffer_list->next_free_entry; ++i) {
+        for (uint8_t i = 0; i < session->work_buffer_list->next_free_entry; ++i) {
             free(session->work_buffer_list->work_buffer[i].buf);
         }
         free(session->work_buffer_list);
@@ -988,8 +976,9 @@ void rtp_stop_receiving_mark(RTPSession *session)
 }
 
 static void rtp_send_piece(RTPSession *_Nonnull session, const struct RTPHeader *_Nonnull header,
-                           const uint8_t *_Nonnull data, uint8_t *_Nonnull rdata, uint16_t length)
+                           uint8_t rdata[_Nonnull RTP_MAX_PACKET_SIZE], const uint8_t *_Nonnull data, uint16_t length)
 {
+    assert(length <= RTP_MAX_PIECE_SIZE);
     rtp_header_pack(rdata + 1, header);
     memcpy(rdata + 1 + RTP_HEADER_SIZE, data, length);
 
@@ -1055,30 +1044,27 @@ int rtp_send_data(const Logger *log, RTPSession *session, const uint8_t *data, u
         return -1;
     }
 
-    const uint16_t rdata_size = min_u32(length + RTP_HEADER_SIZE + 1, RTP_MAX_PACKET_SIZE);
-    VLA(uint8_t, rdata, rdata_size);
-    memset(rdata, 0, rdata_size);
+    uint8_t rdata[RTP_MAX_PACKET_SIZE] = {0};
     rdata[0] = session->payload_type;  // packet id == payload_type
 
     struct RTPHeader header = rtp_default_header(session, length, is_keyframe);
 
-    if (RTP_MAX_PACKET_SIZE > (length + RTP_HEADER_SIZE + 1)) {
+    if (length < RTP_MAX_PIECE_SIZE) {
         /*
          * The length is lesser than the maximum allowed length (including header)
          * Send the packet in single piece.
          */
-        assert(length < UINT16_MAX);
-        rtp_send_piece(session, &header, data, rdata, (uint16_t)length);
+        rtp_send_piece(session, &header, rdata, data, (uint16_t)length);
     } else {
         /*
          * The length is greater than the maximum allowed length (including header)
          * Send the packet in multiple pieces.
          */
         uint32_t sent = 0;
-        uint16_t piece = RTP_MAX_PACKET_SIZE - (RTP_HEADER_SIZE + 1);
+        uint16_t piece = RTP_MAX_PIECE_SIZE;
 
-        while ((length - sent) + RTP_HEADER_SIZE + 1 > RTP_MAX_PACKET_SIZE) {
-            rtp_send_piece(session, &header, data + sent, rdata, piece);
+        while (length - sent > RTP_MAX_PIECE_SIZE) {
+            rtp_send_piece(session, &header, rdata, data + sent, piece);
 
             sent += piece;
             header.offset_lower = (uint16_t)sent;
@@ -1089,7 +1075,7 @@ int rtp_send_data(const Logger *log, RTPSession *session, const uint8_t *data, u
         piece = (uint16_t)(length - sent);
 
         if (piece != 0) {
-            rtp_send_piece(session, &header, data + sent, rdata, piece);
+            rtp_send_piece(session, &header, rdata, data + sent, piece);
         }
     }
 

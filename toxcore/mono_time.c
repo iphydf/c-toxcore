@@ -21,14 +21,12 @@
 #include <sys/time.h>
 #endif /* OS_WIN32 */
 
-#ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
-#include <assert.h>
-#endif /* FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION */
 #include <pthread.h>
 #include <time.h>
 
 #include "attributes.h"
 #include "ccompat.h"
+#include "logger.h"
 #include "mem.h"
 #include "util.h"
 
@@ -86,9 +84,8 @@ static uint64_t current_time_monotonic_default(void *_Nonnull user_data)
 static uint64_t current_time_monotonic_default(void *_Nonnull user_data)
 {
 #ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
-    // This assert should always fail. If it does, the fuzzing harness didn't
-    // override the mono time callback.
-    assert(user_data == nullptr);
+    // The fuzzing harness didn't override the mono time callback.
+    logger_abort();
 #endif /* FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION */
     struct timespec clock_mono;
 

@@ -319,7 +319,7 @@ void generate_event_impl(const std::string& event_name, const std::vector<EventT
                     f << "\n        const Memory *_Nonnull mem, const " << t.type_c_arg << " *_Nullable " << t.name_data << ", uint32_t " << t.name_length << ")\n";
                 },
                 [&](const EventTypeByteArray& t) {
-                    f << " const uint8_t " << t.name << "[" << t.length_constant << "])\n";
+                    f << " const uint8_t " << t.name << "[_Nonnull " << t.length_constant << "])\n";
                 }
             },
             t
@@ -551,7 +551,7 @@ void generate_event_impl(const std::string& event_name, const std::vector<EventT
 )";
 
     f << "const Tox_Event_" << event_name << " *tox_event_get_" << event_name_l << "(const Tox_Event *event)\n{\n";
-    f << "    return event->type == TOX_EVENT_" << event_name_u << " ? event->data." << event_name_l << " : nullptr;\n}\n\n";
+    f << "    return event->type == TOX_EVENT_TYPE_" << event_name_u << " ? event->data." << event_name_l << " : nullptr;\n}\n\n";
 
     // new
     f << "Tox_Event_" << event_name << " *tox_event_" << event_name_l << "_new(const Memory *mem)\n{\n";
@@ -573,7 +573,7 @@ void generate_event_impl(const std::string& event_name, const std::vector<EventT
     f << "        tox_event_" << event_name_l << "_free(" << event_name_l << ", state->mem);\n";
     f << "        return;\n    }\n\n";
     f << "    Tox_Event event;\n";
-    f << "    event.type = TOX_EVENT_" << event_name_u << ";\n";
+    f << "    event.type = TOX_EVENT_TYPE_" << event_name_u << ";\n";
     f << "    event.data." << event_name_l << " = " << event_name_l << ";\n\n";
     f << "    if (!tox_events_add(state->events, &event)) {\n";
     f << "        tox_event_" << event_name_l << "_free(" << event_name_l << ", state->mem);\n";
@@ -583,10 +583,13 @@ void generate_event_impl(const std::string& event_name, const std::vector<EventT
     f << "bool tox_event_" << event_name_l << "_unpack(\n";
     f << "    Tox_Event_" << event_name << " **event, Bin_Unpack *bu, const Memory *mem)\n{\n";
     f << "    assert(event != nullptr);\n";
-    f << "    assert(*event == nullptr);\n";
-    f << "    *event = tox_event_" << event_name_l << "_new(mem);\n\n";
-    f << "    if (*event == nullptr) {\n        return false;\n    }\n\n";
-    f << "    return tox_event_" << event_name_l << "_unpack_into(*event, bu);\n}\n";
+    f << "    Tox_Event_" << event_name << " *const unpacked = tox_event_" << event_name_l << "_new(mem);\n\n";
+    f << "    if (unpacked == nullptr) {\n        return false;\n    }\n\n";
+    f << "    if (!tox_event_" << event_name_l << "_unpack_into(unpacked, bu)) {\n";
+    f << "        tox_event_" << event_name_l << "_free(unpacked, mem);\n";
+    f << "        return false;\n    }\n\n";
+    f << "    *event = unpacked;\n";
+    f << "    return true;\n}\n";
 
 
     f << R"(
@@ -611,7 +614,7 @@ void generate_event_impl(const std::string& event_name, const std::vector<EventT
                     f << "const " << t.type_c_arg << " *" << t.name_data << ", " << t.type_length_cb << " " << t.name_length_cb;
                 },
                 [&](const EventTypeByteArray& t) {
-                    f << "const uint8_t *" << t.name;
+                    f << "const uint8_t " << t.name << "[_Nonnull " << t.length_constant << "]";
                 }
             },
             t
@@ -650,24 +653,32 @@ void generate_event_impl(const std::string& event_name, const std::vector<EventT
     f << "}\n";
 
     f << "\nvoid tox_events_handle_" << event_name_l << "_dispatch(Tox *tox, const Tox_Event_" << event_name << " *event, void *user_data)\n{\n";
+    // The callback is read while the lock is held: once it's given up,
+    // another thread may change it.
     if (event_name_l == "friend_lossy_packet" || event_name_l == "friend_lossless_packet") {
-        f << "    if (event->data_length == 0 || tox->" << event_name_l << "_callback_per_pktid[event->data[0]] == nullptr) {\n";
+        f << "    if (event->data_length == 0) {\n";
         f << "        return;\n";
         f << "    }\n\n";
+        f << "    tox_" << event_name_l << "_cb *const callback = tox->" << event_name_l << "_callback_per_pktid[event->data[0]];\n\n";
+        f << "    if (callback == nullptr) {\n        return;\n    }\n\n";
         f << "    tox_unlock(tox);\n";
-        f << "    tox->" << event_name_l << "_callback_per_pktid[event->data[0]](tox, event->friend_number, event->data, event->data_length, user_data);\n";
+        f << "    callback(tox, event->friend_number, event->data, event->data_length, user_data);\n";
         f << "    tox_lock(tox);\n";
     } else {
         if (event_name_l == "friend_connection_status") {
-            f << "    if (tox->friend_connection_status_callback_av != nullptr) {\n";
+            f << "    tox_friend_connection_status_cb *const callback_av = tox->friend_connection_status_callback_av;\n";
+            f << "\n";
+            f << "    if (callback_av != nullptr) {\n";
             f << "        tox_unlock(tox);\n";
-            f << "        tox->friend_connection_status_callback_av(tox, event->friend_number, event->connection_status, user_data);\n";
+            f << "        callback_av(tox, event->friend_number, event->connection_status, user_data);\n";
             f << "        tox_lock(tox);\n";
-            f << "    }\n\n";
+            f << "    }\n";
+            f << "\n";
         }
-        f << "    if (tox->" << event_name_l << "_callback == nullptr) {\n        return;\n    }\n\n";
+        f << "    tox_" << event_name_l << "_cb *const callback = tox->" << event_name_l << "_callback;\n\n";
+        f << "    if (callback == nullptr) {\n        return;\n    }\n\n";
         f << "    tox_unlock(tox);\n";
-        f << "    tox->" << event_name_l << "_callback(tox, ";
+        f << "    callback(tox, ";
         bool first_arg = true;
         for (const auto& t : event_types) {
             if (const auto *a = std::get_if<EventTypeByteArray>(&t); a != nullptr && !a->callback_arg) {

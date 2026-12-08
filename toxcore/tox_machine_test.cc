@@ -319,6 +319,25 @@ TEST(ToxMachine, ClosesStreamsNobodyAccepted)
     EXPECT_TRUE(tox_machine_read(node.machine.get(), stream, ip_of(1).data(), 0));
     EXPECT_FALSE(
         tox_machine_read(node.machine.get(), stream + 1, ip_of(1).data(), TOX_MACHINE_IP_SIZE));
+    EXPECT_FALSE(
+        tox_machine_read(node.machine.get(), UINT32_MAX, ip_of(1).data(), TOX_MACHINE_IP_SIZE));
+}
+
+TEST(ToxMachine, FailsWhenToxFails)
+{
+    const Options_Ptr options(tox_options_new(nullptr), tox_options_free);
+    ASSERT_NE(options, nullptr);
+    tox_options_set_proxy_type(options.get(), TOX_PROXY_TYPE_SOCKS5);
+    tox_options_set_proxy_port(options.get(), 0);
+    Tox_Err_New err;
+    EXPECT_EQ(tox_machine_new(
+                  options.get(), 1000, [](uint8_t *, uint32_t, void *) {},
+                  [](const uint8_t *, uint16_t, const uint8_t *, uint32_t, void *) {},
+                  [](uint32_t, const uint8_t *, uint16_t, void *) {},
+                  [](uint32_t, const uint8_t *, uint32_t, void *) {}, [](uint32_t, void *) {},
+                  nullptr, &err),
+        nullptr);
+    EXPECT_EQ(err, TOX_ERR_NEW_PROXY_BAD_PORT);
 }
 
 }  // namespace

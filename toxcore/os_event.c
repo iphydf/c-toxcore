@@ -4,7 +4,6 @@
 
 #include "os_event.h"
 
-#include <assert.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -62,7 +61,7 @@ typedef enum Afd_Poll {
 
 typedef struct OS_Ev {
     const Memory *_Nonnull mem;
-    const Logger *_Nonnull log;
+    const Logger *_Nullable log;
 
 #ifdef EV_USE_EPOLL
     int epoll_fd;
@@ -175,12 +174,21 @@ static int32_t os_ev_wait(void *_Nonnull self, Ev_Watch *_Nonnull *_Nonnull read
         return -1;
     }
 
+    int count = 0;
+
     for (int i = 0; i < n; ++i) {
-        ready[i] = (Ev_Watch *)events[i].data.ptr;
-        ready_events[i] = epoll_to_events(events[i].events);
+        Ev_Watch *const watch = (Ev_Watch *)events[i].data.ptr;
+
+        if (watch == nullptr) {
+            continue;
+        }
+
+        ready[count] = watch;
+        ready_events[count] = epoll_to_events(events[i].events);
+        ++count;
     }
 
-    return n;
+    return count;
 }
 
 #else
@@ -231,7 +239,10 @@ static bool os_ev_reserve(OS_Ev *_Nonnull os_ev)
 /** @brief Removes the watch at `index`, moving the last one into its place. */
 static void os_ev_remove(OS_Ev *_Nonnull os_ev, uint32_t index)
 {
-    assert(index < os_ev->watches_count);
+    if (index >= os_ev->watches_count) {
+        return;
+    }
+
     const uint32_t last = os_ev->watches_count - 1;
 
     os_ev->watches[index] = os_ev->watches[last];
@@ -281,20 +292,20 @@ static Ev_Events afd_to_events(uint32_t e)
     return events;
 }
 
-static void os_ev_set(OS_Ev *_Nonnull os_ev, uint32_t index, Socket sock, Ev_Events events)
+static void os_ev_set(OS_Ev *_Nonnull os_ev, uint32_t index, int fd, Ev_Events events)
 {
     AFD_Poll_Handle_Info *handle = &os_ev->handles[index];
-    handle->handle = (HANDLE)(uintptr_t)net_socket_to_native(sock);
+    handle->handle = (HANDLE)(uintptr_t)fd;
     handle->events = events_to_afd(events);
     handle->status = 0;
 }
 
 #else
 
-static void os_ev_set(OS_Ev *_Nonnull os_ev, uint32_t index, Socket sock, Ev_Events events)
+static void os_ev_set(OS_Ev *_Nonnull os_ev, uint32_t index, int fd, Ev_Events events)
 {
     struct pollfd *pfd = &os_ev->pfds[index];
-    pfd->fd = net_socket_to_native(sock);
+    pfd->fd = fd;
     pfd->events = 0;
     pfd->revents = 0;
 
@@ -312,6 +323,11 @@ static void os_ev_set(OS_Ev *_Nonnull os_ev, uint32_t index, Socket sock, Ev_Eve
 static bool os_ev_add(void *_Nonnull self, Ev_Watch *_Nonnull watch, Socket sock, Ev_Events events)
 {
     OS_Ev *os_ev = (OS_Ev *)self;
+    const int fd = net_socket_to_native(sock);
+
+    if (fd < 0) {
+        return false;
+    }
 
     if (!os_ev_reserve(os_ev)) {
         return false;
@@ -321,14 +337,26 @@ static bool os_ev_add(void *_Nonnull self, Ev_Watch *_Nonnull watch, Socket sock
     ev_watch_set_backend_index(watch, index);
     os_ev->watches[index] = watch;
     ++os_ev->watches_count;
-    os_ev_set(os_ev, index, sock, events);
+    os_ev_set(os_ev, index, fd, events);
     return true;
 }
 
 static bool os_ev_mod(void *_Nonnull self, Ev_Watch *_Nonnull watch, Socket sock, Ev_Events events)
 {
     OS_Ev *os_ev = (OS_Ev *)self;
-    os_ev_set(os_ev, ev_watch_backend_index(watch), sock, events);
+    const int fd = net_socket_to_native(sock);
+
+    if (fd < 0) {
+        return false;
+    }
+
+    const uint32_t index = ev_watch_backend_index(watch);
+
+    if (index >= os_ev->watches_count) {
+        return false;
+    }
+
+    os_ev_set(os_ev, index, fd, events);
     return true;
 }
 
@@ -503,7 +531,7 @@ static void os_ev_kill(void *_Nonnull self)
 #ifdef EV_USE_EPOLL
     close(os_ev->epoll_fd);
 #else
-    assert(os_ev->watches_count == 0);
+    LOGGER_ASSERT(os_ev->log, os_ev->watches_count == 0, "event loop killed with %u watches left", os_ev->watches_count);
     mem_delete(mem, os_ev->watches);
 #ifdef _WIN32
     closesocket(os_ev->helper_sock);

@@ -42,7 +42,7 @@ static void on_message(const Tox_Event_Friend_Message *event, void *user_data)
 static void alice_script(ToxNode *self, void *ctx)
 {
     AliceState *state = (AliceState *)ctx;
-    tox_events_callback_friend_read_receipt(tox_node_get_dispatch(self), on_read_receipt);
+    tox_dispatch_callback_friend_read_receipt(tox_node_get_dispatch(self), on_read_receipt);
 
     tox_node_wait_for_self_connected(self);
     tox_node_wait_for_friend_connected(self, 0);
@@ -77,7 +77,7 @@ static void bob_script(ToxNode *self, void *ctx)
     tox_node_wait_for_friend_connected(self, 0);
 
     tox_node_log(self, "Waiting for message from Alice...");
-    WAIT_FOR_EVENT(TOX_EVENT_FRIEND_MESSAGE);
+    WAIT_FOR_EVENT(TOX_EVENT_TYPE_FRIEND_MESSAGE);
     tox_node_log(self, "Received message! Tox will automatically send a read receipt.");
 
     // Quit while messages are still arriving.

@@ -69,7 +69,7 @@ static void keep_group(Tox *tox, uint32_t group_number, Kept_Group *kept)
     ck_assert(state != nullptr);
     kept->state_length = tox_group_state_bytes_size(state);
     ck_assert(kept->state_length > 0 && kept->state_length <= MAX_STATE_SIZE);
-    ck_assert(tox_group_state_get_bytes(state, kept->state));
+    ck_assert(tox_group_state_get_bytes(state, kept->state, sizeof(kept->state), nullptr));
     tox_group_state_free(state);
 }
 

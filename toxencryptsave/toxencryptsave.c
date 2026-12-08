@@ -21,13 +21,13 @@
 #include "../toxcore/rng.h"
 #include "defines.h"
 
-static_assert(TOX_PASS_SALT_LENGTH == crypto_pwhash_scryptsalsa208sha256_SALTBYTES,
-              "TOX_PASS_SALT_LENGTH is assumed to be equal to crypto_pwhash_scryptsalsa208sha256_SALTBYTES");
-static_assert(TOX_PASS_KEY_LENGTH == CRYPTO_SHARED_KEY_SIZE,
-              "TOX_PASS_KEY_LENGTH is assumed to be equal to CRYPTO_SHARED_KEY_SIZE");
-static_assert(TOX_PASS_ENCRYPTION_EXTRA_LENGTH == (crypto_box_MACBYTES + crypto_box_NONCEBYTES +
+static_assert(TOX_PASS_SALT_SIZE == crypto_pwhash_scryptsalsa208sha256_SALTBYTES,
+              "TOX_PASS_SALT_SIZE is assumed to be equal to crypto_pwhash_scryptsalsa208sha256_SALTBYTES");
+static_assert(TOX_PASS_KEY_SIZE == CRYPTO_SHARED_KEY_SIZE,
+              "TOX_PASS_KEY_SIZE is assumed to be equal to CRYPTO_SHARED_KEY_SIZE");
+static_assert(TOX_PASS_ENCRYPTION_EXTRA_SIZE == (crypto_box_MACBYTES + crypto_box_NONCEBYTES +
               crypto_pwhash_scryptsalsa208sha256_SALTBYTES + TOX_ENC_SAVE_MAGIC_LENGTH),
-              "TOX_PASS_ENCRYPTION_EXTRA_LENGTH is assumed to be equal to (crypto_box_MACBYTES + crypto_box_NONCEBYTES + crypto_pwhash_scryptsalsa208sha256_SALTBYTES + TOX_ENC_SAVE_MAGIC_LENGTH)");
+              "TOX_PASS_ENCRYPTION_EXTRA_SIZE is assumed to be equal to (crypto_box_MACBYTES + crypto_box_NONCEBYTES + crypto_pwhash_scryptsalsa208sha256_SALTBYTES + TOX_ENC_SAVE_MAGIC_LENGTH)");
 
 #define SET_ERROR_PARAMETER(param, x) \
     do {                              \
@@ -36,22 +36,22 @@ static_assert(TOX_PASS_ENCRYPTION_EXTRA_LENGTH == (crypto_box_MACBYTES + crypto_
         }                             \
     } while (0)
 
-uint32_t tox_pass_salt_length(void)
+uint32_t tox_pass_salt_size(void)
 {
-    return TOX_PASS_SALT_LENGTH;
+    return TOX_PASS_SALT_SIZE;
 }
-uint32_t tox_pass_key_length(void)
+uint32_t tox_pass_key_size(void)
 {
-    return TOX_PASS_KEY_LENGTH;
+    return TOX_PASS_KEY_SIZE;
 }
-uint32_t tox_pass_encryption_extra_length(void)
+uint32_t tox_pass_encryption_extra_size(void)
 {
-    return TOX_PASS_ENCRYPTION_EXTRA_LENGTH;
+    return TOX_PASS_ENCRYPTION_EXTRA_SIZE;
 }
 
 struct Tox_Pass_Key {
-    uint8_t salt[TOX_PASS_SALT_LENGTH];
-    uint8_t key[TOX_PASS_KEY_LENGTH];
+    uint8_t salt[TOX_PASS_SALT_SIZE];
+    uint8_t key[TOX_PASS_KEY_SIZE];
 };
 
 void tox_pass_key_free(Tox_Pass_Key *key)
@@ -61,8 +61,8 @@ void tox_pass_key_free(Tox_Pass_Key *key)
     }
 
     /* wipe sensitive state */
-    crypto_memzero(key->salt, TOX_PASS_SALT_LENGTH);
-    crypto_memzero(key->key, TOX_PASS_KEY_LENGTH);
+    crypto_memzero(key->salt, TOX_PASS_SALT_SIZE);
+    crypto_memzero(key->key, TOX_PASS_KEY_SIZE);
     free(key);
 }
 
@@ -78,9 +78,9 @@ void tox_pass_key_free(Tox_Pass_Key *key)
  * produce the same key as was previously used. Any data encrypted with this
  * module can be used as input.
  *
- * The cipher text must be at least TOX_PASS_ENCRYPTION_EXTRA_LENGTH bytes in
+ * The cipher text must be at least TOX_PASS_ENCRYPTION_EXTRA_SIZE bytes in
  * length.
- * The salt must be TOX_PASS_SALT_LENGTH bytes in length.
+ * The salt must be TOX_PASS_SALT_SIZE bytes in length.
  * If the passed byte arrays are smaller than required, the behaviour is
  * undefined.
  *
@@ -89,13 +89,13 @@ void tox_pass_key_free(Tox_Pass_Key *key)
  * Success does not say anything about the validity of the data, only that
  * data of the appropriate size was copied.
  *
- * @param ciphertext The encrypted data; at least TOX_PASS_ENCRYPTION_EXTRA_LENGTH bytes are read.
- * @param salt An array of exactly TOX_PASS_SALT_LENGTH bytes to write the salt to.
+ * @param ciphertext The encrypted data; at least TOX_PASS_ENCRYPTION_EXTRA_SIZE bytes are read.
+ * @param salt An array of exactly TOX_PASS_SALT_SIZE bytes to write the salt to.
  *
  * @return true on success.
  */
 bool tox_get_salt(
-    const uint8_t ciphertext[TOX_PASS_ENCRYPTION_EXTRA_LENGTH],
+    const uint8_t ciphertext[TOX_PASS_ENCRYPTION_EXTRA_SIZE],
     Tox_Pass_Salt salt, Tox_Err_Get_Salt *error)
 {
     if (ciphertext == nullptr || salt == nullptr) {
@@ -150,7 +150,7 @@ Tox_Pass_Key *tox_pass_key_derive(
  *
  * @param passphrase The user-provided password. Can be empty.
  * @param passphrase_len The length of the password.
- * @param salt An array of exactly TOX_PASS_SALT_LENGTH bytes.
+ * @param salt An array of exactly TOX_PASS_SALT_SIZE bytes.
  *
  * @return new symmetric key on success, NULL on failure.
  */
@@ -202,7 +202,7 @@ Tox_Pass_Key *tox_pass_key_derive_with_salt(
  * tox_pass_key_derive_with_salt.
  *
  * The output array must be at least
- * `plaintext_len + TOX_PASS_ENCRYPTION_EXTRA_LENGTH` bytes long.
+ * `plaintext_len + TOX_PASS_ENCRYPTION_EXTRA_SIZE` bytes long.
  *
  * @param plaintext A byte array of length `plaintext_len`.
  * @param plaintext_len The length of the plain text array. Bigger than 0.
@@ -261,7 +261,7 @@ bool tox_pass_key_encrypt(const Tox_Pass_Key *key, const uint8_t plaintext[], si
  * Encrypts the given data with the given passphrase.
  *
  * The output array must be at least
- * `plaintext_len + TOX_PASS_ENCRYPTION_EXTRA_LENGTH` bytes long. This delegates
+ * `plaintext_len + TOX_PASS_ENCRYPTION_EXTRA_SIZE` bytes long. This delegates
  * to tox_pass_key_derive and tox_pass_key_encrypt.
  *
  * @param plaintext A byte array of length `plaintext_len`.
@@ -273,7 +273,7 @@ bool tox_pass_key_encrypt(const Tox_Pass_Key *key, const uint8_t plaintext[], si
  * @return true on success.
  */
 bool tox_pass_encrypt(const uint8_t plaintext[], size_t plaintext_len, const uint8_t passphrase[], size_t passphrase_len,
-                      uint8_t ciphertext[/*! plaintext_len + TOX_PASS_ENCRYPTION_EXTRA_LENGTH */], Tox_Err_Encryption *error)
+                      uint8_t ciphertext[/*! plaintext_len + TOX_PASS_ENCRYPTION_EXTRA_SIZE */], Tox_Err_Encryption *error)
 {
     Tox_Err_Key_Derivation err;
     Tox_Pass_Key *key = tox_pass_key_derive(passphrase, passphrase_len, &err);
@@ -299,7 +299,7 @@ bool tox_pass_encrypt(const uint8_t plaintext[], size_t plaintext_len, const uin
  *
  * @param ciphertext A byte array of length `ciphertext_len`.
  * @param ciphertext_len The length of the cipher text array. At least
- *   TOX_PASS_ENCRYPTION_EXTRA_LENGTH.
+ *   TOX_PASS_ENCRYPTION_EXTRA_SIZE.
  * @param plaintext The plain text array to write the decrypted data to.
  *
  * @return true on success.
@@ -314,7 +314,7 @@ bool tox_pass_key_decrypt(const Tox_Pass_Key *key, const uint8_t ciphertext[], s
         return false;
     }
 
-    if (ciphertext_len <= TOX_PASS_ENCRYPTION_EXTRA_LENGTH) {
+    if (ciphertext_len <= TOX_PASS_ENCRYPTION_EXTRA_SIZE) {
         SET_ERROR_PARAMETER(error, TOX_ERR_DECRYPTION_INVALID_LENGTH);
         return false;
     }
@@ -332,7 +332,7 @@ bool tox_pass_key_decrypt(const Tox_Pass_Key *key, const uint8_t ciphertext[], s
     ciphertext += TOX_ENC_SAVE_MAGIC_LENGTH;
     ciphertext += crypto_pwhash_scryptsalsa208sha256_SALTBYTES; // salt only affects key derivation
 
-    const size_t decrypt_length = ciphertext_len - TOX_PASS_ENCRYPTION_EXTRA_LENGTH;
+    const size_t decrypt_length = ciphertext_len - TOX_PASS_ENCRYPTION_EXTRA_SIZE;
 
     uint8_t nonce[crypto_box_NONCEBYTES];
     memcpy(nonce, ciphertext, crypto_box_NONCEBYTES);
@@ -353,12 +353,12 @@ bool tox_pass_key_decrypt(const Tox_Pass_Key *key, const uint8_t ciphertext[], s
  * Decrypts the given data with the given passphrase.
  *
  * The output array must be at least
- * `ciphertext_len - TOX_PASS_ENCRYPTION_EXTRA_LENGTH` bytes long. This
+ * `ciphertext_len - TOX_PASS_ENCRYPTION_EXTRA_SIZE` bytes long. This
  * delegates to tox_pass_key_decrypt.
  *
  * @param ciphertext A byte array of length `ciphertext_len`.
  * @param ciphertext_len The length of the cipher text array. At least
- *   TOX_PASS_ENCRYPTION_EXTRA_LENGTH.
+ *   TOX_PASS_ENCRYPTION_EXTRA_SIZE.
  * @param passphrase The user-provided password. Can be empty.
  * @param passphrase_len The length of the password.
  * @param plaintext The plain text array to write the decrypted data to.
@@ -366,9 +366,9 @@ bool tox_pass_key_decrypt(const Tox_Pass_Key *key, const uint8_t ciphertext[], s
  * @return true on success.
  */
 bool tox_pass_decrypt(const uint8_t ciphertext[], size_t ciphertext_len, const uint8_t passphrase[],
-                      size_t passphrase_len, uint8_t plaintext[/*! ciphertext_len - TOX_PASS_ENCRYPTION_EXTRA_LENGTH */], Tox_Err_Decryption *error)
+                      size_t passphrase_len, uint8_t plaintext[/*! ciphertext_len - TOX_PASS_ENCRYPTION_EXTRA_SIZE */], Tox_Err_Decryption *error)
 {
-    if (ciphertext_len <= TOX_PASS_ENCRYPTION_EXTRA_LENGTH) {
+    if (ciphertext_len <= TOX_PASS_ENCRYPTION_EXTRA_SIZE) {
         SET_ERROR_PARAMETER(error, TOX_ERR_DECRYPTION_INVALID_LENGTH);
         return false;
     }
@@ -406,24 +406,24 @@ bool tox_pass_decrypt(const uint8_t ciphertext[], size_t ciphertext_len, const u
  * It does this check by verifying that the magic number is the one put in
  * place by the encryption functions.
  *
- * The data must be at least TOX_PASS_ENCRYPTION_EXTRA_LENGTH bytes in length.
+ * The data must be at least TOX_PASS_ENCRYPTION_EXTRA_SIZE bytes in length.
  * If the passed byte array is smaller than required, the behaviour is
  * undefined.
  *
  * If the data pointer is NULL, the behaviour is undefined
  *
- * @param data The data to check; at least TOX_PASS_ENCRYPTION_EXTRA_LENGTH bytes are read.
+ * @param data The data to check; at least TOX_PASS_ENCRYPTION_EXTRA_SIZE bytes are read.
  *
  * @return true if the data is encrypted by this module.
  */
-bool tox_is_data_encrypted(const uint8_t data[_Nonnull TOX_PASS_ENCRYPTION_EXTRA_LENGTH])
+bool tox_is_data_encrypted(const uint8_t data[_Nonnull TOX_PASS_ENCRYPTION_EXTRA_SIZE])
 {
     return memcmp(data, TOX_ENC_SAVE_MAGIC_NUMBER, TOX_ENC_SAVE_MAGIC_LENGTH) == 0;
 }
 
-const char *tox_err_key_derivation_to_string(Tox_Err_Key_Derivation error)
+const char *tox_err_key_derivation_to_string(Tox_Err_Key_Derivation value)
 {
-    switch (error) {
+    switch (value) {
         case TOX_ERR_KEY_DERIVATION_OK:
             return "TOX_ERR_KEY_DERIVATION_OK";
         case TOX_ERR_KEY_DERIVATION_NULL:
@@ -434,9 +434,9 @@ const char *tox_err_key_derivation_to_string(Tox_Err_Key_Derivation error)
     return "<invalid Tox_Err_Key_Derivation>";
 }
 
-const char *tox_err_encryption_to_string(Tox_Err_Encryption error)
+const char *tox_err_encryption_to_string(Tox_Err_Encryption value)
 {
-    switch (error) {
+    switch (value) {
         case TOX_ERR_ENCRYPTION_OK:
             return "TOX_ERR_ENCRYPTION_OK";
         case TOX_ERR_ENCRYPTION_NULL:
@@ -449,9 +449,9 @@ const char *tox_err_encryption_to_string(Tox_Err_Encryption error)
     return "<invalid Tox_Err_Encryption>";
 }
 
-const char *tox_err_decryption_to_string(Tox_Err_Decryption error)
+const char *tox_err_decryption_to_string(Tox_Err_Decryption value)
 {
-    switch (error) {
+    switch (value) {
         case TOX_ERR_DECRYPTION_OK:
             return "TOX_ERR_DECRYPTION_OK";
         case TOX_ERR_DECRYPTION_NULL:
@@ -468,9 +468,9 @@ const char *tox_err_decryption_to_string(Tox_Err_Decryption error)
     return "<invalid Tox_Err_Decryption>";
 }
 
-const char *tox_err_get_salt_to_string(Tox_Err_Get_Salt error)
+const char *tox_err_get_salt_to_string(Tox_Err_Get_Salt value)
 {
-    switch (error) {
+    switch (value) {
         case TOX_ERR_GET_SALT_OK:
             return "TOX_ERR_GET_SALT_OK";
         case TOX_ERR_GET_SALT_NULL:
@@ -480,3 +480,23 @@ const char *tox_err_get_salt_to_string(Tox_Err_Get_Salt error)
     }
     return "<invalid Tox_Err_Get_Salt>";
 }
+
+//!TOKSTYLE-
+
+/* The 0.2 API, until the clients have moved: see the start of tox.h. */
+uint32_t tox_pass_salt_length(void)
+{
+    return tox_pass_salt_size();
+}
+
+uint32_t tox_pass_key_length(void)
+{
+    return tox_pass_key_size();
+}
+
+uint32_t tox_pass_encryption_extra_length(void)
+{
+    return tox_pass_encryption_extra_size();
+}
+
+//!TOKSTYLE+

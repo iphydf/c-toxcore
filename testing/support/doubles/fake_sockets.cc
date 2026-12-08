@@ -32,8 +32,7 @@ int FakeSocket::close()
     return 0;
 }
 
-int FakeSocket::getsockopt(
-    int level, int optname, void *_Nonnull optval, std::size_t *_Nonnull optlen)
+int FakeSocket::getsockopt(int level, int optname, void *_Nonnull optval, std::size_t optlen)
 {
     return 0;
 }
@@ -503,8 +502,7 @@ int FakeTcpSocket::recvfrom(uint8_t *_Nonnull buf, std::size_t len, IP_Port *_No
     return -1;
 }
 
-int FakeTcpSocket::getsockopt(
-    int level, int optname, void *_Nonnull optval, std::size_t *_Nonnull optlen)
+int FakeTcpSocket::getsockopt(int level, int optname, void *_Nonnull optval, std::size_t optlen)
 {
     if (universe_.is_verbose()) {
         std::cerr << "[FakeTcpSocket] getsockopt level=" << level << " optname=" << optname
@@ -518,9 +516,8 @@ int FakeTcpSocket::getsockopt(
             error = ECONNREFUSED;
         }
 
-        if (*optlen >= sizeof(int)) {
+        if (optlen >= sizeof(int)) {
             *static_cast<int *>(optval) = error;
-            *optlen = sizeof(int);
         }
         if (universe_.is_verbose()) {
             std::cerr << "[FakeTcpSocket] getsockopt SO_ERROR returning error=" << error

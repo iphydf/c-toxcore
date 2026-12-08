@@ -1,6 +1,17 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary")
 load("//tools:no_undefined.bzl", "cc_library")
 
+filegroup(
+    name = "c_files",
+    srcs = [
+        "DHT_bootstrap.c",
+        "bootstrap_node_packets.c",
+        "bootstrap_node_packets.h",
+        "//c-toxcore/other/bootstrap_daemon:c_files",
+    ],
+    visibility = ["//c-toxcore/testing:__pkg__"],
+)
+
 cc_library(
     name = "bootstrap_node_packets",
     srcs = ["bootstrap_node_packets.c"],

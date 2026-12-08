@@ -143,7 +143,7 @@ protected:
 
 TEST_F(GroupHandshake, FloodDoesNotAddUnboundedPeers)
 {
-    const uint32_t peers_before = chat_->numpeers;
+    const uint32_t peers_before = chat_->num_peers;
 
     constexpr int kFloodCount = 256;
     for (int i = 0; i < kFloodCount; ++i) {
@@ -159,13 +159,13 @@ TEST_F(GroupHandshake, FloodDoesNotAddUnboundedPeers)
 
     tox_iterate(tox_, nullptr);
 
-    const uint32_t added = chat_->numpeers - peers_before;
+    const uint32_t added = chat_->num_peers - peers_before;
     EXPECT_LT(added, 64u);
 }
 
 TEST_F(GroupHandshake, KeepsAtMostThePeerLimitOfUnconfirmedPeers)
 {
-    const uint32_t peers_before = chat_->numpeers;
+    const uint32_t peers_before = chat_->num_peers;
 
     for (int i = 0; i < 2 * chat_->shared_state.maxpeers; ++i) {
         uint8_t peer_pk[ENC_PUBLIC_KEY_SIZE];
@@ -173,12 +173,12 @@ TEST_F(GroupHandshake, KeepsAtMostThePeerLimitOfUnconfirmedPeers)
         peer_add(chat_, nullptr, peer_pk);
     }
 
-    EXPECT_EQ(chat_->numpeers - peers_before, chat_->shared_state.maxpeers);
+    EXPECT_EQ(chat_->num_peers - peers_before, chat_->shared_state.maxpeers);
 }
 
 TEST_F(GroupHandshake, LimitsUnconfirmedPeersInAGroupWithoutARealLimit)
 {
-    const uint32_t peers_before = chat_->numpeers;
+    const uint32_t peers_before = chat_->num_peers;
     chat_->shared_state.maxpeers = UINT16_MAX;
 
     for (int i = 0; i < 2 * MAX_GC_UNCONFIRMED_PEERS; ++i) {
@@ -187,7 +187,7 @@ TEST_F(GroupHandshake, LimitsUnconfirmedPeersInAGroupWithoutARealLimit)
         peer_add(chat_, nullptr, peer_pk);
     }
 
-    EXPECT_EQ(chat_->numpeers - peers_before, MAX_GC_UNCONFIRMED_PEERS);
+    EXPECT_EQ(chat_->num_peers - peers_before, MAX_GC_UNCONFIRMED_PEERS);
 }
 
 TEST_F(GroupHandshake, NewPeersHaveNoMessageArrays)
@@ -210,7 +210,7 @@ TEST_F(GroupHandshake, NewPeersHaveNoMessageArrays)
 
 TEST_F(GroupHandshake, AddsANewPeer)
 {
-    const uint32_t peers_before = chat_->numpeers;
+    const uint32_t peers_before = chat_->num_peers;
 
     Extended_Public_Key joiner_pk;
     Extended_Secret_Key joiner_sk;
@@ -221,12 +221,12 @@ TEST_F(GroupHandshake, AddsANewPeer)
         tox_iterate(tox_, nullptr);
     }
 
-    EXPECT_EQ(chat_->numpeers, peers_before + 1);
+    EXPECT_EQ(chat_->num_peers, peers_before + 1);
 }
 
 TEST_F(GroupHandshake, DropsANewPeerWithTheWrongSignatureKey)
 {
-    const uint32_t peers_before = chat_->numpeers;
+    const uint32_t peers_before = chat_->num_peers;
 
     Extended_Public_Key joiner_pk;
     Extended_Secret_Key joiner_sk;
@@ -240,7 +240,7 @@ TEST_F(GroupHandshake, DropsANewPeerWithTheWrongSignatureKey)
         tox_iterate(tox_, nullptr);
     }
 
-    EXPECT_EQ(chat_->numpeers, peers_before);
+    EXPECT_EQ(chat_->num_peers, peers_before);
 }
 
 TEST_F(GroupHandshake, AcceptsAResponseFromAPeerWeAdded)
@@ -342,7 +342,7 @@ TEST_F(GroupHandshake, DropsPeerDiscoveredViaAnnounce)
     ASSERT_NE(alice_conn, nullptr);
     alice_conn->confirmed = true;
     alice_conn->handshaked = true;
-    const GC_Peer_Id alice_id = chat_->group[alice_number].peer_id;
+    const GC_Peer_Id alice_id = chat_->peers[alice_number].peer_id;
     ASSERT_EQ(gc_set_peer_role(tox_->m, chat_->group_number, alice_id, GR_MODERATOR), 0);
 
     // mallory is discovered via announce
@@ -579,9 +579,9 @@ protected:
 
 TEST_F(GroupInviteAccepted, IgnoresAFriendWeDidNotInvite)
 {
-    const uint32_t peers_before = chat_->numpeers;
+    const uint32_t peers_before = chat_->num_peers;
     EXPECT_FALSE(accept());
-    EXPECT_EQ(chat_->numpeers, peers_before);
+    EXPECT_EQ(chat_->num_peers, peers_before);
 }
 
 TEST_F(GroupInviteAccepted, IgnoresAFriendWeDidNotInviteToTheNextGroup)
@@ -600,7 +600,7 @@ TEST_F(GroupInviteAccepted, IgnoresAFriendWeDidNotInviteToTheNextGroup)
     ASSERT_EQ(new_group(), 0);
     ASSERT_TRUE(tox_group_get_chat_id(tox_, 0, data_, nullptr));
     EXPECT_FALSE(accept());
-    EXPECT_EQ(gc_get_group(tox_->m->group_handler, 0)->numpeers, 1);
+    EXPECT_EQ(gc_get_group(tox_->m->group_handler, 0)->num_peers, 1);
 }
 
 TEST_F(GroupInviteAccepted, KeepsTheInvitedPeerUntilItsAddressIsKnown)
@@ -608,16 +608,16 @@ TEST_F(GroupInviteAccepted, KeepsTheInvitedPeerUntilItsAddressIsKnown)
     // Record the invite the way tox_group_invite_friend does.
     chat_->saved_invites[0] = static_cast<int32_t>(friend_number_);
 
-    const uint32_t peers_before = chat_->numpeers;
+    const uint32_t peers_before = chat_->num_peers;
     accept();
-    ASSERT_EQ(chat_->numpeers, peers_before + 1);
+    ASSERT_EQ(chat_->num_peers, peers_before + 1);
 
     for (int i = 0; i < 5; ++i) {
         tox_iterate(tox_, nullptr);
     }
 
     // The peer stays until do_handshakes can get the friend's IP address.
-    ASSERT_EQ(chat_->numpeers, peers_before + 1);
+    ASSERT_EQ(chat_->num_peers, peers_before + 1);
     const GC_Connection *gconn = get_gc_connection(chat_, static_cast<int>(peers_before));
     ASSERT_NE(gconn, nullptr);
     EXPECT_FALSE(gconn->pending_delete);
@@ -864,7 +864,7 @@ TEST_F(GroupNewPeer, DoesNotHaveTheOldPasswordAsItsName)
     std::copy(name.begin(), name.end(), info.begin() + name_start);
     receive(alice_, info, GP_PEER_INFO_RESPONSE);
 
-    const GC_Peer &alice = chat_->group[alice_];
+    const GC_Peer &alice = chat_->peers[alice_];
     EXPECT_EQ(std::string(alice.nick, alice.nick + alice.nick_length), name);
 }
 
@@ -906,9 +906,9 @@ protected:
 
 TEST_F(GroupSyncFlood, IgnoresSyncResponsesItDidNotRequest)
 {
-    const uint32_t peers_before = chat_->numpeers;
+    const uint32_t peers_before = chat_->num_peers;
     send_sync_responses(256);
-    EXPECT_EQ(chat_->numpeers, peers_before);
+    EXPECT_EQ(chat_->num_peers, peers_before);
 }
 
 TEST_F(GroupSyncFlood, AcceptsAtMostThePeerLimitForOneRequest)
@@ -919,9 +919,9 @@ TEST_F(GroupSyncFlood, AcceptsAtMostThePeerLimitForOneRequest)
     gconn->confirmed = true;
     gconn->sync_requested = true;
 
-    const uint32_t peers_before = chat_->numpeers;
+    const uint32_t peers_before = chat_->num_peers;
     send_sync_responses(256);
-    EXPECT_EQ(chat_->numpeers - peers_before, chat_->shared_state.maxpeers);
+    EXPECT_EQ(chat_->num_peers - peers_before, chat_->shared_state.maxpeers);
 }
 
 TEST_F(GroupHandshake, CanJoinAGroupAgainRightAfterLeavingItWhileDisconnected)
@@ -1244,7 +1244,7 @@ protected:
     int set_role(int peer_number, Group_Role role)
     {
         return gc_set_peer_role(
-            tox_->m, chat_->group_number, chat_->group[peer_number].peer_id, role);
+            tox_->m, chat_->group_number, chat_->peers[peer_number].peer_id, role);
     }
 
     // Change our list as if we got it from Alice.
@@ -1913,7 +1913,7 @@ protected:
     bool connected() const
     {
         const GC_Chat *chat = gc_get_group(bob_->m->group_handler, 0);
-        for (uint32_t i = 1; chat != nullptr && i < chat->numpeers; ++i) {
+        for (uint32_t i = 1; chat != nullptr && i < chat->num_peers; ++i) {
             const GC_Connection *gconn = get_gc_connection(chat, i);
             if (gconn != nullptr && gconn->confirmed) {
                 return true;
@@ -2132,7 +2132,7 @@ protected:
         if (chat == nullptr) {
             return count;
         }
-        for (uint32_t peer = 1; peer < chat->numpeers; ++peer) {
+        for (uint32_t peer = 1; peer < chat->num_peers; ++peer) {
             const GC_Connection *gconn = get_gc_connection(chat, peer);
             if (gconn != nullptr && gconn->confirmed) {
                 ++count;
@@ -2379,7 +2379,7 @@ protected:
             = get_peer_number_of_enc_pk(&chat(0), chat(i).self_public_key.enc, true);
         ASSERT_GT(peer_number, 0);
         ASSERT_EQ(
-            gc_set_peer_role(toxes_[0]->m, 0, chat(0).group[peer_number].peer_id, GR_OBSERVER), 0);
+            gc_set_peer_role(toxes_[0]->m, 0, chat(0).peers[peer_number].peer_id, GR_OBSERVER), 0);
         run_until([]() { return false; }, 3000);
     }
 
@@ -2436,7 +2436,7 @@ TEST_F(GroupTopic, IsNotTakenFromPeersWhoCanNotSetIt)
     ASSERT_TRUE(create_extended_keypair(&public_key, &secret_key, observer.rng));
     memcpy(observer.self_public_key.sig, public_key.sig, sizeof(public_key.sig));
     memcpy(observer.secrets->self_secret_key.sig, secret_key.sig, sizeof(secret_key.sig));
-    observer.group[0].role = GR_USER;
+    observer.peers[0].role = GR_USER;
     set_topic(3, "observer");
     run_until([]() { return false; }, 1000);
     for (uint32_t i = 0; i < 3; ++i) {
@@ -2490,7 +2490,7 @@ TEST_F(GroupTopic, IsReplacedIfAnObserverSetIt)
     set_topic(1, "ours");
     make_observer(3);
     // They set it before they know that they're an observer.
-    chat(3).group[0].role = GR_USER;
+    chat(3).peers[0].role = GR_USER;
     set_topic(3, "theirs");
     EXPECT_TRUE(run_until([&]() { return topic(3) == "ours"; }, 30000));
     EXPECT_EQ(topic(0), "ours");
@@ -2829,7 +2829,7 @@ TEST_F(GroupReconnect, FindsNobodyWhileDisconnected)
 {
     ASSERT_TRUE(tox_group_disconnect(members_[2], 0, nullptr));
     run_for(60000);
-    EXPECT_EQ(chat(members_[2])->numpeers, 1);
+    EXPECT_EQ(chat(members_[2])->num_peers, 1);
 }
 
 // Member 0 sends requests to member 2, but gives up before they reconnect.

@@ -1,0 +1,39 @@
+c-toxcore/toxav/toxav.c: (*toxav->calls->next)->work_buffer[0].buf may point to freed memory when handle_rtp_packet returns
+c-toxcore/toxav/toxav.c: av->calls->audio->encoder may point to freed memory when tox_av_audio_send_frame returns
+c-toxcore/toxav/toxav.c: av->calls->audio_rtp->work_buffer_list->work_buffer[0].buf may point to freed memory when tox_av_receive_packet returns
+c-toxcore/toxav/toxav.c: av->calls->next->audio_rtp->work_buffer_list->work_buffer[0].buf may point to freed memory when tox_av_receive_packet returns
+c-toxcore/toxav/toxav.c: av->calls->next->video_rtp->work_buffer_list->work_buffer[0].buf may point to freed memory when tox_av_receive_packet returns
+c-toxcore/toxav/toxav.c: av->calls->video_rtp->work_buffer_list->work_buffer[0].buf may point to freed memory when tox_av_receive_packet returns
+c-toxcore/toxav/toxav.c: av->msi->calls may point to freed memory when tox_av_receive_packet returns
+c-toxcore/toxav/toxav.c: av->msi->calls->next->session->user_data->calls->next may point to freed memory when tox_av_friend_connection_status returns
+c-toxcore/toxav/toxav.c: av->msi->calls->next->session->user_data->calls->next may point to freed memory when tox_av_receive_packet returns
+c-toxcore/toxav/toxav.c: av->msi->calls->prev->next may point to freed memory when tox_av_receive_packet returns
+c-toxcore/toxav/toxav.c: cast between incompatible types
+c-toxcore/toxav/toxav.c: toxav->msi->calls->prev->next may point to freed memory when handle_msi_packet returns
+c-toxcore/toxav/toxav_compat.c: argument 5 of tox_av_video_send_frame may have fewer elements than it needs: it's known to have 0, and it may need 4294836225
+c-toxcore/toxav/toxav_compat.c: tox_get_av_object(tox) is a client's object, but legacy_connection_status takes it for a ToxAV
+c-toxcore/toxav/toxav_compat.c: tox_get_av_object(tox) is a client's object, but legacy_handle_packet takes it for a ToxAV
+c-toxcore/toxav/video.c: argument 1 of copy_plane may have fewer elements than it needs: its size isn't known, and it may need 18446744073709584383
+c-toxcore/toxav/video.c: argument 1 of copy_plane may have fewer elements than it needs: its size isn't known, and it may need 18446744073709584383
+c-toxcore/toxav/video.c: argument 1 of copy_plane may have fewer elements than it needs: its size isn't known, and it may need 18446744073709617150
+c-toxcore/toxav/video.c: argument 5 of copy_plane may have fewer elements than it needs: it's known to have 1, and it may need 4294803457
+c-toxcore/toxav/video.c: argument 5 of copy_plane may have fewer elements than it needs: it's known to have 1, and it may need 4294803457
+c-toxcore/toxav/video.c: col may be out of bounds of line: it can be from 1 to 65534, and buffer size is unknown
+c-toxcore/toxav/video.c: dst_stride may be negative where it's converted to size_t, which changes it: it can be as low as -2147483648
+c-toxcore/toxav/video.c: src_width - 1 may be out of bounds of line: it can be from 0 to 65533, and buffer size is unknown
+c-toxcore/toxcore/tox_events.c: tox->toxav_object->av->calls->next->audio_rtp->work_buffer_list->work_buffer->buf may point to freed memory where tox_events_handle_friend_lossless_packet_dispatch uses it
+c-toxcore/toxcore/tox_events.c: tox->toxav_object->av->calls->next->audio_rtp->work_buffer_list->work_buffer->buf may point to freed memory where tox_events_handle_friend_lossy_packet_dispatch uses it
+c-toxcore/toxcore/tox_events.c: tox->toxav_object->av->calls->next->audio_rtp->work_buffer_list->work_buffer[*].buf may point to freed memory where tox_events_handle_friend_lossless_packet_dispatch uses it
+c-toxcore/toxcore/tox_events.c: tox->toxav_object->av->calls->next->audio_rtp->work_buffer_list->work_buffer[*].buf may point to freed memory where tox_events_handle_friend_lossy_packet_dispatch uses it
+c-toxcore/toxcore/tox_events.c: tox->toxav_object->av->calls->next->audio_rtp->work_buffer_list->work_buffer[2].buf may point to freed memory where tox_events_handle_friend_lossless_packet_dispatch uses it
+c-toxcore/toxcore/tox_events.c: tox->toxav_object->av->calls->next->audio_rtp->work_buffer_list->work_buffer[2].buf may point to freed memory where tox_events_handle_friend_lossy_packet_dispatch uses it
+c-toxcore/toxcore/tox_events.c: tox->toxav_object->av->calls->next->video_rtp->work_buffer_list->work_buffer->buf may point to freed memory where tox_events_handle_friend_lossless_packet_dispatch uses it
+c-toxcore/toxcore/tox_events.c: tox->toxav_object->av->calls->next->video_rtp->work_buffer_list->work_buffer->buf may point to freed memory where tox_events_handle_friend_lossy_packet_dispatch uses it
+c-toxcore/toxcore/tox_events.c: tox->toxav_object->av->calls->next->video_rtp->work_buffer_list->work_buffer[*].buf may point to freed memory where tox_events_handle_friend_lossless_packet_dispatch uses it
+c-toxcore/toxcore/tox_events.c: tox->toxav_object->av->calls->next->video_rtp->work_buffer_list->work_buffer[*].buf may point to freed memory where tox_events_handle_friend_lossy_packet_dispatch uses it
+c-toxcore/toxcore/tox_events.c: tox->toxav_object->av->calls->next->video_rtp->work_buffer_list->work_buffer[2].buf may point to freed memory where tox_events_handle_friend_lossless_packet_dispatch uses it
+c-toxcore/toxcore/tox_events.c: tox->toxav_object->av->calls->next->video_rtp->work_buffer_list->work_buffer[2].buf may point to freed memory where tox_events_handle_friend_lossy_packet_dispatch uses it
+c-toxcore/toxcore/tox_events.c: tox->toxav_object->av->msi->calls may point to freed memory where tox_events_handle_friend_connection_status_dispatch uses it
+c-toxcore/toxcore/tox_events.c: tox->toxav_object->av->msi->calls may point to freed memory where tox_events_handle_friend_lossless_packet_dispatch uses it
+c-toxcore/toxcore/tox_events.c: tox->toxav_object->av->msi->calls may point to freed memory where tox_events_handle_friend_lossy_packet_dispatch uses it
+c-toxcore/toxcore/tox_machine.c: previous may be null where it's dereferenced

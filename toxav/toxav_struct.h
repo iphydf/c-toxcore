@@ -62,11 +62,11 @@ struct ToxAVCall {
 /** Decode time statistics */
 typedef struct DecodeTimeStats {
     /** Measure count */
-    int32_t count;
+    uint32_t count;
     /** Last cycle total */
-    int32_t total;
+    uint64_t total;
     /** Average decoding time in ms */
-    int32_t average;
+    uint32_t average;
 
     /** Calculated iteration interval */
     uint32_t interval;
@@ -97,7 +97,7 @@ struct Tox_Av {
     void *_Nullable send_lossless_user_data;
 
     /**
-     * The connected friends, in ascending order.
+     * The numbers of the connected friends, in no particular order.
      *
      * @guarded_by mutex
      */

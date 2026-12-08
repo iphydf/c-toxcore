@@ -32,6 +32,7 @@
 
 namespace tox::test {
 
+class FakeEvent;
 class SimulatedNode;
 
 struct LogMetadata {
@@ -227,6 +228,8 @@ private:
     std::unique_ptr<FakeNetworkStack> network_;
     std::unique_ptr<FakeRandom> random_;
     std::unique_ptr<FakeMemory> memory_;
+    // One for each Tox that this node created
+    std::vector<std::unique_ptr<FakeEvent>> events_;
 
     // C-compatible views (must stay valid for the lifetime of Tox)
 public:

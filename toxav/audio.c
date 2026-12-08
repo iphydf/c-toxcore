@@ -25,24 +25,24 @@ struct ACSession {
     const Logger *_Nonnull log;
 
     /* encoding */
-    OpusEncoder *_Nullable encoder;
+    OpusEncoder *_Nonnull encoder;
     uint32_t le_sample_rate; /* Last encoder sample rate */
     uint8_t le_channel_count; /* Last encoder channel count */
     uint32_t le_bit_rate; /* Last encoder bit rate */
 
     /* decoding */
-    OpusDecoder *_Nullable decoder;
+    OpusDecoder *_Nonnull decoder;
     uint8_t lp_channel_count; /* Last packet channel count */
     uint32_t lp_sampling_rate; /* Last packet sample rate */
     uint32_t lp_frame_duration; /* Last packet frame duration */
     uint32_t ld_sample_rate; /* Last decoder sample rate */
     uint8_t ld_channel_count; /* Last decoder channel count */
     uint64_t ldrts; /* Last decoder reconfiguration time stamp */
-    void *_Nullable j_buf;
+    struct JitterBuffer *_Nonnull j_buf;
 
     pthread_mutex_t queue_mutex[1];
 
-    int16_t *_Nullable decode_buffer;
+    int16_t *_Nonnull decode_buffer;
 
     uint32_t friend_number;
     /* Audio frame receive callback */
@@ -51,15 +51,14 @@ struct ACSession {
 };
 
 
-static struct JitterBuffer *_Nullable jbuf_new(uint32_t capacity);
+static struct JitterBuffer *_Nullable jbuf_new(void);
 static void jbuf_clear(struct JitterBuffer *_Nonnull q);
 static void jbuf_free(struct JitterBuffer *_Nullable q);
-static int jbuf_write(const Logger *_Nonnull log, struct JitterBuffer *_Nonnull q, struct RTPMessage *_Nonnull m);
+static bool jbuf_write(const Logger *_Nonnull log, struct JitterBuffer *_Nonnull q, struct RTPMessage *_Nonnull m);
 static struct RTPMessage *_Nullable jbuf_read(struct JitterBuffer *_Nonnull q, int *_Nonnull success);
 static OpusEncoder *_Nullable create_audio_encoder(const Logger *_Nonnull log, uint32_t bit_rate, uint32_t sampling_rate,
         uint8_t channel_count);
-static bool reconfigure_audio_encoder(const Logger *_Nonnull log, OpusEncoder *_Nonnull *_Nonnull e, uint32_t new_br, uint32_t new_sr,
-                                      uint8_t new_ch, uint32_t *_Nonnull old_br, uint32_t *_Nonnull old_sr, uint8_t *_Nonnull old_ch);
+static bool reconfigure_audio_encoder(ACSession *_Nonnull ac, uint32_t bit_rate, uint32_t sampling_rate, uint8_t channels);
 static bool reconfigure_audio_decoder(ACSession *_Nonnull ac, uint32_t sampling_rate, uint8_t channels);
 
 
@@ -74,44 +73,42 @@ ACSession *ac_new(Mono_Time *mono_time, const Logger *log, uint32_t friend_numbe
         return nullptr;
     }
 
-    if (create_recursive_mutex(ac->queue_mutex) != 0) {
-        LOGGER_WARNING(log, "Failed to create recursive mutex!");
+    int status;
+    OpusDecoder *decoder = opus_decoder_create(AUDIO_DECODER_START_SAMPLE_RATE, AUDIO_DECODER_START_CHANNEL_COUNT, &status);
+
+    if (status != OPUS_OK) {
+        LOGGER_ERROR(log, "Error while starting audio decoder: %s", opus_strerror(status));
+    }
+
+    /* Initialize encoders with default values */
+    OpusEncoder *encoder = create_audio_encoder(log, AUDIO_START_BITRATE, AUDIO_START_SAMPLE_RATE, AUDIO_START_CHANNEL_COUNT);
+    struct JitterBuffer *j_buf = jbuf_new();
+    int16_t *decode_buffer = (int16_t *)malloc(AUDIO_MAX_BUFFER_SIZE_PCM16 * AUDIO_MAX_CHANNEL_COUNT * sizeof(int16_t));
+
+    if (decoder == nullptr || encoder == nullptr || j_buf == nullptr || decode_buffer == nullptr
+            || create_recursive_mutex(ac->queue_mutex) != 0) {
+        LOGGER_ERROR(log, "Failed to create the audio session");
+
+        if (decoder != nullptr) {
+            opus_decoder_destroy(decoder);
+        }
+
+        if (encoder != nullptr) {
+            opus_encoder_destroy(encoder);
+        }
+
+        jbuf_free(j_buf);
+        free(decode_buffer);
         free(ac);
         return nullptr;
     }
 
-    int status;
-    ac->decoder = opus_decoder_create(AUDIO_DECODER_START_SAMPLE_RATE, AUDIO_DECODER_START_CHANNEL_COUNT, &status);
-
-    if (status != OPUS_OK) {
-        LOGGER_ERROR(log, "Error while starting audio decoder: %s", opus_strerror(status));
-        goto BASE_CLEANUP;
-    }
-
-    ac->j_buf = jbuf_new(AUDIO_JITTERBUFFER_COUNT);
-
-    if (ac->j_buf == nullptr) {
-        LOGGER_WARNING(log, "Jitter buffer creaton failed!");
-        opus_decoder_destroy(ac->decoder);
-        goto BASE_CLEANUP;
-    }
-
     ac->mono_time = mono_time;
     ac->log = log;
-
-    ac->decode_buffer = (int16_t *)malloc(AUDIO_MAX_BUFFER_SIZE_PCM16 * AUDIO_MAX_CHANNEL_COUNT * sizeof(int16_t));
-
-    if (ac->decode_buffer == nullptr) {
-        LOGGER_ERROR(log, "Failed to allocate memory for audio buffer");
-        goto DECODER_CLEANUP;
-    }
-
-    /* Initialize encoders with default values */
-    ac->encoder = create_audio_encoder(log, AUDIO_START_BITRATE, AUDIO_START_SAMPLE_RATE, AUDIO_START_CHANNEL_COUNT);
-
-    if (ac->encoder == nullptr) {
-        goto DECODER_CLEANUP;
-    }
+    ac->decoder = decoder;
+    ac->encoder = encoder;
+    ac->j_buf = j_buf;
+    ac->decode_buffer = decode_buffer;
 
     ac->le_bit_rate = AUDIO_START_BITRATE;
     ac->le_sample_rate = AUDIO_START_SAMPLE_RATE;
@@ -132,15 +129,6 @@ ACSession *ac_new(Mono_Time *mono_time, const Logger *log, uint32_t friend_numbe
     ac->user_data = user_data;
 
     return ac;
-
-DECODER_CLEANUP:
-    free(ac->decode_buffer);
-    opus_decoder_destroy(ac->decoder);
-    jbuf_free((struct JitterBuffer *)ac->j_buf);
-BASE_CLEANUP:
-    pthread_mutex_destroy(ac->queue_mutex);
-    free(ac);
-    return nullptr;
 }
 
 void ac_kill(ACSession *ac)
@@ -151,7 +139,7 @@ void ac_kill(ACSession *ac)
 
     opus_encoder_destroy(ac->encoder);
     opus_decoder_destroy(ac->decoder);
-    jbuf_free((struct JitterBuffer *)ac->j_buf);
+    jbuf_free(ac->j_buf);
     free(ac->decode_buffer);
 
     pthread_mutex_destroy(ac->queue_mutex);
@@ -166,8 +154,8 @@ static bool prepare_audio_decoder(ACSession *_Nonnull ac, const struct RTPMessag
     const uint8_t *msg_data = rtp_message_data(msg);
     const uint32_t msg_length = rtp_message_len(msg);
 
-    if (msg_length <= 4) {
-        LOGGER_WARNING(ac->log, "Packet too short: %u", msg_length);
+    if (msg_length <= 4 || msg_length > rtp_message_data_size(msg)) {
+        LOGGER_WARNING(ac->log, "Invalid packet length: %u", msg_length);
         return false;
     }
 
@@ -248,6 +236,42 @@ static void decode_lost_packet(ACSession *_Nonnull ac, const struct RTPMessage *
     handle_decoded_audio(ac, opus_decode(ac->decoder, data, length, ac->decode_buffer, fs, 1));
 }
 
+/**
+ * Take the next message out of the queue and pass its audio to the client.
+ *
+ * @param lost Whether the message before this one got lost. This one contains it
+ *   in a lower quality.
+ *
+ * @retval false if there's nothing to play yet.
+ */
+static bool ac_play_next(ACSession *_Nonnull ac, bool *_Nonnull lost)
+{
+    int status = 0;
+
+    pthread_mutex_lock(ac->queue_mutex);
+    struct RTPMessage *msg = jbuf_read(ac->j_buf, &status);
+    pthread_mutex_unlock(ac->queue_mutex);
+
+    if (msg == nullptr && status != 2 && !*lost) {
+        return false;
+    }
+
+    const bool valid = msg != nullptr && prepare_audio_decoder(ac, msg);
+
+    if (*lost) {
+        decode_lost_packet(ac, valid ? msg : nullptr);
+    }
+
+    if (valid) {
+        decode_packet(ac, msg);
+    }
+
+    free(msg);
+    *lost = status == 2;
+
+    return true;
+}
+
 void ac_iterate(ACSession *ac)
 {
     if (ac == nullptr) {
@@ -256,37 +280,12 @@ void ac_iterate(ACSession *ac)
 
     /* TODO: fix this and jitter buffering */
 
-    bool lost = false;  // whether the packet before this one got lost
+    bool lost = false;
+    bool playing = true;
 
-    pthread_mutex_lock(ac->queue_mutex);
-
-    while (true) {
-        int rc = 0;
-        struct RTPMessage *msg = jbuf_read((struct JitterBuffer *)ac->j_buf, &rc);
-
-        if (msg == nullptr && rc != 2 && !lost) {
-            break;
-        }
-
-        pthread_mutex_unlock(ac->queue_mutex);
-
-        const bool valid = msg != nullptr && prepare_audio_decoder(ac, msg);
-
-        if (lost) {
-            decode_lost_packet(ac, valid ? msg : nullptr);
-        }
-
-        if (valid) {
-            decode_packet(ac, msg);
-        }
-
-        free(msg);
-        lost = rc == 2;
-
-        pthread_mutex_lock(ac->queue_mutex);
+    while (playing) {
+        playing = ac_play_next(ac, &lost);
     }
-
-    pthread_mutex_unlock(ac->queue_mutex);
 }
 
 int ac_queue_message(const Mono_Time *mono_time, void *cs, struct RTPMessage *msg)
@@ -311,12 +310,11 @@ int ac_queue_message(const Mono_Time *mono_time, void *cs, struct RTPMessage *ms
     }
 
     pthread_mutex_lock(ac->queue_mutex);
-    const int rc = jbuf_write(ac->log, (struct JitterBuffer *)ac->j_buf, msg);
+    const bool queued = jbuf_write(ac->log, ac->j_buf, msg);
     pthread_mutex_unlock(ac->queue_mutex);
 
-    if (rc == -1) {
+    if (!queued) {
         LOGGER_WARNING(ac->log, "Could not queue the message!");
-        free(msg);
         return -1;
     }
 
@@ -325,12 +323,7 @@ int ac_queue_message(const Mono_Time *mono_time, void *cs, struct RTPMessage *ms
 
 int ac_reconfigure_encoder(ACSession *ac, uint32_t bit_rate, uint32_t sampling_rate, uint8_t channels)
 {
-    if (ac == nullptr || !reconfigure_audio_encoder(
-                ac->log, &ac->encoder, bit_rate,
-                sampling_rate, channels,
-                &ac->le_bit_rate,
-                &ac->le_sample_rate,
-                &ac->le_channel_count)) {
+    if (ac == nullptr || !reconfigure_audio_encoder(ac, bit_rate, sampling_rate, channels)) {
         return -1;
     }
 
@@ -353,47 +346,32 @@ int ac_encode(ACSession *ac, const int16_t *pcm, size_t sample_count, uint8_t *d
     return vrc;
 }
 
+/**
+ * The number of messages the jitter buffer has room for. This is a power of 2,
+ * so that sequence numbers can wrap around, and more than 4 times
+ * `AUDIO_JITTERBUFFER_COUNT`.
+ */
+#define AUDIO_JITTERBUFFER_SIZE 16
+
 struct JitterBuffer {
-    struct RTPMessage *_Nullable *_Nonnull queue;
-    uint32_t size;
-    uint32_t capacity;
+    struct RTPMessage *_Nullable queue[AUDIO_JITTERBUFFER_SIZE];
     uint16_t bottom;
     uint16_t top;
 };
 
-static struct JitterBuffer *jbuf_new(uint32_t capacity)
+static struct JitterBuffer *jbuf_new(void)
 {
-    unsigned int size = 1;
-
-    while (size <= (capacity * 4)) {
-        size *= 2;
-    }
-
-    struct JitterBuffer *q = (struct JitterBuffer *)calloc(1, sizeof(struct JitterBuffer));
-
-    if (q == nullptr) {
-        return nullptr;
-    }
-
-    q->queue = (struct RTPMessage **)calloc(size, sizeof(struct RTPMessage *));
-
-    if (q->queue == nullptr) {
-        free(q);
-        return nullptr;
-    }
-
-    q->size = size;
-    q->capacity = capacity;
-    return q;
+    return (struct JitterBuffer *)calloc(1, sizeof(struct JitterBuffer));
 }
 
 static void jbuf_clear(struct JitterBuffer *q)
 {
-    while (q->bottom != q->top) {
-        free(q->queue[q->bottom % q->size]);
-        q->queue[q->bottom % q->size] = nullptr;
-        ++q->bottom;
+    for (uint32_t i = 0; i < AUDIO_JITTERBUFFER_SIZE; ++i) {
+        free(q->queue[i]);
+        q->queue[i] = nullptr;
     }
+
+    q->bottom = q->top;
 }
 
 static void jbuf_free(struct JitterBuffer *q)
@@ -403,38 +381,40 @@ static void jbuf_free(struct JitterBuffer *q)
     }
 
     jbuf_clear(q);
-    free(q->queue);
     free(q);
 }
 
-/*
- * if -1 is returned the RTPMessage m needs to be free'd by the caller
- * if  0 is returned the RTPMessage m is stored in the ringbuffer and must NOT be freed by the caller
+/**
+ * Take ownership of the message, and store it if there's room for it.
+ *
+ * @retval false if it's too old or its place is taken. The message is freed then.
  */
-static int jbuf_write(const Logger *log, struct JitterBuffer *q, struct RTPMessage *m)
+static bool jbuf_write(const Logger *log, struct JitterBuffer *q, struct RTPMessage *m)
 {
     const uint16_t sequnum = rtp_message_sequnum(m);
 
-    const unsigned int num = sequnum % q->size;
+    const unsigned int num = sequnum % AUDIO_JITTERBUFFER_SIZE;
 
     const int16_t diff = (int16_t)(sequnum - q->bottom);
 
     if (diff < 0) {
-        return -1;
+        free(m);
+        return false;
     }
 
-    if (diff > (int32_t)q->size) {
+    if (diff > AUDIO_JITTERBUFFER_SIZE) {
         LOGGER_DEBUG(log, "Clearing filled jitter buffer: %p", (void *)q);
 
         jbuf_clear(q);
-        q->bottom = sequnum - q->capacity;
+        q->bottom = (uint16_t)(sequnum - AUDIO_JITTERBUFFER_COUNT);
         q->queue[num] = m;
         q->top = sequnum + 1;
-        return 0;
+        return true;
     }
 
     if (q->queue[num] != nullptr) {
-        return -1;
+        free(m);
+        return false;
     }
 
     q->queue[num] = m;
@@ -443,7 +423,7 @@ static int jbuf_write(const Logger *log, struct JitterBuffer *q, struct RTPMessa
         q->top = sequnum + 1;
     }
 
-    return 0;
+    return true;
 }
 
 static struct RTPMessage *jbuf_read(struct JitterBuffer *q, int *success)
@@ -453,7 +433,7 @@ static struct RTPMessage *jbuf_read(struct JitterBuffer *q, int *success)
         return nullptr;
     }
 
-    const unsigned int num = q->bottom % q->size;
+    const unsigned int num = q->bottom % AUDIO_JITTERBUFFER_SIZE;
 
     if (q->queue[num] != nullptr) {
         struct RTPMessage *ret = q->queue[num];
@@ -463,7 +443,7 @@ static struct RTPMessage *jbuf_read(struct JitterBuffer *q, int *success)
         return ret;
     }
 
-    if ((uint16_t)(q->top - q->bottom) > q->capacity) {
+    if ((uint16_t)(q->top - q->bottom) > AUDIO_JITTERBUFFER_COUNT) {
         ++q->bottom;
         *success = 2;
         return nullptr;
@@ -577,35 +557,34 @@ FAILURE:
     return nullptr;
 }
 
-static bool reconfigure_audio_encoder(const Logger *log, OpusEncoder **e, uint32_t new_br, uint32_t new_sr,
-                                      uint8_t new_ch, uint32_t *old_br, uint32_t *old_sr, uint8_t *old_ch)
+static bool reconfigure_audio_encoder(ACSession *ac, uint32_t bit_rate, uint32_t sampling_rate, uint8_t channels)
 {
     /* Values are checked in toxav.c */
-    if (*old_sr != new_sr || *old_ch != new_ch) {
-        OpusEncoder *new_encoder = create_audio_encoder(log, new_br, new_sr, new_ch);
+    if (ac->le_sample_rate != sampling_rate || ac->le_channel_count != channels) {
+        OpusEncoder *new_encoder = create_audio_encoder(ac->log, bit_rate, sampling_rate, channels);
 
         if (new_encoder == nullptr) {
             return false;
         }
 
-        opus_encoder_destroy(*e);
-        *e = new_encoder;
-    } else if (*old_br == new_br) {
+        opus_encoder_destroy(ac->encoder);
+        ac->encoder = new_encoder;
+    } else if (ac->le_bit_rate == bit_rate) {
         return true; /* Nothing changed */
     }
 
-    const int status = opus_encoder_ctl(*e, OPUS_SET_BITRATE(new_br));
+    const int status = opus_encoder_ctl(ac->encoder, OPUS_SET_BITRATE(bit_rate));
 
     if (status != OPUS_OK) {
-        LOGGER_ERROR(log, "Error while setting encoder ctl: %s", opus_strerror(status));
+        LOGGER_ERROR(ac->log, "Error while setting encoder ctl: %s", opus_strerror(status));
         return false;
     }
 
-    *old_br = new_br;
-    *old_sr = new_sr;
-    *old_ch = new_ch;
+    ac->le_bit_rate = bit_rate;
+    ac->le_sample_rate = sampling_rate;
+    ac->le_channel_count = channels;
 
-    LOGGER_DEBUG(log, "Reconfigured audio encoder br: %u sr: %u cc:%d", new_br, new_sr, new_ch);
+    LOGGER_DEBUG(ac->log, "Reconfigured audio encoder br: %u sr: %u cc:%d", bit_rate, sampling_rate, channels);
     return true;
 }
 
@@ -619,7 +598,7 @@ static bool reconfigure_audio_decoder(ACSession *ac, uint32_t sampling_rate, uin
         int status;
         OpusDecoder *new_dec = opus_decoder_create(sampling_rate, channels, &status);
 
-        if (status != OPUS_OK) {
+        if (new_dec == nullptr) {
             LOGGER_ERROR(ac->log, "Error while starting audio decoder(%u %u): %s", sampling_rate, channels, opus_strerror(status));
             return false;
         }
