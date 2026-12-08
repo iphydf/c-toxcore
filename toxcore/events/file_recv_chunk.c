@@ -150,7 +150,7 @@ static bool tox_event_file_recv_chunk_unpack_into(Tox_Event_File_Recv_Chunk *_No
 
 const Tox_Event_File_Recv_Chunk *tox_event_get_file_recv_chunk(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_FILE_RECV_CHUNK ? event->data.file_recv_chunk : nullptr;
+    return event->type == TOX_EVENT_TYPE_FILE_RECV_CHUNK ? event->data.file_recv_chunk : nullptr;
 }
 
 Tox_Event_File_Recv_Chunk *tox_event_file_recv_chunk_new(const Memory *mem)
@@ -182,7 +182,7 @@ static void tox_events_add_file_recv_chunk(Tox_Events_State *_Nonnull state, Tox
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_FILE_RECV_CHUNK;
+    event.type = TOX_EVENT_TYPE_FILE_RECV_CHUNK;
     event.data.file_recv_chunk = file_recv_chunk;
 
     if (!tox_events_add(state->events, &event)) {
@@ -195,14 +195,19 @@ bool tox_event_file_recv_chunk_unpack(
     Tox_Event_File_Recv_Chunk **event, Bin_Unpack *bu, const Memory *mem)
 {
     assert(event != nullptr);
-    assert(*event == nullptr);
-    *event = tox_event_file_recv_chunk_new(mem);
+    Tox_Event_File_Recv_Chunk *const unpacked = tox_event_file_recv_chunk_new(mem);
 
-    if (*event == nullptr) {
+    if (unpacked == nullptr) {
         return false;
     }
 
-    return tox_event_file_recv_chunk_unpack_into(*event, bu);
+    if (!tox_event_file_recv_chunk_unpack_into(unpacked, bu)) {
+        tox_event_file_recv_chunk_free(unpacked, mem);
+        return false;
+    }
+
+    *event = unpacked;
+    return true;
 }
 
 /*****************************************************
@@ -239,11 +244,13 @@ void tox_events_handle_file_recv_chunk(
 
 void tox_events_handle_file_recv_chunk_dispatch(Tox *tox, const Tox_Event_File_Recv_Chunk *event, void *user_data)
 {
-    if (tox->file_recv_chunk_callback == nullptr) {
+    tox_file_recv_chunk_cb *const callback = tox->file_recv_chunk_callback;
+
+    if (callback == nullptr) {
         return;
     }
 
     tox_unlock(tox);
-    tox->file_recv_chunk_callback(tox, event->friend_number, event->file_number, event->position, event->data, event->data_length, user_data);
+    callback(tox, event->friend_number, event->file_number, event->position, event->data, event->data_length, user_data);
     tox_lock(tox);
 }

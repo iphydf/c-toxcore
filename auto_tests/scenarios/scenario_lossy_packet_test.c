@@ -11,7 +11,7 @@ static void alice_script(ToxNode *self, void *ctx)
     WAIT_UNTIL(tox_node_is_self_connected(self));
     WAIT_UNTIL(tox_node_is_friend_connected(self, 0));
 
-    const size_t packet_size = tox_max_custom_packet_size();
+    const size_t packet_size = tox_max_custom_packet_length();
     uint8_t *packet = (uint8_t *)malloc(packet_size);
     memset(packet, LOSSY_PACKET_FILLER, packet_size);
 
@@ -26,7 +26,7 @@ static void bob_script(ToxNode *self, void *ctx)
     WAIT_UNTIL(tox_node_is_friend_connected(self, 0));
 
     tox_node_log(self, "Waiting for lossy packet from Alice...");
-    WAIT_FOR_EVENT(TOX_EVENT_FRIEND_LOSSY_PACKET);
+    WAIT_FOR_EVENT(TOX_EVENT_TYPE_FRIEND_LOSSY_PACKET);
     tox_node_log(self, "Received lossy packet from Alice!");
 }
 

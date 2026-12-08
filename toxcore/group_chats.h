@@ -144,8 +144,8 @@ int get_peer_number_of_enc_pk(const GC_Chat *_Nonnull chat, const uint8_t *_Nonn
  * Return -3 if encryption fails.
  */
 int group_packet_wrap(
-    const Logger *_Nonnull log, const Memory *_Nonnull mem, const Random *_Nonnull rng, const uint8_t *_Nonnull self_pk, const uint8_t *_Nonnull shared_key, uint8_t *_Nonnull packet,
-    uint16_t packet_size, const uint8_t *_Nullable data, uint16_t length, uint64_t message_id,
+    const Logger *_Nonnull log, const Memory *_Nonnull mem, const Random *_Nonnull rng, const uint8_t *_Nonnull self_pk, const uint8_t shared_key[_Nonnull CRYPTO_SHARED_KEY_SIZE],
+    uint8_t *_Nonnull packet, uint16_t packet_size, const uint8_t *_Nullable data, uint16_t length, uint64_t message_id,
     uint8_t gp_packet_type, Net_Packet_Type net_packet_type);
 /** @brief Returns the size of a wrapped/encrypted packet with a plain size of `length`.
  *
@@ -223,39 +223,35 @@ int gc_set_ignore(const GC_Chat *_Nonnull chat, GC_Peer_Id peer_id, bool ignore)
  * Returns -4 if the packet fails
  */
 int gc_set_topic(GC_Chat *_Nonnull chat, const uint8_t *_Nullable topic, uint16_t length);
-/** @brief Copies the group topic to `topic`. If topic is null this function has no effect.
+/** @brief Copies the group topic into `topic`, which has `topic_size` bytes of room.
  *
- * Call `gc_get_topic_size` to determine the allocation size for the `topic` parameter.
+ * It's the topic the last topic callback gave.
  *
- * The data written to `topic` is equal to the data received by the last topic callback.
+ * @retval false if it doesn't fit.
  */
-void gc_get_topic(const GC_Chat *_Nonnull chat, uint8_t *_Nullable topic);
+bool gc_get_topic(const GC_Chat *_Nonnull chat, uint8_t topic[_Nullable], uint32_t topic_size);
 /** @brief Returns the topic length.
  *
  * The return value is equal to the `length` agument received by the last topic callback.
  */
 uint16_t gc_get_topic_size(const GC_Chat *_Nonnull chat);
 
-/** @brief Copies group name to `group_name`. If `group_name` is null this function has no effect.
+/** @brief Copies the group name into `group_name`, which has `group_name_size` bytes of room.
  *
- * Call `gc_get_group_name_size` to determine the allocation size for the `group_name`
- * parameter.
+ * @retval false if it doesn't fit.
  */
-void gc_get_group_name(const GC_Chat *_Nonnull chat, uint8_t *_Nullable group_name);
+bool gc_get_group_name(const GC_Chat *_Nonnull chat, uint8_t group_name[_Nullable], uint32_t group_name_size);
 
 /** @brief Returns the group name length. */
 uint16_t gc_get_group_name_size(const GC_Chat *_Nonnull chat);
 
-/** @brief Copies the group password to password.
+/** @brief Copies the group password into `password`, which has `password_size` bytes of room.
  *
- * If password is null this function has no effect.
+ * It's the password the last password callback gave.
  *
- * Call the `gc_get_password_size` function to determine the allocation size for
- * the `password` buffer.
- *
- * The data received is equal to the data received by the last password callback.
+ * @retval false if it doesn't fit.
  */
-void gc_get_password(const GC_Chat *_Nonnull chat, uint8_t *_Nullable password);
+bool gc_get_password(const GC_Chat *_Nonnull chat, uint8_t password[_Nullable], uint32_t password_size);
 
 /** @brief Returns the group password length. */
 uint16_t gc_get_password_size(const GC_Chat *_Nonnull chat);
@@ -297,11 +293,11 @@ uint16_t gc_get_max_peers(const GC_Chat *_Nonnull chat);
  */
 int gc_set_self_nick(const Messenger *_Nonnull m, int group_number, const uint8_t *_Nullable nick, uint16_t length);
 
-/** @brief Copies your own name to `nick`.
+/** @brief Copies your own name into `nick`, which has `nick_size` bytes of room.
  *
- * If `nick` is null this function has no effect.
+ * @retval false if it doesn't fit.
  */
-void gc_get_self_nick(const GC_Chat *_Nonnull chat, uint8_t *_Nullable nick);
+bool gc_get_self_nick(const GC_Chat *_Nonnull chat, uint8_t nick[_Nullable], uint32_t nick_size);
 
 /** @brief Return your own nick length.
  *
@@ -327,16 +323,15 @@ GC_Peer_Id gc_get_self_peer_id(const GC_Chat *_Nonnull chat);
  * us across client restarts.
  */
 void gc_get_self_public_key(const GC_Chat *_Nonnull chat, uint8_t *_Nullable public_key);
-/** @brief Copies nick designated by `peer_id` to `name`.
+/** @brief Copies the nick of `peer_id` into `name`, which has `name_size` bytes of room.
  *
- * Call `gc_get_peer_nick_size` to determine the allocation size for the `name` parameter.
+ * It's the nick the last nick_change callback gave.
  *
- * The data written to `name` is equal to the data received by the last nick_change callback.
- *
- * Returns true on success.
- * Returns false if peer_id is invalid.
+ * @return the length of the nick.
+ * @retval -1 if peer_id is invalid.
+ * @retval -2 if it doesn't fit.
  */
-bool gc_get_peer_nick(const GC_Chat *_Nonnull chat, GC_Peer_Id peer_id, uint8_t *_Nullable name);
+int gc_get_peer_nick(const GC_Chat *_Nonnull chat, GC_Peer_Id peer_id, uint8_t name[_Nullable], uint32_t name_size);
 /** @brief Returns the length of the nick for the peer designated by `peer_id`.
  * Returns -1 if peer_id is invalid.
  *
@@ -371,13 +366,13 @@ int gc_get_peer_ip_address_size(const GC_Chat *_Nonnull chat, GC_Peer_Id peer_id
  * If `peer_id` designates ourself, it will write either our own IP address or a
  * placeholder value, depending on whether or not we're forcing TCP connections.
  *
- * `ip_addr` should have room for at least IP_NTOA_LEN bytes.
+ * `ip_addr` has `ip_addr_size` bytes of room.
  *
  * Returns 0 on success.
  * Returns -1 if peer_id is invalid or doesn't correspond to a valid peer connection.
- * Returns -2 if `ip_addr` is null.
+ * Returns -2 if it doesn't fit.
  */
-int gc_get_peer_ip_address(const GC_Chat *_Nonnull chat, GC_Peer_Id peer_id, uint8_t *_Nullable ip_addr);
+int gc_get_peer_ip_address(const GC_Chat *_Nonnull chat, GC_Peer_Id peer_id, uint8_t ip_addr[_Nullable], uint32_t ip_addr_size);
 /** @brief Gets the connection status for peer associated with `peer_id`.
  *
  * If `peer_id` designates ourself, the return value indicates whether we're capable
@@ -659,8 +654,11 @@ bool gc_group_is_valid(const GC_Chat *_Nonnull chat);
 /** @brief Returns the number of active groups in `c`. */
 uint32_t gc_count_groups(const GC_Session *_Nonnull c);
 
-/** @brief Copy a list of valid group numbers into the array group_list. */
-uint32_t gc_get_group_list(const GC_Session *_Nonnull c, uint32_t *_Nonnull group_list);
+/** @brief Copy the valid group numbers into group_list, which has room for group_list_size of them.
+ *
+ * @return how many it copied.
+ */
+uint32_t gc_get_group_list(const GC_Session *_Nonnull c, uint32_t group_list[_Nonnull], uint32_t group_list_size);
 
 /** @brief Returns true if peer_number exists */
 bool gc_peer_number_is_valid(const GC_Chat *_Nonnull chat, int peer_number);
@@ -669,6 +667,12 @@ bool gc_peer_number_is_valid(const GC_Chat *_Nonnull chat, int peer_number);
  * Return NULL on failure
  */
 GC_Chat *_Nullable gc_get_group(const GC_Session *_Nonnull c, int group_number);
+
+/** @brief The group number an unsigned number is.
+ *
+ * @retval -1, which is no group, if it's too big to be one.
+ */
+int gc_group_number(uint32_t number);
 
 /** @brief Sends a lossy message acknowledgement to peer associated with `gconn`.
  *
@@ -687,7 +691,7 @@ bool gc_send_message_ack(const GC_Chat *_Nonnull chat, GC_Connection *_Nonnull g
  *
  * @retval true if packet is successfully handled.
  */
-bool handle_gc_lossless_helper(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat, uint32_t peer_number, const uint8_t *_Nullable data,
+bool handle_gc_lossless_helper(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat, int peer_number, const uint8_t *_Nullable data,
                                uint16_t length, uint8_t packet_type, void *_Nullable userdata);
 /** @brief Handles an invite accept packet.
  *

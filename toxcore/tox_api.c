@@ -31,10 +31,6 @@ uint32_t tox_dht_id_size(void)
 {
     return TOX_DHT_ID_SIZE;
 }
-uint32_t tox_conference_uid_size(void)
-{
-    return TOX_CONFERENCE_UID_SIZE;
-}
 uint32_t tox_conference_id_size(void)
 {
     return TOX_CONFERENCE_ID_SIZE;
@@ -63,17 +59,17 @@ uint32_t tox_max_message_length(void)
 {
     return TOX_MAX_MESSAGE_LENGTH;
 }
-uint32_t tox_max_custom_packet_size(void)
+uint32_t tox_max_custom_packet_length(void)
 {
-    return TOX_MAX_CUSTOM_PACKET_SIZE;
+    return TOX_MAX_CUSTOM_PACKET_LENGTH;
 }
-uint32_t tox_hash_length(void)
+uint32_t tox_hash_size(void)
 {
-    return TOX_HASH_LENGTH;
+    return TOX_HASH_SIZE;
 }
-uint32_t tox_file_id_length(void)
+uint32_t tox_file_id_size(void)
 {
-    return TOX_FILE_ID_LENGTH;
+    return TOX_FILE_ID_SIZE;
 }
 uint32_t tox_max_filename_length(void)
 {
@@ -107,9 +103,9 @@ uint32_t tox_group_max_group_name_length(void)
 {
     return TOX_GROUP_MAX_GROUP_NAME_LENGTH;
 }
-uint32_t tox_group_max_password_size(void)
+uint32_t tox_group_max_password_length(void)
 {
-    return TOX_GROUP_MAX_PASSWORD_SIZE;
+    return TOX_GROUP_MAX_PASSWORD_LENGTH;
 }
 uint32_t tox_group_chat_id_size(void)
 {
@@ -159,35 +155,35 @@ const char *tox_message_type_to_string(Tox_Message_Type value)
 
     return "<invalid Tox_Message_Type>";
 }
-const char *tox_proxy_type_to_string(Tox_Proxy_Type value)
+const char *tox_options_proxy_type_to_string(Tox_Options_Proxy_Type value)
 {
     switch (value) {
-        case TOX_PROXY_TYPE_NONE:
-            return "TOX_PROXY_TYPE_NONE";
+        case TOX_OPTIONS_PROXY_TYPE_NONE:
+            return "TOX_OPTIONS_PROXY_TYPE_NONE";
 
-        case TOX_PROXY_TYPE_HTTP:
-            return "TOX_PROXY_TYPE_HTTP";
+        case TOX_OPTIONS_PROXY_TYPE_HTTP:
+            return "TOX_OPTIONS_PROXY_TYPE_HTTP";
 
-        case TOX_PROXY_TYPE_SOCKS5:
-            return "TOX_PROXY_TYPE_SOCKS5";
+        case TOX_OPTIONS_PROXY_TYPE_SOCKS5:
+            return "TOX_OPTIONS_PROXY_TYPE_SOCKS5";
     }
 
-    return "<invalid Tox_Proxy_Type>";
+    return "<invalid Tox_Options_Proxy_Type>";
 }
-const char *tox_savedata_type_to_string(Tox_Savedata_Type value)
+const char *tox_options_savedata_type_to_string(Tox_Options_Savedata_Type value)
 {
     switch (value) {
-        case TOX_SAVEDATA_TYPE_NONE:
-            return "TOX_SAVEDATA_TYPE_NONE";
+        case TOX_OPTIONS_SAVEDATA_TYPE_NONE:
+            return "TOX_OPTIONS_SAVEDATA_TYPE_NONE";
 
-        case TOX_SAVEDATA_TYPE_TOX_SAVE:
-            return "TOX_SAVEDATA_TYPE_TOX_SAVE";
+        case TOX_OPTIONS_SAVEDATA_TYPE_TOX_SAVE:
+            return "TOX_OPTIONS_SAVEDATA_TYPE_TOX_SAVE";
 
-        case TOX_SAVEDATA_TYPE_SECRET_KEY:
-            return "TOX_SAVEDATA_TYPE_SECRET_KEY";
+        case TOX_OPTIONS_SAVEDATA_TYPE_SECRET_KEY:
+            return "TOX_OPTIONS_SAVEDATA_TYPE_SECRET_KEY";
     }
 
-    return "<invalid Tox_Savedata_Type>";
+    return "<invalid Tox_Options_Savedata_Type>";
 }
 const char *tox_err_options_new_to_string(Tox_Err_Options_New value)
 {
@@ -369,14 +365,62 @@ const char *tox_err_friend_get_last_online_to_string(Tox_Err_Friend_Get_Last_Onl
 
     return "<invalid Tox_Err_Friend_Get_Last_Online>";
 }
+const char *tox_err_get_savedata_to_string(Tox_Err_Get_Savedata value)
+{
+    switch (value) {
+        case TOX_ERR_GET_SAVEDATA_OK:
+            return "TOX_ERR_GET_SAVEDATA_OK";
+
+        case TOX_ERR_GET_SAVEDATA_TOO_SMALL:
+            return "TOX_ERR_GET_SAVEDATA_TOO_SMALL";
+    }
+
+    return "<invalid Tox_Err_Get_Savedata>";
+}
+const char *tox_err_self_get_name_to_string(Tox_Err_Self_Get_Name value)
+{
+    switch (value) {
+        case TOX_ERR_SELF_GET_NAME_OK:
+            return "TOX_ERR_SELF_GET_NAME_OK";
+
+        case TOX_ERR_SELF_GET_NAME_TOO_SMALL:
+            return "TOX_ERR_SELF_GET_NAME_TOO_SMALL";
+    }
+
+    return "<invalid Tox_Err_Self_Get_Name>";
+}
+const char *tox_err_self_get_status_message_to_string(Tox_Err_Self_Get_Status_Message value)
+{
+    switch (value) {
+        case TOX_ERR_SELF_GET_STATUS_MESSAGE_OK:
+            return "TOX_ERR_SELF_GET_STATUS_MESSAGE_OK";
+
+        case TOX_ERR_SELF_GET_STATUS_MESSAGE_TOO_SMALL:
+            return "TOX_ERR_SELF_GET_STATUS_MESSAGE_TOO_SMALL";
+    }
+
+    return "<invalid Tox_Err_Self_Get_Status_Message>";
+}
+const char *tox_err_self_get_friend_list_to_string(Tox_Err_Self_Get_Friend_List value)
+{
+    switch (value) {
+        case TOX_ERR_SELF_GET_FRIEND_LIST_OK:
+            return "TOX_ERR_SELF_GET_FRIEND_LIST_OK";
+
+        case TOX_ERR_SELF_GET_FRIEND_LIST_TOO_SMALL:
+            return "TOX_ERR_SELF_GET_FRIEND_LIST_TOO_SMALL";
+    }
+
+    return "<invalid Tox_Err_Self_Get_Friend_List>";
+}
 const char *tox_err_friend_query_to_string(Tox_Err_Friend_Query value)
 {
     switch (value) {
         case TOX_ERR_FRIEND_QUERY_OK:
             return "TOX_ERR_FRIEND_QUERY_OK";
 
-        case TOX_ERR_FRIEND_QUERY_NULL:
-            return "TOX_ERR_FRIEND_QUERY_NULL";
+        case TOX_ERR_FRIEND_QUERY_TOO_SMALL:
+            return "TOX_ERR_FRIEND_QUERY_TOO_SMALL";
 
         case TOX_ERR_FRIEND_QUERY_FRIEND_NOT_FOUND:
             return "TOX_ERR_FRIEND_QUERY_FRIEND_NOT_FOUND";
@@ -638,6 +682,9 @@ const char *tox_err_conference_peer_query_to_string(Tox_Err_Conference_Peer_Quer
 
         case TOX_ERR_CONFERENCE_PEER_QUERY_NO_CONNECTION:
             return "TOX_ERR_CONFERENCE_PEER_QUERY_NO_CONNECTION";
+
+        case TOX_ERR_CONFERENCE_PEER_QUERY_TOO_SMALL:
+            return "TOX_ERR_CONFERENCE_PEER_QUERY_TOO_SMALL";
     }
 
     return "<invalid Tox_Err_Conference_Peer_Query>";
@@ -668,6 +715,9 @@ const char *tox_err_conference_invite_to_string(Tox_Err_Conference_Invite value)
 
         case TOX_ERR_CONFERENCE_INVITE_NO_CONNECTION:
             return "TOX_ERR_CONFERENCE_INVITE_NO_CONNECTION";
+
+        case TOX_ERR_CONFERENCE_INVITE_FRIEND_NOT_FOUND:
+            return "TOX_ERR_CONFERENCE_INVITE_FRIEND_NOT_FOUND";
     }
 
     return "<invalid Tox_Err_Conference_Invite>";
@@ -723,6 +773,18 @@ const char *tox_err_conference_send_message_to_string(Tox_Err_Conference_Send_Me
 
     return "<invalid Tox_Err_Conference_Send_Message>";
 }
+const char *tox_err_conference_get_chatlist_to_string(Tox_Err_Conference_Get_Chatlist value)
+{
+    switch (value) {
+        case TOX_ERR_CONFERENCE_GET_CHATLIST_OK:
+            return "TOX_ERR_CONFERENCE_GET_CHATLIST_OK";
+
+        case TOX_ERR_CONFERENCE_GET_CHATLIST_TOO_SMALL:
+            return "TOX_ERR_CONFERENCE_GET_CHATLIST_TOO_SMALL";
+    }
+
+    return "<invalid Tox_Err_Conference_Get_Chatlist>";
+}
 const char *tox_err_conference_title_to_string(Tox_Err_Conference_Title value)
 {
     switch (value) {
@@ -737,6 +799,9 @@ const char *tox_err_conference_title_to_string(Tox_Err_Conference_Title value)
 
         case TOX_ERR_CONFERENCE_TITLE_FAIL_SEND:
             return "TOX_ERR_CONFERENCE_TITLE_FAIL_SEND";
+
+        case TOX_ERR_CONFERENCE_TITLE_TOO_SMALL:
+            return "TOX_ERR_CONFERENCE_TITLE_TOO_SMALL";
     }
 
     return "<invalid Tox_Err_Conference_Title>";
@@ -753,6 +818,18 @@ const char *tox_err_conference_get_type_to_string(Tox_Err_Conference_Get_Type va
 
     return "<invalid Tox_Err_Conference_Get_Type>";
 }
+const char *tox_err_conference_get_id_to_string(Tox_Err_Conference_Get_Id value)
+{
+    switch (value) {
+        case TOX_ERR_CONFERENCE_GET_ID_OK:
+            return "TOX_ERR_CONFERENCE_GET_ID_OK";
+
+        case TOX_ERR_CONFERENCE_GET_ID_CONFERENCE_NOT_FOUND:
+            return "TOX_ERR_CONFERENCE_GET_ID_CONFERENCE_NOT_FOUND";
+    }
+
+    return "<invalid Tox_Err_Conference_Get_Id>";
+}
 const char *tox_err_conference_by_id_to_string(Tox_Err_Conference_By_Id value)
 {
     switch (value) {
@@ -767,21 +844,6 @@ const char *tox_err_conference_by_id_to_string(Tox_Err_Conference_By_Id value)
     }
 
     return "<invalid Tox_Err_Conference_By_Id>";
-}
-const char *tox_err_conference_by_uid_to_string(Tox_Err_Conference_By_Uid value)
-{
-    switch (value) {
-        case TOX_ERR_CONFERENCE_BY_UID_OK:
-            return "TOX_ERR_CONFERENCE_BY_UID_OK";
-
-        case TOX_ERR_CONFERENCE_BY_UID_NULL:
-            return "TOX_ERR_CONFERENCE_BY_UID_NULL";
-
-        case TOX_ERR_CONFERENCE_BY_UID_NOT_FOUND:
-            return "TOX_ERR_CONFERENCE_BY_UID_NOT_FOUND";
-    }
-
-    return "<invalid Tox_Err_Conference_By_Uid>";
 }
 const char *tox_err_friend_custom_packet_to_string(Tox_Err_Friend_Custom_Packet value)
 {
@@ -975,21 +1037,6 @@ const char *tox_err_group_disconnect_to_string(Tox_Err_Group_Disconnect value)
 
     return "<invalid Tox_Err_Group_Disconnect>";
 }
-const char *tox_err_group_reconnect_to_string(Tox_Err_Group_Reconnect value)
-{
-    switch (value) {
-        case TOX_ERR_GROUP_RECONNECT_OK:
-            return "TOX_ERR_GROUP_RECONNECT_OK";
-
-        case TOX_ERR_GROUP_RECONNECT_GROUP_NOT_FOUND:
-            return "TOX_ERR_GROUP_RECONNECT_GROUP_NOT_FOUND";
-
-        case TOX_ERR_GROUP_RECONNECT_CORE:
-            return "TOX_ERR_GROUP_RECONNECT_CORE";
-    }
-
-    return "<invalid Tox_Err_Group_Reconnect>";
-}
 const char *tox_err_group_leave_to_string(Tox_Err_Group_Leave value)
 {
     switch (value) {
@@ -1016,6 +1063,9 @@ const char *tox_err_group_self_query_to_string(Tox_Err_Group_Self_Query value)
 
         case TOX_ERR_GROUP_SELF_QUERY_GROUP_NOT_FOUND:
             return "TOX_ERR_GROUP_SELF_QUERY_GROUP_NOT_FOUND";
+
+        case TOX_ERR_GROUP_SELF_QUERY_TOO_SMALL:
+            return "TOX_ERR_GROUP_SELF_QUERY_TOO_SMALL";
     }
 
     return "<invalid Tox_Err_Group_Self_Query>";
@@ -1067,9 +1117,24 @@ const char *tox_err_group_peer_query_to_string(Tox_Err_Group_Peer_Query value)
 
         case TOX_ERR_GROUP_PEER_QUERY_PEER_NOT_FOUND:
             return "TOX_ERR_GROUP_PEER_QUERY_PEER_NOT_FOUND";
+
+        case TOX_ERR_GROUP_PEER_QUERY_TOO_SMALL:
+            return "TOX_ERR_GROUP_PEER_QUERY_TOO_SMALL";
     }
 
     return "<invalid Tox_Err_Group_Peer_Query>";
+}
+const char *tox_err_group_get_group_list_to_string(Tox_Err_Group_Get_Group_List value)
+{
+    switch (value) {
+        case TOX_ERR_GROUP_GET_GROUP_LIST_OK:
+            return "TOX_ERR_GROUP_GET_GROUP_LIST_OK";
+
+        case TOX_ERR_GROUP_GET_GROUP_LIST_TOO_SMALL:
+            return "TOX_ERR_GROUP_GET_GROUP_LIST_TOO_SMALL";
+    }
+
+    return "<invalid Tox_Err_Group_Get_Group_List>";
 }
 const char *tox_err_group_state_query_to_string(Tox_Err_Group_State_Query value)
 {
@@ -1079,6 +1144,9 @@ const char *tox_err_group_state_query_to_string(Tox_Err_Group_State_Query value)
 
         case TOX_ERR_GROUP_STATE_QUERY_GROUP_NOT_FOUND:
             return "TOX_ERR_GROUP_STATE_QUERY_GROUP_NOT_FOUND";
+
+        case TOX_ERR_GROUP_STATE_QUERY_TOO_SMALL:
+            return "TOX_ERR_GROUP_STATE_QUERY_TOO_SMALL";
     }
 
     return "<invalid Tox_Err_Group_State_Query>";
@@ -1653,3 +1721,186 @@ const char *tox_netprof_direction_to_string(Tox_Netprof_Direction value)
 
     return "<invalid Tox_Netprof_Direction>";
 }
+
+//!TOKSTYLE-
+
+/* The 0.2 API, until the clients have moved: see the start of tox.h. */
+void tox_get_savedata(const Tox *_Nonnull tox, uint8_t *_Nullable savedata)
+{
+    Tox_Err_Get_Savedata error;
+    tox_get_savedata(tox, savedata, tox_get_savedata_size(tox), &error);
+}
+
+void tox_self_get_name(const Tox *_Nonnull tox, uint8_t *_Nullable name)
+{
+    Tox_Err_Self_Get_Name error;
+    tox_self_get_name(tox, name, tox_self_get_name_size(tox), &error);
+}
+
+void tox_self_get_status_message(const Tox *_Nonnull tox, uint8_t *_Nullable status_message)
+{
+    Tox_Err_Self_Get_Status_Message error;
+    tox_self_get_status_message(tox, status_message, tox_self_get_status_message_size(tox), &error);
+}
+
+void tox_self_get_friend_list(const Tox *_Nonnull tox, Tox_Friend_Number *_Nullable friend_list)
+{
+    Tox_Err_Self_Get_Friend_List error;
+    tox_self_get_friend_list(tox, friend_list, tox_self_get_friend_list_size(tox), &error);
+}
+
+bool tox_friend_get_name(const Tox *_Nonnull tox, Tox_Friend_Number friend_number, uint8_t *_Nullable name, Tox_Err_Friend_Query *_Nullable error)
+{
+    Tox_Err_Friend_Query size_error;
+    return tox_friend_get_name(tox, friend_number, name, tox_friend_get_name_size(tox, friend_number, &size_error), error);
+}
+
+bool tox_friend_get_status_message(const Tox *_Nonnull tox, Tox_Friend_Number friend_number, uint8_t *_Nullable status_message, Tox_Err_Friend_Query *_Nullable error)
+{
+    Tox_Err_Friend_Query size_error;
+    return tox_friend_get_status_message(tox, friend_number, status_message, tox_friend_get_status_message_size(tox, friend_number, &size_error), error);
+}
+
+bool tox_conference_peer_get_name(const Tox *_Nonnull tox, Tox_Conference_Number conference_number, Tox_Conference_Peer_Number peer_number, uint8_t *_Nullable name,
+                                  Tox_Err_Conference_Peer_Query *_Nullable error)
+{
+    Tox_Err_Conference_Peer_Query size_error;
+    return tox_conference_peer_get_name(tox, conference_number, peer_number, name, tox_conference_peer_get_name_size(tox, conference_number, peer_number, &size_error), error);
+}
+
+bool tox_conference_offline_peer_get_name(const Tox *_Nonnull tox, Tox_Conference_Number conference_number, Tox_Conference_Offline_Peer_Number offline_peer_number,
+        uint8_t *_Nullable name, Tox_Err_Conference_Peer_Query *_Nullable error)
+{
+    Tox_Err_Conference_Peer_Query size_error;
+    return tox_conference_offline_peer_get_name(tox, conference_number, offline_peer_number, name, tox_conference_offline_peer_get_name_size(tox, conference_number, offline_peer_number, &size_error),
+            error);
+}
+
+bool tox_conference_get_title(const Tox *_Nonnull tox, Tox_Conference_Number conference_number, uint8_t *_Nullable title, Tox_Err_Conference_Title *_Nullable error)
+{
+    Tox_Err_Conference_Title size_error;
+    return tox_conference_get_title(tox, conference_number, title, tox_conference_get_title_size(tox, conference_number, &size_error), error);
+}
+
+void tox_conference_get_chatlist(const Tox *_Nonnull tox, Tox_Conference_Number *_Nullable chatlist)
+{
+    Tox_Err_Conference_Get_Chatlist error;
+    tox_conference_get_chatlist(tox, chatlist, tox_conference_get_chatlist_size(tox), &error);
+}
+
+bool tox_group_self_get_name(const Tox *_Nonnull tox, Tox_Group_Number group_number, uint8_t *_Nullable name, Tox_Err_Group_Self_Query *_Nullable error)
+{
+    Tox_Err_Group_Self_Query size_error;
+    return tox_group_self_get_name(tox, group_number, name, tox_group_self_get_name_size(tox, group_number, &size_error), error);
+}
+
+bool tox_group_peer_get_name(const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_number, uint8_t *_Nullable name,
+                             Tox_Err_Group_Peer_Query *_Nullable error)
+{
+    Tox_Err_Group_Peer_Query size_error;
+    return tox_group_peer_get_name(tox, group_number, peer_number, name, tox_group_peer_get_name_size(tox, group_number, peer_number, &size_error), error);
+}
+
+bool tox_group_get_topic(const Tox *_Nonnull tox, Tox_Group_Number group_number, uint8_t *_Nullable topic, Tox_Err_Group_State_Query *_Nullable error)
+{
+    Tox_Err_Group_State_Query size_error;
+    return tox_group_get_topic(tox, group_number, topic, tox_group_get_topic_size(tox, group_number, &size_error), error);
+}
+
+bool tox_group_get_name(const Tox *_Nonnull tox, Tox_Group_Number group_number, uint8_t *_Nullable name, Tox_Err_Group_State_Query *_Nullable error)
+{
+    Tox_Err_Group_State_Query size_error;
+    return tox_group_get_name(tox, group_number, name, tox_group_get_name_size(tox, group_number, &size_error), error);
+}
+
+void tox_group_get_group_list(const Tox *_Nonnull tox, Tox_Group_Number *_Nullable group_list)
+{
+    Tox_Err_Group_Get_Group_List error;
+    tox_group_get_group_list(tox, group_list, tox_group_get_group_list_size(tox), &error);
+}
+
+bool tox_group_get_password(const Tox *_Nonnull tox, Tox_Group_Number group_number, uint8_t *_Nullable password, Tox_Err_Group_State_Query *_Nullable error)
+{
+    Tox_Err_Group_State_Query size_error;
+    return tox_group_get_password(tox, group_number, password, tox_group_get_password_size(tox, group_number, &size_error), error);
+}
+
+bool tox_conference_get_id(const Tox *_Nonnull tox, Tox_Conference_Number conference_number, Tox_Conference_Id _Nullable id)
+{
+    Tox_Err_Conference_Get_Id error;
+    return tox_conference_get_id(tox, conference_number, id, &error);
+}
+
+uint32_t tox_hash_length(void)
+{
+    return tox_hash_size();
+}
+
+uint32_t tox_file_id_length(void)
+{
+    return tox_file_id_size();
+}
+
+uint32_t tox_max_custom_packet_size(void)
+{
+    return tox_max_custom_packet_length();
+}
+
+uint32_t tox_group_max_password_size(void)
+{
+    return tox_group_max_password_length();
+}
+
+uint32_t tox_conference_uid_size(void)
+{
+    return tox_conference_id_size();
+}
+
+Tox_Conference_Number tox_conference_by_uid(const Tox *_Nonnull tox, const Tox_Conference_Uid _Nullable uid, Tox_Err_Conference_By_Uid *_Nullable error)
+{
+    return tox_conference_by_id(tox, uid, error);
+}
+
+const char *_Nonnull tox_err_conference_by_uid_to_string(Tox_Err_Conference_By_Uid value)
+{
+    return tox_err_conference_by_id_to_string(value);
+}
+
+bool tox_conference_get_uid(const Tox *_Nonnull tox, Tox_Conference_Number conference_number, Tox_Conference_Uid _Nullable uid)
+{
+    Tox_Err_Conference_Get_Id error;
+    return tox_conference_get_id(tox, conference_number, uid, &error);
+}
+
+uint32_t tox_group_get_number_groups(const Tox *_Nonnull tox)
+{
+    return (uint32_t)tox_group_get_group_list_size(tox);
+}
+
+const char *tox_err_group_reconnect_to_string(Tox_Err_Group_Reconnect value)
+{
+    switch (value) {
+        case TOX_ERR_GROUP_RECONNECT_OK:
+            return "TOX_ERR_GROUP_RECONNECT_OK";
+
+        case TOX_ERR_GROUP_RECONNECT_GROUP_NOT_FOUND:
+            return "TOX_ERR_GROUP_RECONNECT_GROUP_NOT_FOUND";
+
+        case TOX_ERR_GROUP_RECONNECT_CORE:
+            return "TOX_ERR_GROUP_RECONNECT_CORE";
+    }
+
+    return "<invalid Tox_Err_Group_Reconnect>";
+}
+
+const char *tox_proxy_type_to_string(Tox_Proxy_Type value)
+{
+    return tox_options_proxy_type_to_string(value);
+}
+
+const char *tox_savedata_type_to_string(Tox_Savedata_Type value)
+{
+    return tox_options_savedata_type_to_string(value);
+}
+
+//!TOKSTYLE+

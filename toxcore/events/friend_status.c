@@ -90,7 +90,7 @@ static bool tox_event_friend_status_unpack_into(Tox_Event_Friend_Status *_Nonnul
 
 const Tox_Event_Friend_Status *tox_event_get_friend_status(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_FRIEND_STATUS ? event->data.friend_status : nullptr;
+    return event->type == TOX_EVENT_TYPE_FRIEND_STATUS ? event->data.friend_status : nullptr;
 }
 
 Tox_Event_Friend_Status *tox_event_friend_status_new(const Memory *mem)
@@ -122,7 +122,7 @@ static void tox_events_add_friend_status(Tox_Events_State *_Nonnull state, Tox_E
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_FRIEND_STATUS;
+    event.type = TOX_EVENT_TYPE_FRIEND_STATUS;
     event.data.friend_status = friend_status;
 
     if (!tox_events_add(state->events, &event)) {
@@ -135,14 +135,19 @@ bool tox_event_friend_status_unpack(
     Tox_Event_Friend_Status **event, Bin_Unpack *bu, const Memory *mem)
 {
     assert(event != nullptr);
-    assert(*event == nullptr);
-    *event = tox_event_friend_status_new(mem);
+    Tox_Event_Friend_Status *const unpacked = tox_event_friend_status_new(mem);
 
-    if (*event == nullptr) {
+    if (unpacked == nullptr) {
         return false;
     }
 
-    return tox_event_friend_status_unpack_into(*event, bu);
+    if (!tox_event_friend_status_unpack_into(unpacked, bu)) {
+        tox_event_friend_status_free(unpacked, mem);
+        return false;
+    }
+
+    *event = unpacked;
+    return true;
 }
 
 /*****************************************************
@@ -171,11 +176,13 @@ void tox_events_handle_friend_status(
 
 void tox_events_handle_friend_status_dispatch(Tox *tox, const Tox_Event_Friend_Status *event, void *user_data)
 {
-    if (tox->friend_status_callback == nullptr) {
+    tox_friend_status_cb *const callback = tox->friend_status_callback;
+
+    if (callback == nullptr) {
         return;
     }
 
     tox_unlock(tox);
-    tox->friend_status_callback(tox, event->friend_number, event->status, user_data);
+    callback(tox, event->friend_number, event->status, user_data);
     tox_lock(tox);
 }

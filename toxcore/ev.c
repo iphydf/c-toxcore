@@ -79,7 +79,10 @@ Ev_Watch *ev_add(Ev *ev, Socket sock, Ev_Events events, ev_handler_cb *handler, 
 
 bool ev_mod(Ev *ev, Ev_Watch *watch, Ev_Events events, uint32_t key)
 {
-    assert(!watch->deleted);
+    if (watch->deleted) {
+        return false;
+    }
+
     watch->key = key;
 
     if (events == watch->events) {
@@ -96,11 +99,10 @@ bool ev_mod(Ev *ev, Ev_Watch *watch, Ev_Events events, uint32_t key)
 
 void ev_del(Ev *ev, Ev_Watch *watch)
 {
-    if (watch == nullptr) {
+    if (watch == nullptr || watch->deleted) {
         return;
     }
 
-    assert(!watch->deleted);
     ev->funcs->del_callback(ev->self, watch, watch->sock);
     --ev->watches_count;
 

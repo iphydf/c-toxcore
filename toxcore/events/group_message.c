@@ -166,7 +166,7 @@ static bool tox_event_group_message_unpack_into(Tox_Event_Group_Message *_Nonnul
 
 const Tox_Event_Group_Message *tox_event_get_group_message(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_GROUP_MESSAGE ? event->data.group_message : nullptr;
+    return event->type == TOX_EVENT_TYPE_GROUP_MESSAGE ? event->data.group_message : nullptr;
 }
 
 Tox_Event_Group_Message *tox_event_group_message_new(const Memory *mem)
@@ -198,7 +198,7 @@ static void tox_events_add_group_message(Tox_Events_State *_Nonnull state, Tox_E
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_GROUP_MESSAGE;
+    event.type = TOX_EVENT_TYPE_GROUP_MESSAGE;
     event.data.group_message = group_message;
 
     if (!tox_events_add(state->events, &event)) {
@@ -211,14 +211,19 @@ bool tox_event_group_message_unpack(
     Tox_Event_Group_Message **event, Bin_Unpack *bu, const Memory *mem)
 {
     assert(event != nullptr);
-    assert(*event == nullptr);
-    *event = tox_event_group_message_new(mem);
+    Tox_Event_Group_Message *const unpacked = tox_event_group_message_new(mem);
 
-    if (*event == nullptr) {
+    if (unpacked == nullptr) {
         return false;
     }
 
-    return tox_event_group_message_unpack_into(*event, bu);
+    if (!tox_event_group_message_unpack_into(unpacked, bu)) {
+        tox_event_group_message_free(unpacked, mem);
+        return false;
+    }
+
+    *event = unpacked;
+    return true;
 }
 
 /*****************************************************
@@ -257,11 +262,13 @@ void tox_events_handle_group_message(
 
 void tox_events_handle_group_message_dispatch(Tox *tox, const Tox_Event_Group_Message *event, void *user_data)
 {
-    if (tox->group_message_callback == nullptr) {
+    tox_group_message_cb *const callback = tox->group_message_callback;
+
+    if (callback == nullptr) {
         return;
     }
 
     tox_unlock(tox);
-    tox->group_message_callback(tox, event->group_number, event->peer_id, event->message_type, event->message, event->message_length, event->message_id, user_data);
+    callback(tox, event->group_number, event->peer_id, event->message_type, event->message, event->message_length, event->message_id, user_data);
     tox_lock(tox);
 }

@@ -90,7 +90,7 @@ static bool tox_event_group_topic_lock_unpack_into(Tox_Event_Group_Topic_Lock *_
 
 const Tox_Event_Group_Topic_Lock *tox_event_get_group_topic_lock(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_GROUP_TOPIC_LOCK ? event->data.group_topic_lock : nullptr;
+    return event->type == TOX_EVENT_TYPE_GROUP_TOPIC_LOCK ? event->data.group_topic_lock : nullptr;
 }
 
 Tox_Event_Group_Topic_Lock *tox_event_group_topic_lock_new(const Memory *mem)
@@ -122,7 +122,7 @@ static void tox_events_add_group_topic_lock(Tox_Events_State *_Nonnull state, To
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_GROUP_TOPIC_LOCK;
+    event.type = TOX_EVENT_TYPE_GROUP_TOPIC_LOCK;
     event.data.group_topic_lock = group_topic_lock;
 
     if (!tox_events_add(state->events, &event)) {
@@ -135,14 +135,19 @@ bool tox_event_group_topic_lock_unpack(
     Tox_Event_Group_Topic_Lock **event, Bin_Unpack *bu, const Memory *mem)
 {
     assert(event != nullptr);
-    assert(*event == nullptr);
-    *event = tox_event_group_topic_lock_new(mem);
+    Tox_Event_Group_Topic_Lock *const unpacked = tox_event_group_topic_lock_new(mem);
 
-    if (*event == nullptr) {
+    if (unpacked == nullptr) {
         return false;
     }
 
-    return tox_event_group_topic_lock_unpack_into(*event, bu);
+    if (!tox_event_group_topic_lock_unpack_into(unpacked, bu)) {
+        tox_event_group_topic_lock_free(unpacked, mem);
+        return false;
+    }
+
+    *event = unpacked;
+    return true;
 }
 
 /*****************************************************
@@ -171,11 +176,13 @@ void tox_events_handle_group_topic_lock(
 
 void tox_events_handle_group_topic_lock_dispatch(Tox *tox, const Tox_Event_Group_Topic_Lock *event, void *user_data)
 {
-    if (tox->group_topic_lock_callback == nullptr) {
+    tox_group_topic_lock_cb *const callback = tox->group_topic_lock_callback;
+
+    if (callback == nullptr) {
         return;
     }
 
     tox_unlock(tox);
-    tox->group_topic_lock_callback(tox, event->group_number, event->topic_lock, user_data);
+    callback(tox, event->group_number, event->topic_lock, user_data);
     tox_lock(tox);
 }

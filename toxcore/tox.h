@@ -55,6 +55,8 @@
  * stored or dereferenced by any library code, so can be any pointer, including
  * NULL.
  *
+ * A callback must not call tox_iterate, tox_events_iterate or tox_kill.
+ *
  * @section threading Threading implications
  *
  * It is possible to run multiple concurrent threads with a Tox instance for
@@ -68,32 +70,29 @@
  * access multiple different Tox instances, no more than one API function can
  * operate on a single instance at any given time.
  *
- * Functions that write to variable length byte arrays will always have a size
- * function associated with them. The result of this size function is only valid
- * until another mutating function (one that takes a pointer to non-const Tox)
- * is called. Thus, clients must ensure that no other thread calls a mutating
- * function between the call to the size function and the call to the retrieval
- * function.
+ * Functions that write to variable length arrays take the array's size, and
+ * have a size function that says how big it needs to be. If the value grows
+ * between the two calls (another thread calls a mutating function, one that
+ * takes a pointer to non-const Tox), the retrieval function fails with a
+ * `TOO_SMALL` error instead of writing past the end, and the client can ask
+ * again.
  *
  * E.g. to get the current nickname, one would write
  *
  * @code
  * size_t length = tox_self_get_name_size(tox);
  * uint8_t *name = malloc(length);
- * if (!name) abort();
- * tox_self_get_name(tox, name);
+ * if (!name && length != 0) abort();
+ * if (!tox_self_get_name(tox, name, length, NULL)) {
+ *     // The name changed in the meantime: ask again.
+ * }
  * @endcode
  *
- * If any other thread calls tox_self_set_name while this thread is allocating
- * memory, the length may have become invalid, and the call to
- * tox_self_get_name may cause undefined behaviour.
+ * @section compatibility
  *
- * @section deprecations
- *
- * Some functions and types are deprecated. We recommend compiling with
- * `-DTOX_HIDE_DEPRECATED` to hide them. They will be removed in the next major
- * version of Tox (and since we're in major version 0, that means the next
- * minor version).
+ * The end of this header keeps code written for 0.2 compiling: the getters'
+ * old forms, and with `TOX_HIDE_DEPRECATED` not defined, the names 0.3.0
+ * renamed or replaced. It goes away once the clients have moved.
  */
 #ifndef C_TOXCORE_TOXCORE_TOX_H
 #define C_TOXCORE_TOXCORE_TOX_H
@@ -113,6 +112,37 @@
 //!TOKSTYLE+
 
 #include "tox_options.h"  // IWYU pragma: export
+
+//!TOKSTYLE-
+#ifndef DOXYGEN_IGNORE
+
+/*
+ * Compatibility with the 0.2 API, until the clients have moved: a function
+ * whose arguments changed in 0.3.0 is, called with its 0.2 arguments, the 0.2
+ * form at the end of this header, and called with its 0.3.0 arguments, the
+ * 0.3.0 function, whose symbol ends in `_0_3` until then.
+ */
+#define TOX_COMPAT_PICK_(_1, _2, _3, _4, _5, _6, _7, _8, NAME, ...) NAME
+#define tox_get_savedata(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , , , tox_get_savedata_0_3, , tox_get_savedata, )(__VA_ARGS__)
+#define tox_self_get_name(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , , , tox_self_get_name_0_3, , tox_self_get_name, )(__VA_ARGS__)
+#define tox_self_get_status_message(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , , , tox_self_get_status_message_0_3, , tox_self_get_status_message, )(__VA_ARGS__)
+#define tox_self_get_friend_list(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , , , tox_self_get_friend_list_0_3, , tox_self_get_friend_list, )(__VA_ARGS__)
+#define tox_friend_get_name(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , , tox_friend_get_name_0_3, tox_friend_get_name, , , )(__VA_ARGS__)
+#define tox_friend_get_status_message(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , , tox_friend_get_status_message_0_3, tox_friend_get_status_message, , , )(__VA_ARGS__)
+#define tox_conference_peer_get_name(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , tox_conference_peer_get_name_0_3, tox_conference_peer_get_name, , , , )(__VA_ARGS__)
+#define tox_conference_offline_peer_get_name(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , tox_conference_offline_peer_get_name_0_3, tox_conference_offline_peer_get_name, , , , )(__VA_ARGS__)
+#define tox_conference_get_title(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , , tox_conference_get_title_0_3, tox_conference_get_title, , , )(__VA_ARGS__)
+#define tox_conference_get_chatlist(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , , , tox_conference_get_chatlist_0_3, , tox_conference_get_chatlist, )(__VA_ARGS__)
+#define tox_group_self_get_name(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , , tox_group_self_get_name_0_3, tox_group_self_get_name, , , )(__VA_ARGS__)
+#define tox_group_peer_get_name(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , tox_group_peer_get_name_0_3, tox_group_peer_get_name, , , , )(__VA_ARGS__)
+#define tox_group_get_topic(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , , tox_group_get_topic_0_3, tox_group_get_topic, , , )(__VA_ARGS__)
+#define tox_group_get_name(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , , tox_group_get_name_0_3, tox_group_get_name, , , )(__VA_ARGS__)
+#define tox_group_get_group_list(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , , , tox_group_get_group_list_0_3, , tox_group_get_group_list, )(__VA_ARGS__)
+#define tox_group_get_password(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , , tox_group_get_password_0_3, tox_group_get_password, , , )(__VA_ARGS__)
+#define tox_conference_get_id(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , , , tox_conference_get_id_0_3, tox_conference_get_id, , )(__VA_ARGS__)
+
+#endif
+//!TOKSTYLE+
 
 #ifdef __cplusplus
 extern "C" {
@@ -154,7 +184,7 @@ uint32_t tox_version_major(void);
  * Incremented when functionality is added without  breaking the API or ABI.
  * Set to 0 when the major version number is incremented.
  */
-#define TOX_VERSION_MINOR              2
+#define TOX_VERSION_MINOR              3
 
 uint32_t tox_version_minor(void);
 
@@ -164,7 +194,7 @@ uint32_t tox_version_minor(void);
  * Incremented when bugfixes are applied without changing any functionality or
  * API or ABI.
  */
-#define TOX_VERSION_PATCH              25
+#define TOX_VERSION_PATCH              0
 
 uint32_t tox_version_patch(void);
 
@@ -247,19 +277,6 @@ uint32_t tox_dht_id_size(void);
 
 typedef uint8_t Tox_Dht_Id[TOX_DHT_ID_SIZE];
 
-#ifndef TOX_HIDE_DEPRECATED
-/**
- * @brief The size of a Tox Conference unique id in bytes.
- *
- * @deprecated Use TOX_CONFERENCE_ID_SIZE instead.
- */
-#define TOX_CONFERENCE_UID_SIZE        32
-
-uint32_t tox_conference_uid_size(void);
-
-typedef uint8_t Tox_Conference_Uid[TOX_CONFERENCE_UID_SIZE];
-#endif /* TOX_HIDE_DEPRECATED */
-
 /**
  * @brief The size of a Tox Conference unique id in bytes.
  */
@@ -294,8 +311,6 @@ typedef uint8_t Tox_Address[TOX_ADDRESS_SIZE];
 
 /**
  * @brief Maximum length of a nickname in bytes.
- *
- * @deprecated The macro will be removed in 0.3.0. Use the function instead.
  */
 #define TOX_MAX_NAME_LENGTH            128
 
@@ -303,8 +318,6 @@ uint32_t tox_max_name_length(void);
 
 /**
  * @brief Maximum length of a status message in bytes.
- *
- * @deprecated The macro will be removed in 0.3.0. Use the function instead.
  */
 #define TOX_MAX_STATUS_MESSAGE_LENGTH  1007
 
@@ -312,8 +325,6 @@ uint32_t tox_max_status_message_length(void);
 
 /**
  * @brief Maximum length of a friend request message in bytes.
- *
- * @deprecated The macro will be removed in 0.3.0. Use the function instead.
  */
 #define TOX_MAX_FRIEND_REQUEST_LENGTH  921
 
@@ -321,8 +332,6 @@ uint32_t tox_max_friend_request_length(void);
 
 /**
  * @brief Maximum length of a single message after which it should be split.
- *
- * @deprecated The macro will be removed in 0.3.0. Use the function instead.
  */
 #define TOX_MAX_MESSAGE_LENGTH         1372
 
@@ -330,35 +339,31 @@ uint32_t tox_max_message_length(void);
 
 /**
  * @brief Maximum size of custom packets. TODO(iphydf): should be LENGTH?
- *
- * @deprecated The macro will be removed in 0.3.0. Use the function instead.
  */
-#define TOX_MAX_CUSTOM_PACKET_SIZE     1373
+#define TOX_MAX_CUSTOM_PACKET_LENGTH   1373
 
-uint32_t tox_max_custom_packet_size(void);
+uint32_t tox_max_custom_packet_length(void);
 
 /**
  * @brief The number of bytes in a hash generated by tox_hash.
  */
-#define TOX_HASH_LENGTH                32
+#define TOX_HASH_SIZE                  32
 
-uint32_t tox_hash_length(void);
+uint32_t tox_hash_size(void);
 
-typedef uint8_t Tox_Hash[TOX_HASH_LENGTH];
+typedef uint8_t Tox_Hash[TOX_HASH_SIZE];
 
 /**
  * @brief The number of bytes in a file id.
  */
-#define TOX_FILE_ID_LENGTH             32
+#define TOX_FILE_ID_SIZE               32
 
-uint32_t tox_file_id_length(void);
+uint32_t tox_file_id_size(void);
 
-typedef uint8_t Tox_File_Id[TOX_FILE_ID_LENGTH];
+typedef uint8_t Tox_File_Id[TOX_FILE_ID_SIZE];
 
 /**
  * @brief Maximum file name length for file transfers.
- *
- * @deprecated The macro will be removed in 0.3.0. Use the function instead.
  */
 #define TOX_MAX_FILENAME_LENGTH        255
 
@@ -369,8 +374,6 @@ uint32_t tox_max_filename_length(void);
  *
  * This length does not include the NUL byte. Hostnames are NUL-terminated C
  * strings, so they are 255 characters plus one NUL byte.
- *
- * @deprecated The macro will be removed in 0.3.0. Use the function instead.
  */
 #define TOX_MAX_HOSTNAME_LENGTH        255
 
@@ -536,15 +539,34 @@ void tox_kill(Tox *_Nullable tox);
  */
 size_t tox_get_savedata_size(const Tox *_Nonnull tox);
 
+typedef enum Tox_Err_Get_Savedata {
+
+    /**
+     * The function returned successfully.
+     */
+    TOX_ERR_GET_SAVEDATA_OK,
+
+    /**
+     * The buffer is smaller than the Tox instance data: tox_get_savedata_size
+     * says how big it needs to be.
+     */
+    TOX_ERR_GET_SAVEDATA_TOO_SMALL,
+
+} Tox_Err_Get_Savedata;
+
+const char *_Nonnull tox_err_get_savedata_to_string(Tox_Err_Get_Savedata value);
+
 /**
- * @brief Store all information associated with the Tox instance to a byte
- *   array.
+ * @brief Store all information associated with the Tox instance in
+ *   `savedata`, which is `savedata_size` bytes long.
  *
- * @param savedata A memory region large enough to store the Tox instance
- *   data. Call tox_get_savedata_size to find the number of bytes required. If
- *   this parameter is NULL, this function has no effect.
+ * tox_get_savedata_size says how many bytes that takes. NULL is a buffer of
+ * size 0.
+ *
+ * @return true on success, false if the data doesn't fit.
  */
-void tox_get_savedata(const Tox *_Nonnull tox, uint8_t savedata[_Nullable]);
+bool tox_get_savedata(const Tox *_Nonnull tox, uint8_t savedata[_Nullable], size_t savedata_size,
+                      Tox_Err_Get_Savedata *_Nullable error);
 
 /** @} */
 
@@ -591,11 +613,11 @@ const char *_Nonnull tox_err_bootstrap_to_string(Tox_Err_Bootstrap value);
  *   at most TOX_MAX_HOSTNAME_LENGTH chars, including the NUL byte.
  * @param port The port on the host on which the bootstrap Tox instance is
  *   listening.
- * @param public_key The DHT public key of the bootstrap node
+ * @param dht_id The DHT public key of the bootstrap node
  *   (TOX_DHT_ID_SIZE bytes).
  * @return true on success.
  */
-bool tox_bootstrap(Tox *_Nonnull tox, const char *_Nullable host, Tox_Port port, const Tox_Dht_Id _Nullable public_key, Tox_Err_Bootstrap *_Nullable error);
+bool tox_bootstrap(Tox *_Nonnull tox, const char *_Nullable host, Tox_Port port, const Tox_Dht_Id _Nullable dht_id, Tox_Err_Bootstrap *_Nullable error);
 
 /**
  * @brief Adds additional host:port pair as TCP relay.
@@ -607,11 +629,11 @@ bool tox_bootstrap(Tox *_Nonnull tox, const char *_Nullable host, Tox_Port port,
  * @param host The hostname or IP address (IPv4 or IPv6) of the TCP relay.
  *   Must be at most TOX_MAX_HOSTNAME_LENGTH chars, including the NUL byte.
  * @param port The port on the host on which the TCP relay is listening.
- * @param public_key The DHT public key of the TCP relay
+ * @param dht_id The DHT public key of the TCP relay
  *   (TOX_DHT_ID_SIZE bytes).
  * @return true on success.
  */
-bool tox_add_tcp_relay(Tox *_Nonnull tox, const char *_Nullable host, Tox_Port port, const Tox_Dht_Id _Nullable public_key, Tox_Err_Bootstrap *_Nullable error);
+bool tox_add_tcp_relay(Tox *_Nonnull tox, const char *_Nullable host, Tox_Port port, const Tox_Dht_Id _Nullable dht_id, Tox_Err_Bootstrap *_Nullable error);
 
 /**
  * @brief Protocols that can be used to connect to the network or friends.
@@ -799,19 +821,34 @@ bool tox_self_set_name(Tox *_Nonnull tox, const uint8_t name[_Nullable], size_t 
  */
 size_t tox_self_get_name_size(const Tox *_Nonnull tox);
 
+typedef enum Tox_Err_Self_Get_Name {
+
+    /**
+     * The function returned successfully.
+     */
+    TOX_ERR_SELF_GET_NAME_OK,
+
+    /**
+     * The buffer is smaller than the nickname: tox_self_get_name_size says how
+     * big it needs to be.
+     */
+    TOX_ERR_SELF_GET_NAME_TOO_SMALL,
+
+} Tox_Err_Self_Get_Name;
+
+const char *_Nonnull tox_err_self_get_name_to_string(Tox_Err_Self_Get_Name value);
+
 /**
- * @brief Write the nickname set by tox_self_set_name to a byte array.
+ * @brief Write the nickname set by tox_self_set_name into `name`, which is
+ *   `name_size` bytes long.
  *
- * If no nickname was set before calling this function, the name is empty,
- * and this function has no effect.
+ * tox_self_get_name_size says how many bytes that takes. If no nickname was
+ * set, the name is empty. NULL is a buffer of size 0.
  *
- * Call tox_self_get_name_size to find out how much memory to allocate for
- * the result.
- *
- * @param name A valid memory location large enough to hold the nickname.
- *   If this parameter is NULL, the function has no effect.
+ * @return true on success, false if the nickname doesn't fit.
  */
-void tox_self_get_name(const Tox *_Nonnull tox, uint8_t name[_Nullable]);
+bool tox_self_get_name(const Tox *_Nonnull tox, uint8_t name[_Nullable], size_t name_size,
+                       Tox_Err_Self_Get_Name *_Nullable error);
 
 /**
  * @brief Set the client's status message.
@@ -834,20 +871,34 @@ bool tox_self_set_status_message(
  */
 size_t tox_self_get_status_message_size(const Tox *_Nonnull tox);
 
+typedef enum Tox_Err_Self_Get_Status_Message {
+
+    /**
+     * The function returned successfully.
+     */
+    TOX_ERR_SELF_GET_STATUS_MESSAGE_OK,
+
+    /**
+     * The buffer is smaller than the status message:
+     * tox_self_get_status_message_size says how big it needs to be.
+     */
+    TOX_ERR_SELF_GET_STATUS_MESSAGE_TOO_SMALL,
+
+} Tox_Err_Self_Get_Status_Message;
+
+const char *_Nonnull tox_err_self_get_status_message_to_string(Tox_Err_Self_Get_Status_Message value);
+
 /**
- * @brief Write the status message set by tox_self_set_status_message to a byte
- *   array.
+ * @brief Write the status message set by tox_self_set_status_message into
+ *   `status_message`, which is `status_message_size` bytes long.
  *
- * If no status message was set before calling this function, the status is
- * empty, and this function has no effect.
+ * tox_self_get_status_message_size says how many bytes that takes. If no
+ * status message was set, it is empty. NULL is a buffer of size 0.
  *
- * Call tox_self_get_status_message_size to find out how much memory to allocate
- * for the result.
- *
- * @param status_message A valid memory location large enough to hold the
- *   status message. If this parameter is NULL, the function has no effect.
+ * @return true on success, false if the status message doesn't fit.
  */
-void tox_self_get_status_message(const Tox *_Nonnull tox, uint8_t status_message[_Nullable]);
+bool tox_self_get_status_message(const Tox *_Nonnull tox, uint8_t status_message[_Nullable], size_t status_message_size,
+                                 Tox_Err_Self_Get_Status_Message *_Nullable error);
 
 /**
  * @brief Set the client's user status.
@@ -1052,16 +1103,34 @@ bool tox_friend_exists(const Tox *_Nonnull tox, Tox_Friend_Number friend_number)
  */
 size_t tox_self_get_friend_list_size(const Tox *_Nonnull tox);
 
+typedef enum Tox_Err_Self_Get_Friend_List {
+
+    /**
+     * The function returned successfully.
+     */
+    TOX_ERR_SELF_GET_FRIEND_LIST_OK,
+
+    /**
+     * The buffer is smaller than the friend list: tox_self_get_friend_list_size
+     * says how big it needs to be.
+     */
+    TOX_ERR_SELF_GET_FRIEND_LIST_TOO_SMALL,
+
+} Tox_Err_Self_Get_Friend_List;
+
+const char *_Nonnull tox_err_self_get_friend_list_to_string(Tox_Err_Self_Get_Friend_List value);
+
 /**
- * @brief Copy a list of valid friend numbers into an array.
+ * @brief Copy the valid friend numbers into `friend_list`, which has room for
+ *   `friend_list_count` of them.
  *
- * Call tox_self_get_friend_list_size to determine the number of elements to
- * allocate.
+ * tox_self_get_friend_list_size says how many there are. NULL has room for
+ * none.
  *
- * @param friend_list A memory region with enough space to hold the friend
- *   list. If this parameter is NULL, this function has no effect.
+ * @return true on success, false if they don't fit.
  */
-void tox_self_get_friend_list(const Tox *_Nonnull tox, Tox_Friend_Number friend_list[_Nullable]);
+bool tox_self_get_friend_list(const Tox *_Nonnull tox, Tox_Friend_Number friend_list[_Nullable], size_t friend_list_count,
+                              Tox_Err_Self_Get_Friend_List *_Nullable error);
 
 typedef enum Tox_Err_Friend_Get_Public_Key {
 
@@ -1137,12 +1206,10 @@ typedef enum Tox_Err_Friend_Query {
     TOX_ERR_FRIEND_QUERY_OK,
 
     /**
-     * The pointer parameter for storing the query result (name, message) was
-     * NULL. Unlike the `_self_` variants of these functions, which have no
-     * effect when a parameter is NULL, these functions return an error in that
-     * case.
+     * The buffer is smaller than the name or status message: its `_size`
+     * function says how big it needs to be.
      */
-    TOX_ERR_FRIEND_QUERY_NULL,
+    TOX_ERR_FRIEND_QUERY_TOO_SMALL,
 
     /**
      * The friend_number did not designate a valid friend.
@@ -1165,21 +1232,17 @@ size_t tox_friend_get_name_size(
     const Tox *_Nonnull tox, Tox_Friend_Number friend_number, Tox_Err_Friend_Query *_Nullable error);
 
 /**
- * @brief Write the name of the friend designated by the given friend number to
- *   a byte array.
+ * @brief Write the name of the friend designated by the given friend number
+ *   into `name`, which is `name_size` bytes long.
  *
- * Call tox_friend_get_name_size to determine the allocation size for the `name`
- * parameter.
- *
- * The data written to `name` is equal to the data received by the last
- * `friend_name` callback.
- *
- * @param name A valid memory region large enough to store the friend's name.
+ * tox_friend_get_name_size says how many bytes that takes. The name is the
+ * one the last `friend_name` callback gave. NULL is a buffer of size 0.
  *
  * @return true on success.
  */
 bool tox_friend_get_name(
-    const Tox *_Nonnull tox, Tox_Friend_Number friend_number, uint8_t name[_Nullable], Tox_Err_Friend_Query *_Nullable error);
+    const Tox *_Nonnull tox, Tox_Friend_Number friend_number, uint8_t name[_Nullable], size_t name_size,
+    Tox_Err_Friend_Query *_Nullable error);
 
 /**
  * @param friend_number The friend number of the friend whose name changed.
@@ -1211,19 +1274,16 @@ size_t tox_friend_get_status_message_size(
 
 /**
  * @brief Write the status message of the friend designated by the given friend
- *   number to a byte array.
+ *   number into `status_message`, which is `status_message_size` bytes long.
  *
- * Call tox_friend_get_status_message_size to determine the allocation size for
- * the `status_message` parameter.
+ * tox_friend_get_status_message_size says how many bytes that takes. The
+ * status message is the one the last `friend_status_message` callback gave.
+ * NULL is a buffer of size 0.
  *
- * The data written to `status_message` is equal to the data received by the
- * last `friend_status_message` callback.
- *
- * @param status_message A valid memory region large enough to store the
- *   friend's status message.
+ * @return true on success.
  */
 bool tox_friend_get_status_message(
-    const Tox *_Nonnull tox, Tox_Friend_Number friend_number, uint8_t status_message[_Nullable],
+    const Tox *_Nonnull tox, Tox_Friend_Number friend_number, uint8_t status_message[_Nullable], size_t status_message_size,
     Tox_Err_Friend_Query *_Nullable error);
 
 /**
@@ -1529,6 +1589,7 @@ void tox_callback_friend_message(Tox *_Nonnull tox, tox_friend_message_cb *_Null
 
 typedef uint32_t Tox_File_Number;
 
+// TODO(iphydf): Return void in 0.3.0: it fails only for a NULL argument.
 /**
  * @brief Generates a cryptographic hash of the given data.
  *
@@ -1542,7 +1603,7 @@ typedef uint32_t Tox_File_Number;
  * This function is a wrapper to internal message-digest functions.
  *
  * @param hash A valid memory location the hash data. It must be at least
- *   TOX_HASH_LENGTH bytes in size.
+ *   TOX_HASH_SIZE bytes in size.
  * @param data Data to be hashed or NULL.
  * @param length Size of the data array or 0.
  *
@@ -1580,8 +1641,8 @@ enum Tox_File_Kind {
      *
      * Clients who receive avatar send requests can reject it (by sending
      * TOX_FILE_CONTROL_CANCEL before any other controls), or accept it (by
-     * sending TOX_FILE_CONTROL_RESUME). The file_id of length TOX_HASH_LENGTH
-     * bytes (same length as TOX_FILE_ID_LENGTH) will contain the hash. A client
+     * sending TOX_FILE_CONTROL_RESUME). The file_id of length TOX_HASH_SIZE
+     * bytes (same length as TOX_FILE_ID_SIZE) will contain the hash. A client
      * can compare this hash with a saved hash and send TOX_FILE_CONTROL_CANCEL
      * to terminate the avatar transfer if it matches.
      *
@@ -1805,7 +1866,7 @@ const char *_Nonnull tox_err_file_get_to_string(Tox_Err_File_Get value);
  * @param friend_number The friend number of the friend the file is being
  *   transferred to or received from.
  * @param file_number The friend-specific identifier for the file transfer.
- * @param file_id A memory region of at least TOX_FILE_ID_LENGTH bytes.
+ * @param file_id A memory region of at least TOX_FILE_ID_SIZE bytes.
  *
  * @return true on success.
  */
@@ -1844,7 +1905,7 @@ const char *_Nonnull tox_err_file_by_id_to_string(Tox_Err_File_By_Id value);
  * Return the file number associated with the specified friend number and File ID.
  *
  * @param friend_number The friend number of the friend the file is being sent to or received from.
- * @param file_id A memory region of at least TOX_FILE_ID_LENGTH bytes.
+ * @param file_id A memory region of at least TOX_FILE_ID_SIZE bytes.
  *
  * @return the file number on success, UINT32_MAX on failure.
  */
@@ -1942,7 +2003,7 @@ const char *_Nonnull tox_err_file_send_to_string(Tox_Err_File_Send value);
  * @param kind The meaning of the file to be sent.
  * @param file_size Size in bytes of the file the client wants to send,
  *   UINT64_MAX if unknown or streaming.
- * @param file_id A file identifier of length TOX_FILE_ID_LENGTH that can be
+ * @param file_id A file identifier of length TOX_FILE_ID_SIZE that can be
  *   used to uniquely identify file transfers across Tox restarts. If NULL, a
  *   random one will be generated by the library. It can then be obtained by
  *   using `tox_file_get_file_id()`.
@@ -2367,6 +2428,12 @@ typedef enum Tox_Err_Conference_Peer_Query {
      */
     TOX_ERR_CONFERENCE_PEER_QUERY_NO_CONNECTION,
 
+    /**
+     * The buffer is smaller than the peer's name: its `_size` function says
+     * how big it needs to be.
+     */
+    TOX_ERR_CONFERENCE_PEER_QUERY_TOO_SMALL,
+
 } Tox_Err_Conference_Peer_Query;
 
 const char *_Nonnull tox_err_conference_peer_query_to_string(Tox_Err_Conference_Peer_Query value);
@@ -2391,18 +2458,17 @@ size_t tox_conference_peer_get_name_size(
     Tox_Err_Conference_Peer_Query *_Nullable error);
 
 /**
- * @brief Copy the name of peer_number who is in conference_number to name.
+ * @brief Copy the name of peer_number who is in conference_number into
+ *   `name`, which is `name_size` bytes long.
  *
- * Call tox_conference_peer_get_name_size to determine the allocation size for
- * the `name` parameter.
- *
- * @param name A valid memory region large enough to store the peer's name.
+ * tox_conference_peer_get_name_size says how many bytes that takes. NULL is a
+ * buffer of size 0.
  *
  * @return true on success.
  */
 bool tox_conference_peer_get_name(
     const Tox *_Nonnull tox, Tox_Conference_Number conference_number, Tox_Conference_Peer_Number peer_number,
-    uint8_t name[_Nonnull], Tox_Err_Conference_Peer_Query *_Nullable error);
+    uint8_t name[_Nullable], size_t name_size, Tox_Err_Conference_Peer_Query *_Nullable error);
 
 /**
  * @brief Copy the public key of peer_number who is in conference_number to
@@ -2445,19 +2511,17 @@ size_t tox_conference_offline_peer_get_name_size(
     Tox_Conference_Offline_Peer_Number offline_peer_number, Tox_Err_Conference_Peer_Query *_Nullable error);
 
 /**
- * @brief Copy the name of offline_peer_number who is in conference_number to
- *   name.
+ * @brief Copy the name of offline_peer_number who is in conference_number into
+ *   `name`, which is `name_size` bytes long.
  *
- * Call tox_conference_offline_peer_get_name_size to determine the allocation
- * size for the `name` parameter.
- *
- * @param name A valid memory region large enough to store the peer's name.
+ * tox_conference_offline_peer_get_name_size says how many bytes that takes.
+ * NULL is a buffer of size 0.
  *
  * @return true on success.
  */
 bool tox_conference_offline_peer_get_name(
     const Tox *_Nonnull tox, Tox_Conference_Number conference_number, Tox_Conference_Offline_Peer_Number offline_peer_number,
-    uint8_t name[_Nonnull], Tox_Err_Conference_Peer_Query *_Nullable error);
+    uint8_t name[_Nullable], size_t name_size, Tox_Err_Conference_Peer_Query *_Nullable error);
 
 /**
  * @brief Copy the public key of offline_peer_number who is in conference_number
@@ -2523,6 +2587,11 @@ typedef enum Tox_Err_Conference_Invite {
      * The client is not connected to the conference.
      */
     TOX_ERR_CONFERENCE_INVITE_NO_CONNECTION,
+
+    /**
+     * The friend_number passed did not designate a valid friend.
+     */
+    TOX_ERR_CONFERENCE_INVITE_FRIEND_NOT_FOUND,
 
 } Tox_Err_Conference_Invite;
 
@@ -2687,6 +2756,12 @@ typedef enum Tox_Err_Conference_Title {
      */
     TOX_ERR_CONFERENCE_TITLE_FAIL_SEND,
 
+    /**
+     * The buffer is smaller than the title: tox_conference_get_title_size says
+     * how big it needs to be.
+     */
+    TOX_ERR_CONFERENCE_TITLE_TOO_SMALL,
+
 } Tox_Err_Conference_Title;
 
 const char *_Nonnull tox_err_conference_title_to_string(Tox_Err_Conference_Title value);
@@ -2703,23 +2778,18 @@ size_t tox_conference_get_title_size(
     const Tox *_Nonnull tox, Tox_Conference_Number conference_number, Tox_Err_Conference_Title *_Nullable error);
 
 /**
- * @brief Write the title designated by the given conference number to a byte
- *   array.
+ * @brief Write the title designated by the given conference number into
+ *   `title`, which is `title_size` bytes long.
  *
- * Call tox_conference_get_title_size to determine the allocation size for the
- * `title` parameter.
- *
- * The data written to `title` is equal to the data received by the last
- * `conference_title` callback.
- *
- * @param title A valid memory region large enough to store the title.
- *   If this parameter is NULL, this function has no effect.
+ * tox_conference_get_title_size says how many bytes that takes. The title is
+ * the one the last `conference_title` callback gave. NULL is a buffer of size
+ * 0.
  *
  * @return true on success.
  */
 bool tox_conference_get_title(
     const Tox *_Nonnull tox, Tox_Conference_Number conference_number,
-    uint8_t title[_Nullable],
+    uint8_t title[_Nullable], size_t title_size,
     Tox_Err_Conference_Title *_Nullable error);
 
 /**
@@ -2743,11 +2813,29 @@ bool tox_conference_set_title(
  */
 size_t tox_conference_get_chatlist_size(const Tox *_Nonnull tox);
 
+typedef enum Tox_Err_Conference_Get_Chatlist {
+
+    /**
+     * The function returned successfully.
+     */
+    TOX_ERR_CONFERENCE_GET_CHATLIST_OK,
+
+    /**
+     * The buffer is smaller than the list of conferences:
+     * tox_conference_get_chatlist_size says how big it needs to be.
+     */
+    TOX_ERR_CONFERENCE_GET_CHATLIST_TOO_SMALL,
+
+} Tox_Err_Conference_Get_Chatlist;
+
+const char *_Nonnull tox_err_conference_get_chatlist_to_string(Tox_Err_Conference_Get_Chatlist value);
+
 /**
- * @brief Copy a list of valid conference numbers into the array chatlist.
+ * @brief Copy the valid conference numbers into `chatlist`, which has room for
+ *   `chatlist_count` of them.
  *
- * Determine how much space to allocate for the array with the
- * `tox_conference_get_chatlist_size` function.
+ * tox_conference_get_chatlist_size says how many there are. NULL has room for
+ * none.
  *
  * Note that `tox_get_savedata` saves all connected conferences; when a Tox
  * instance is created from savedata in which conferences were saved, those
@@ -2757,7 +2845,8 @@ size_t tox_conference_get_chatlist_size(const Tox *_Nonnull tox);
  * The conference number of a loaded conference may differ from the conference
  * number it had when it was saved.
  */
-void tox_conference_get_chatlist(const Tox *_Nonnull tox, Tox_Conference_Number chatlist[_Nonnull]);
+bool tox_conference_get_chatlist(const Tox *_Nonnull tox, Tox_Conference_Number chatlist[_Nullable], size_t chatlist_count,
+                                 Tox_Err_Conference_Get_Chatlist *_Nullable error);
 
 /**
  * @brief Returns the type of conference (Tox_Conference_Type) that
@@ -2788,6 +2877,22 @@ Tox_Conference_Type tox_conference_get_type(
     const Tox *_Nonnull tox, Tox_Conference_Number conference_number,
     Tox_Err_Conference_Get_Type *_Nullable error);
 
+typedef enum Tox_Err_Conference_Get_Id {
+
+    /**
+     * The function returned successfully.
+     */
+    TOX_ERR_CONFERENCE_GET_ID_OK,
+
+    /**
+     * The conference number passed did not designate a valid conference.
+     */
+    TOX_ERR_CONFERENCE_GET_ID_CONFERENCE_NOT_FOUND,
+
+} Tox_Err_Conference_Get_Id;
+
+const char *_Nonnull tox_err_conference_get_id_to_string(Tox_Err_Conference_Get_Id value);
+
 /**
  * @brief Get the conference unique ID.
  *
@@ -2798,7 +2903,8 @@ Tox_Conference_Type tox_conference_get_type(
  * @return true on success.
  */
 bool tox_conference_get_id(
-    const Tox *_Nonnull tox, Tox_Conference_Number conference_number, Tox_Conference_Id _Nullable id);
+    const Tox *_Nonnull tox, Tox_Conference_Number conference_number, Tox_Conference_Id _Nullable id,
+    Tox_Err_Conference_Get_Id *_Nullable error);
 
 typedef enum Tox_Err_Conference_By_Id {
 
@@ -2830,59 +2936,6 @@ const char *_Nonnull tox_err_conference_by_id_to_string(Tox_Err_Conference_By_Id
  */
 Tox_Conference_Number tox_conference_by_id(
     const Tox *_Nonnull tox, const Tox_Conference_Id _Nullable id, Tox_Err_Conference_By_Id *_Nullable error);
-
-#ifndef TOX_HIDE_DEPRECATED
-/**
- * @brief Get the conference unique ID.
- *
- * If uid is NULL, this function has no effect.
- *
- * @param uid A memory region large enough to store TOX_CONFERENCE_UID_SIZE
- *   bytes.
- *
- * @return true on success.
- * @deprecated use tox_conference_get_id instead (exactly the same function,
- *   just renamed).
- */
-bool tox_conference_get_uid(
-    const Tox *_Nonnull tox, Tox_Conference_Number conference_number, Tox_Conference_Uid _Nullable uid);
-#endif /* TOX_HIDE_DEPRECATED */
-
-typedef enum Tox_Err_Conference_By_Uid {
-
-    /**
-     * The function returned successfully.
-     */
-    TOX_ERR_CONFERENCE_BY_UID_OK,
-
-    /**
-     * One of the arguments to the function was NULL when it was not expected.
-     */
-    TOX_ERR_CONFERENCE_BY_UID_NULL,
-
-    /**
-     * No conference with the given uid exists on the conference list.
-     */
-    TOX_ERR_CONFERENCE_BY_UID_NOT_FOUND,
-
-} Tox_Err_Conference_By_Uid;
-
-const char *_Nonnull tox_err_conference_by_uid_to_string(Tox_Err_Conference_By_Uid value);
-
-#ifndef TOX_HIDE_DEPRECATED
-/**
- * @brief Return the conference number associated with the specified uid.
- *
- * @param uid A byte array containing the conference id
- *   (TOX_CONFERENCE_UID_SIZE).
- *
- * @return the conference number on success, an unspecified value on failure.
- * @deprecated use tox_conference_by_id instead (exactly the same function,
- *   just renamed).
- */
-Tox_Conference_Number tox_conference_by_uid(
-    const Tox *_Nonnull tox, const Tox_Conference_Uid _Nullable uid, Tox_Err_Conference_By_Uid *_Nullable error);
-#endif /* TOX_HIDE_DEPRECATED */
 
 /** @} */
 
@@ -2925,7 +2978,7 @@ typedef enum Tox_Err_Friend_Custom_Packet {
     TOX_ERR_FRIEND_CUSTOM_PACKET_EMPTY,
 
     /**
-     * Packet data length exceeded TOX_MAX_CUSTOM_PACKET_SIZE.
+     * Packet data length exceeded TOX_MAX_CUSTOM_PACKET_LENGTH.
      */
     TOX_ERR_FRIEND_CUSTOM_PACKET_TOO_LONG,
 
@@ -2942,7 +2995,7 @@ const char *_Nonnull tox_err_friend_custom_packet_to_string(Tox_Err_Friend_Custo
  * @brief Send a custom lossy packet to a friend.
  *
  * The first byte of data must be in the range 192-254. Maximum length of a
- * custom packet is TOX_MAX_CUSTOM_PACKET_SIZE.
+ * custom packet is TOX_MAX_CUSTOM_PACKET_LENGTH.
  *
  * Lossy packets behave like UDP packets, meaning they might never reach the
  * other side or might arrive more than once (if someone is messing with the
@@ -2967,7 +3020,7 @@ bool tox_friend_send_lossy_packet(
  * @brief Send a custom lossless packet to a friend.
  *
  * The first byte of data must be either 69 or in the range 160-191. Maximum length of a
- * custom packet is TOX_MAX_CUSTOM_PACKET_SIZE.
+ * custom packet is TOX_MAX_CUSTOM_PACKET_LENGTH.
  *
  * Lossless packet behaviour is comparable to TCP (reliability, arrive in order)
  * but with packets instead of a stream.
@@ -3077,6 +3130,8 @@ Tox_Port tox_self_get_tcp_port(const Tox *_Nonnull tox, Tox_Err_Get_Port *_Nulla
  */
 
 typedef uint32_t Tox_Group_Number;
+// TODO(iphydf): Rename the callbacks' `peer_id` parameters to `peer_number`,
+// with the events' `get_peer_id` and `tox_group_self_get_peer_id`.
 typedef uint32_t Tox_Group_Peer_Number;
 typedef uint32_t Tox_Group_Message_Id;
 
@@ -3131,9 +3186,9 @@ uint32_t tox_group_max_group_name_length(void);
 /**
  * Maximum length of a group password.
  */
-#define TOX_GROUP_MAX_PASSWORD_SIZE    32
+#define TOX_GROUP_MAX_PASSWORD_LENGTH  32
 
-uint32_t tox_group_max_password_size(void);
+uint32_t tox_group_max_password_length(void);
 
 /**
  * Number of bytes in a group Chat ID.
@@ -3375,7 +3430,7 @@ typedef enum Tox_Err_Group_Join {
 
     /**
      * Failed to set password. This usually occurs if the password exceeds
-     * TOX_GROUP_MAX_PASSWORD_SIZE.
+     * TOX_GROUP_MAX_PASSWORD_LENGTH.
      */
     TOX_ERR_GROUP_JOIN_PASSWORD,
 
@@ -3404,7 +3459,7 @@ const char *_Nonnull tox_err_group_join_to_string(Tox_Err_Group_Join value);
  *   password is required.
  * @param password_length The length of the password. If length is equal to
  *   zero, the password parameter is ignored. length must be no larger than
- *   TOX_GROUP_MAX_PASSWORD_SIZE.
+ *   TOX_GROUP_MAX_PASSWORD_LENGTH.
  * @param name The name of the peer joining the group.
  * @param name_length The length of the peer's name. This must be greater than
  *   zero and no larger than TOX_MAX_NAME_LENGTH.
@@ -3470,44 +3525,6 @@ const char *_Nonnull tox_err_group_disconnect_to_string(Tox_Err_Group_Disconnect
  * @param group_number The group number of the designated group.
  */
 bool tox_group_disconnect(const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Err_Group_Disconnect *_Nullable error);
-
-typedef enum Tox_Err_Group_Reconnect {
-
-    /**
-     * The function returned successfully.
-     */
-    TOX_ERR_GROUP_RECONNECT_OK,
-
-    /**
-     * The group number passed did not designate a valid group.
-     */
-    TOX_ERR_GROUP_RECONNECT_GROUP_NOT_FOUND,
-
-    /**
-     * There was a core error when initiating the group.
-     */
-    TOX_ERR_GROUP_RECONNECT_CORE,
-
-} Tox_Err_Group_Reconnect;
-
-const char *_Nonnull tox_err_group_reconnect_to_string(Tox_Err_Group_Reconnect value);
-
-#ifndef TOX_HIDE_DEPRECATED
-/**
- * Reconnects to a group.
- *
- * This function disconnects from all peers in the group, then attempts to
- * reconnect with the group. The caller's state is not changed (i.e. name,
- * status, role, chat public key etc.).
- *
- * @param group_number The group number of the group we wish to reconnect to.
- *
- * @return true on success.
- *
- * @deprecated Use `tox_group_join` instead.
- */
-bool tox_group_reconnect(Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Err_Group_Reconnect *_Nullable error);
-#endif /* TOX_HIDE_DEPRECATED */
 
 typedef enum Tox_Err_Group_Leave {
 
@@ -3576,6 +3593,12 @@ typedef enum Tox_Err_Group_Self_Query {
      */
     TOX_ERR_GROUP_SELF_QUERY_GROUP_NOT_FOUND,
 
+    /**
+     * The buffer is smaller than the value: its `_size` function says how big
+     * it needs to be.
+     */
+    TOX_ERR_GROUP_SELF_QUERY_TOO_SMALL,
+
 } Tox_Err_Group_Self_Query;
 
 const char *_Nonnull tox_err_group_self_query_to_string(Tox_Err_Group_Self_Query value);
@@ -3643,22 +3666,17 @@ bool tox_group_self_set_name(
 size_t tox_group_self_get_name_size(const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Err_Group_Self_Query *_Nullable error);
 
 /**
- * Write the nickname set by tox_group_self_set_name to a byte array.
+ * Write the nickname set by tox_group_self_set_name into `name`, which is
+ * `name_size` bytes long.
  *
- * If no nickname was set before calling this function, the name is empty,
- * and this function has no effect.
- *
- * Call tox_group_self_get_name_size to find out how much memory to allocate for
- * the result.
- *
- * @param name A valid memory location large enough to hold the nickname.
- *   If this parameter is NULL, the function has no effect.
+ * tox_group_self_get_name_size says how many bytes that takes. NULL is a
+ * buffer of size 0.
  *
  * @return true on success.
  */
 bool tox_group_self_get_name(
     const Tox *_Nonnull tox, Tox_Group_Number group_number,
-    uint8_t name[_Nullable], Tox_Err_Group_Self_Query *_Nullable error);
+    uint8_t name[_Nullable], size_t name_size, Tox_Err_Group_Self_Query *_Nullable error);
 
 /**
  * Error codes for self status setting.
@@ -3757,6 +3775,12 @@ typedef enum Tox_Err_Group_Peer_Query {
      */
     TOX_ERR_GROUP_PEER_QUERY_PEER_NOT_FOUND,
 
+    /**
+     * The buffer is smaller than the value: its `_size` function says how big
+     * it needs to be.
+     */
+    TOX_ERR_GROUP_PEER_QUERY_TOO_SMALL,
+
 } Tox_Err_Group_Peer_Query;
 
 const char *_Nonnull tox_err_group_peer_query_to_string(Tox_Err_Group_Peer_Query value);
@@ -3766,46 +3790,41 @@ const char *_Nonnull tox_err_group_peer_query_to_string(Tox_Err_Group_Peer_Query
  * the return value is unspecified.
  *
  * @param group_number The group number of the group we wish to query.
- * @param peer_id The ID of the peer whose name length we want to retrieve.
+ * @param peer_number The number of the peer whose name length we want to retrieve.
  *
  * The return value is equal to the `length` argument received by the last
  * `group_peer_name` callback.
  */
-size_t tox_group_peer_get_name_size(const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_id,
+size_t tox_group_peer_get_name_size(const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_number,
                                     Tox_Err_Group_Peer_Query *_Nullable error);
 
 /**
- * Write the name of the peer designated by the given ID to a byte
- * array.
+ * Write the name of the peer designated by the given ID into `name`, which is
+ * `name_size` bytes long.
  *
- * Call tox_group_peer_get_name_size to determine the allocation size for the
- * `name` parameter.
- *
- * The data written to `name` is equal to the data received by the last
- * `group_peer_name` callback.
+ * tox_group_peer_get_name_size says how many bytes that takes. The name is the
+ * one the last `group_peer_name` callback gave. NULL is a buffer of size 0.
  *
  * @param group_number The group number of the group we wish to query.
- * @param peer_id The ID of the peer whose name we wish to retrieve.
- * @param name A valid memory region large enough to store the friend's name.
- *   If this parameter is NULL, this function call has no effect.
+ * @param peer_number The number of the peer whose name we wish to retrieve.
  *
  * @return true on success.
  */
 bool tox_group_peer_get_name(
-    const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_id,
-    uint8_t name[_Nullable], Tox_Err_Group_Peer_Query *_Nullable error);
+    const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_number,
+    uint8_t name[_Nullable], size_t name_size, Tox_Err_Group_Peer_Query *_Nullable error);
 
 /**
  * Return the peer's user status (away/busy/...). If the ID or group number is
  * invalid, the return value is unspecified.
  *
  * @param group_number The group number of the group we wish to query.
- * @param peer_id The ID of the peer whose status we wish to query.
+ * @param peer_number The number of the peer whose status we wish to query.
  *
  * The status returned is equal to the last status received through the
  * `group_peer_status` callback.
  */
-Tox_User_Status tox_group_peer_get_status(const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_id,
+Tox_User_Status tox_group_peer_get_status(const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_number,
         Tox_Err_Group_Peer_Query *_Nullable error);
 
 /**
@@ -3813,29 +3832,29 @@ Tox_User_Status tox_group_peer_get_status(const Tox *_Nonnull tox, Tox_Group_Num
  * is invalid, the return value is unspecified.
  *
  * @param group_number The group number of the group we wish to query.
- * @param peer_id The ID of the peer whose role we wish to query.
+ * @param peer_number The number of the peer whose role we wish to query.
  *
  * The role returned is equal to the last role received through the
  * `group_moderation` callback.
  */
-Tox_Group_Role tox_group_peer_get_role(const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_id,
+Tox_Group_Role tox_group_peer_get_role(const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_number,
                                        Tox_Err_Group_Peer_Query *_Nullable error);
 
 /**
  * Return the type of connection we have established with a peer.
  *
- * If `peer_id` designates ourself, the return value indicates whether we're
+ * If `peer_number` designates ourself, the return value indicates whether we're
  * capable of making UDP connections with other peers, or are limited to TCP
  * connections.
  *
  * @param group_number The group number of the group we wish to query.
- * @param peer_id The ID of the peer whose connection status we wish to query.
+ * @param peer_number The number of the peer whose connection status we wish to query.
  */
-Tox_Connection tox_group_peer_get_connection_status(const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_id,
+Tox_Connection tox_group_peer_get_connection_status(const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_number,
         Tox_Err_Group_Peer_Query *_Nullable error);
 
 /**
- * Write the group public key with the designated peer_id for the designated
+ * Write the group public key with the designated peer_number for the designated
  * group number to public_key.
  *
  * This key will be permanently tied to a particular peer until they explicitly
@@ -3846,14 +3865,14 @@ Tox_Connection tox_group_peer_get_connection_status(const Tox *_Nonnull tox, Tox
  * bytes. If `public_key` is NULL this function has no effect.
  *
  * @param group_number The group number of the group we wish to query.
- * @param peer_id The ID of the peer whose public key we wish to retrieve.
+ * @param peer_number The number of the peer whose public key we wish to retrieve.
  * @param public_key A valid memory region large enough to store the public key.
  *   If this parameter is NULL, this function call has no effect.
  *
  * @return true on success.
  */
 bool tox_group_peer_get_public_key(
-    const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_id,
+    const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_number,
     Tox_Public_Key _Nullable public_key, Tox_Err_Group_Peer_Query *_Nullable error);
 
 /**
@@ -3910,6 +3929,12 @@ typedef enum Tox_Err_Group_State_Query {
      * The group number passed did not designate a valid group.
      */
     TOX_ERR_GROUP_STATE_QUERY_GROUP_NOT_FOUND,
+
+    /**
+     * The buffer is smaller than the value: its `_size` function says how big
+     * it needs to be.
+     */
+    TOX_ERR_GROUP_STATE_QUERY_TOO_SMALL,
 
 } Tox_Err_Group_State_Query;
 
@@ -3983,22 +4008,17 @@ bool tox_group_set_topic(
 size_t tox_group_get_topic_size(const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Err_Group_State_Query *_Nullable error);
 
 /**
- * Write the topic designated by the given group number to a byte array.
+ * Write the topic designated by the given group number into `topic`, which is
+ * `topic_size` bytes long.
  *
- * Call tox_group_get_topic_size to determine the allocation size for the
- * `topic` parameter.
- *
- * The data written to `topic` is equal to the data received by the last
- * `group_topic` callback.
- *
- * @param topic A valid memory region large enough to store the topic.
- *   If this parameter is NULL, this function has no effect.
+ * tox_group_get_topic_size says how many bytes that takes. The topic is the
+ * one the last `group_topic` callback gave. NULL is a buffer of size 0.
  *
  * @return true on success.
  */
 bool tox_group_get_topic(
     const Tox *_Nonnull tox, Tox_Group_Number group_number,
-    uint8_t topic[_Nullable], Tox_Err_Group_State_Query *_Nullable error);
+    uint8_t topic[_Nullable], size_t topic_size, Tox_Err_Group_State_Query *_Nullable error);
 
 /**
  * @param group_number The group number of the group the topic change is
@@ -4027,20 +4047,17 @@ void tox_callback_group_topic(Tox *_Nonnull tox, tox_group_topic_cb *_Nullable c
 size_t tox_group_get_name_size(const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Err_Group_State_Query *_Nullable error);
 
 /**
- * Write the name of the group designated by the given group number to a byte
- * array.
+ * Write the name of the group designated by the given group number into
+ * `name`, which is `name_size` bytes long.
  *
- * Call tox_group_get_name_size to determine the allocation size for the `name`
- * parameter.
- *
- * @param name A valid memory region large enough to store the group name.
- *   If this parameter is NULL, this function call has no effect.
+ * tox_group_get_name_size says how many bytes that takes. NULL is a buffer of
+ * size 0.
  *
  * @return true on success.
  */
 bool tox_group_get_name(
     const Tox *_Nonnull tox, Tox_Group_Number group_number,
-    uint8_t name[_Nullable], Tox_Err_Group_State_Query *_Nullable error);
+    uint8_t name[_Nullable], size_t name_size, Tox_Err_Group_State_Query *_Nullable error);
 
 /**
  * Write the Chat ID designated by the given group number to a byte array.
@@ -4091,25 +4108,34 @@ Tox_Group_Number tox_group_by_id(
  */
 uint32_t tox_group_get_group_list_size(const Tox *_Nonnull tox);
 
-#ifndef TOX_HIDE_DEPRECATED
-/**
- * Return the number of groups in the Tox chats array.
- *
- * @deprecated Use tox_group_get_group_list_size instead.
- */
-uint32_t tox_group_get_number_groups(const Tox *_Nonnull tox);
-#endif /* TOX_HIDE_DEPRECATED */
+typedef enum Tox_Err_Group_Get_Group_List {
+
+    /**
+     * The function returned successfully.
+     */
+    TOX_ERR_GROUP_GET_GROUP_LIST_OK,
+
+    /**
+     * The buffer is smaller than the group list: tox_group_get_group_list_size
+     * says how big it needs to be.
+     */
+    TOX_ERR_GROUP_GET_GROUP_LIST_TOO_SMALL,
+
+} Tox_Err_Group_Get_Group_List;
+
+const char *_Nonnull tox_err_group_get_group_list_to_string(Tox_Err_Group_Get_Group_List value);
 
 /**
- * Copy a list of valid group numbers into the array group_list.
+ * Copy the valid group numbers into `group_list`, which has room for
+ * `group_list_count` of them.
  *
- * The array must be large enough to hold the number of groups returned by the
- * `tox_group_get_group_list_size` function.
+ * tox_group_get_group_list_size says how many there are. NULL has room for
+ * none.
  *
- * @param group_list A valid memory region large enough to store the group list.
- *   If this parameter is NULL, this function has no effect.
+ * @return true on success, false if they don't fit.
  */
-void tox_group_get_group_list(const Tox *_Nonnull tox, Tox_Group_Number group_list[_Nullable]);
+bool tox_group_get_group_list(const Tox *_Nonnull tox, Tox_Group_Number group_list[_Nullable], size_t group_list_count,
+                              Tox_Err_Group_Get_Group_List *_Nullable error);
 
 /**
  * Return the privacy state of the group designated by the given group number.
@@ -4208,6 +4234,8 @@ void tox_callback_group_topic_lock(Tox *_Nonnull tox, tox_group_topic_lock_cb *_
  */
 uint16_t tox_group_get_peer_limit(const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Err_Group_State_Query *_Nullable error);
 
+// TODO(iphydf): Make peer_limit a uint16_t, as in tox_group_set_peer_limit and
+// tox_group_get_peer_limit, when we can change the ABI. Its event too.
 /**
  * @param group_number The group number of the group for which the peer limit
  *   has changed.
@@ -4230,25 +4258,19 @@ void tox_callback_group_peer_limit(Tox *_Nonnull tox, tox_group_peer_limit_cb *_
 size_t tox_group_get_password_size(const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Err_Group_State_Query *_Nullable error);
 
 /**
- * Write the password for the group designated by the given group number to a
- * byte array.
+ * Write the password for the group designated by the given group number into
+ * `password`, which is `password_size` bytes long.
  *
- * Call tox_group_get_password_size to determine the allocation size for the
- * `password` parameter.
- *
- * The data received is equal to the data received by the last `group_password`
- * callback.
+ * tox_group_get_password_size says how many bytes that takes. The password is
+ * the one the last `group_password` callback gave. NULL is a buffer of size 0.
  *
  * @see the `Group chat Founder controls` section for the respective set
  *   function.
  *
- * @param password A valid memory region large enough to store the group
- *   password. If this parameter is NULL, this function call has no effect.
- *
  * @return true on success.
  */
 bool tox_group_get_password(
-    const Tox *_Nonnull tox, Tox_Group_Number group_number, uint8_t password[_Nullable],
+    const Tox *_Nonnull tox, Tox_Group_Number group_number, uint8_t password[_Nullable], size_t password_size,
     Tox_Err_Group_State_Query *_Nullable error);
 
 /**
@@ -4409,7 +4431,7 @@ const char *_Nonnull tox_err_group_send_private_message_to_string(Tox_Err_Group_
  *
  * @param group_number The group number of the group the message is intended
  *   for.
- * @param peer_id The ID of the peer the message is intended for.
+ * @param peer_number The number of the peer the message is intended for.
  * @param message_type The type of message (normal, action, ...).
  * @param message A pointer to the first element of a byte array
  *   containing the message text.
@@ -4419,7 +4441,7 @@ const char *_Nonnull tox_err_group_send_private_message_to_string(Tox_Err_Group_
  *   returned message ID value will be undefined.
  */
 Tox_Group_Message_Id tox_group_send_private_message(
-    const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_id, Tox_Message_Type message_type,
+    const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_number, Tox_Message_Type message_type,
     const uint8_t message[_Nullable], size_t length,
     Tox_Err_Group_Send_Private_Message *_Nullable error);
 
@@ -4477,7 +4499,7 @@ const char *_Nonnull tox_err_group_send_custom_packet_to_string(Tox_Err_Group_Se
  * Unless latency is an issue or message reliability is not important, it is
  * recommended that you use lossless packets.
  *
- * The message length may not exceed TOX_MAX_CUSTOM_PACKET_SIZE. Larger packets
+ * The message length may not exceed TOX_MAX_CUSTOM_PACKET_LENGTH. Larger packets
  * must be split by the client and sent as separate packets. Other clients can
  * then reassemble the fragments. Packets may not be empty.
  *
@@ -4554,7 +4576,7 @@ const char *_Nonnull tox_err_group_send_custom_private_packet_to_string(Tox_Err_
  * Unless latency is an issue or message reliability is not important, it is
  * recommended that you use lossless packets.
  *
- * The packet length may not exceed TOX_MAX_CUSTOM_PACKET_SIZE. Larger packets
+ * The packet length may not exceed TOX_MAX_CUSTOM_PACKET_LENGTH. Larger packets
  * must be split by the client and sent as separate packets. Other clients can
  * then reassemble the fragments. Packets may not be empty.
  *
@@ -4562,14 +4584,14 @@ const char *_Nonnull tox_err_group_send_custom_private_packet_to_string(Tox_Err_
  * so that clients can tell their packets apart.
  *
  * @param group_number The group number of the group the packet is intended for.
- * @param peer_id The ID of the peer the packet is intended for.
+ * @param peer_number The number of the peer the packet is intended for.
  * @param lossless True if the packet should be lossless.
  * @param data A byte array containing the packet data.
  * @param length The length of the packet data byte array.
  *
  * @return true on success.
  */
-bool tox_group_send_custom_private_packet(const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_id, bool lossless,
+bool tox_group_send_custom_private_packet(const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_number, bool lossless,
         const uint8_t data[_Nullable], size_t length,
         Tox_Err_Group_Send_Custom_Private_Packet *_Nullable error);
 
@@ -4745,7 +4767,7 @@ typedef enum Tox_Err_Group_Invite_Accept {
 
     /**
      * Failed to set password. This usually occurs if the password exceeds
-     * TOX_GROUP_MAX_PASSWORD_SIZE.
+     * TOX_GROUP_MAX_PASSWORD_LENGTH.
      */
     TOX_ERR_GROUP_INVITE_ACCEPT_PASSWORD,
 
@@ -4781,7 +4803,7 @@ const char *_Nonnull tox_err_group_invite_accept_to_string(Tox_Err_Group_Invite_
  *   password is required.
  * @param password_length The length of the password. If password_length is
  *   equal to zero, the password parameter will be ignored. password_length
- *   must be no larger than TOX_GROUP_MAX_PASSWORD_SIZE.
+ *   must be no larger than TOX_GROUP_MAX_PASSWORD_LENGTH.
  *
  * @return the group_number on success, UINT32_MAX on failure.
  */
@@ -4970,7 +4992,7 @@ typedef enum Tox_Err_Group_Set_Password {
     TOX_ERR_GROUP_SET_PASSWORD_PERMISSIONS,
 
     /**
-     * Password length exceeded TOX_GROUP_MAX_PASSWORD_SIZE.
+     * Password length exceeded TOX_GROUP_MAX_PASSWORD_LENGTH.
      */
     TOX_ERR_GROUP_SET_PASSWORD_TOO_LONG,
 
@@ -5005,7 +5027,7 @@ const char *_Nonnull tox_err_group_set_password_to_string(Tox_Err_Group_Set_Pass
  * @param password The password we want to set. Set password to NULL to unset
  *   the password.
  * @param length The length of the password. length must be no longer than
- *   TOX_GROUP_MAX_PASSWORD_SIZE.
+ *   TOX_GROUP_MAX_PASSWORD_LENGTH.
  *
  * @return true on success.
  */
@@ -5282,12 +5304,12 @@ const char *_Nonnull tox_err_group_set_ignore_to_string(Tox_Err_Group_Set_Ignore
  *
  * @param group_number The group number of the group in which you wish to ignore
  *   a peer.
- * @param peer_id The ID of the peer who shall be ignored or unignored.
+ * @param peer_number The number of the peer who shall be ignored or unignored.
  * @param ignore True to ignore the peer, false to unignore the peer.
  *
  * @return true on success.
  */
-bool tox_group_set_ignore(Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_id, bool ignore,
+bool tox_group_set_ignore(Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_number, bool ignore,
                           Tox_Err_Group_Set_Ignore *_Nullable error);
 
 typedef enum Tox_Err_Group_Set_Role {
@@ -5348,12 +5370,12 @@ const char *_Nonnull tox_err_group_set_role_to_string(Tox_Err_Group_Set_Role val
  *
  * @param group_number The group number of the group the in which you wish set
  *   the peer's role.
- * @param peer_id The ID of the peer whose role you wish to set.
+ * @param peer_number The number of the peer whose role you wish to set.
  * @param role The role you wish to set the peer to.
  *
  * @return true on success.
  */
-bool tox_group_set_role(Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_id, Tox_Group_Role role,
+bool tox_group_set_role(Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_number, Tox_Group_Role role,
                         Tox_Err_Group_Set_Role *_Nullable error);
 
 typedef enum Tox_Err_Group_Kick_Peer {
@@ -5408,11 +5430,11 @@ const char *_Nonnull tox_err_group_kick_peer_to_string(Tox_Err_Group_Kick_Peer v
  * caller.
  *
  * @param group_number The group number of the group the action is intended for.
- * @param peer_id The ID of the peer who will be kicked.
+ * @param peer_number The number of the peer who will be kicked.
  *
  * @return true on success.
  */
-bool tox_group_kick_peer(const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_id,
+bool tox_group_kick_peer(const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_number,
                          Tox_Err_Group_Kick_Peer *_Nullable error);
 
 /**
@@ -5479,7 +5501,85 @@ void tox_callback_group_moderation(Tox *_Nonnull tox, tox_group_moderation_cb *_
 //!TOKSTYLE-
 #ifndef DOXYGEN_IGNORE
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* The 0.2 forms of the getters that now take their buffer's size: see the start of this header. */
+void tox_get_savedata(const Tox *_Nonnull tox, uint8_t *_Nullable savedata);
+
+void tox_self_get_name(const Tox *_Nonnull tox, uint8_t *_Nullable name);
+
+void tox_self_get_status_message(const Tox *_Nonnull tox, uint8_t *_Nullable status_message);
+
+void tox_self_get_friend_list(const Tox *_Nonnull tox, Tox_Friend_Number *_Nullable friend_list);
+
+bool tox_friend_get_name(const Tox *_Nonnull tox, Tox_Friend_Number friend_number, uint8_t *_Nullable name, Tox_Err_Friend_Query *_Nullable error);
+
+bool tox_friend_get_status_message(const Tox *_Nonnull tox, Tox_Friend_Number friend_number, uint8_t *_Nullable status_message, Tox_Err_Friend_Query *_Nullable error);
+
+bool tox_conference_peer_get_name(const Tox *_Nonnull tox, Tox_Conference_Number conference_number, Tox_Conference_Peer_Number peer_number, uint8_t *_Nullable name,
+                                  Tox_Err_Conference_Peer_Query *_Nullable error);
+
+bool tox_conference_offline_peer_get_name(const Tox *_Nonnull tox, Tox_Conference_Number conference_number, Tox_Conference_Offline_Peer_Number offline_peer_number,
+        uint8_t *_Nullable name, Tox_Err_Conference_Peer_Query *_Nullable error);
+
+bool tox_conference_get_title(const Tox *_Nonnull tox, Tox_Conference_Number conference_number, uint8_t *_Nullable title, Tox_Err_Conference_Title *_Nullable error);
+
+void tox_conference_get_chatlist(const Tox *_Nonnull tox, Tox_Conference_Number *_Nullable chatlist);
+
+bool tox_group_self_get_name(const Tox *_Nonnull tox, Tox_Group_Number group_number, uint8_t *_Nullable name, Tox_Err_Group_Self_Query *_Nullable error);
+
+bool tox_group_peer_get_name(const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_number, uint8_t *_Nullable name,
+                             Tox_Err_Group_Peer_Query *_Nullable error);
+
+bool tox_group_get_topic(const Tox *_Nonnull tox, Tox_Group_Number group_number, uint8_t *_Nullable topic, Tox_Err_Group_State_Query *_Nullable error);
+
+bool tox_group_get_name(const Tox *_Nonnull tox, Tox_Group_Number group_number, uint8_t *_Nullable name, Tox_Err_Group_State_Query *_Nullable error);
+
+void tox_group_get_group_list(const Tox *_Nonnull tox, Tox_Group_Number *_Nullable group_list);
+
+bool tox_group_get_password(const Tox *_Nonnull tox, Tox_Group_Number group_number, uint8_t *_Nullable password, Tox_Err_Group_State_Query *_Nullable error);
+
+bool tox_conference_get_id(const Tox *_Nonnull tox, Tox_Conference_Number conference_number, Tox_Conference_Id _Nullable id);
+
+/* A friend's name or status message no longer fails with NULL: NULL is a buffer of size 0. */
+#define TOX_ERR_FRIEND_QUERY_NULL TOX_ERR_FRIEND_QUERY_TOO_SMALL
+
+/* Renamed in 0.3.0: a fixed size is _SIZE, the most a varying length can be is MAX_..._LENGTH. */
+#define TOX_HASH_LENGTH TOX_HASH_SIZE
+uint32_t tox_hash_length(void);
+#define TOX_FILE_ID_LENGTH TOX_FILE_ID_SIZE
+uint32_t tox_file_id_length(void);
+#define TOX_MAX_CUSTOM_PACKET_SIZE TOX_MAX_CUSTOM_PACKET_LENGTH
+uint32_t tox_max_custom_packet_size(void);
+#define TOX_GROUP_MAX_PASSWORD_SIZE TOX_GROUP_MAX_PASSWORD_LENGTH
+uint32_t tox_group_max_password_size(void);
+
+/* Removed in 0.3.0 with tox_group_reconnect: use tox_group_join. */
+typedef enum Tox_Err_Group_Reconnect {
+    TOX_ERR_GROUP_RECONNECT_OK,
+    TOX_ERR_GROUP_RECONNECT_GROUP_NOT_FOUND,
+    TOX_ERR_GROUP_RECONNECT_CORE,
+} Tox_Err_Group_Reconnect;
+
+const char *_Nonnull tox_err_group_reconnect_to_string(Tox_Err_Group_Reconnect value);
+
 #ifndef TOX_HIDE_DEPRECATED
+/* Renamed or replaced before 0.3.0. */
+#define TOX_CONFERENCE_UID_SIZE TOX_CONFERENCE_ID_SIZE
+typedef Tox_Conference_Id Tox_Conference_Uid;
+typedef Tox_Err_Conference_By_Id Tox_Err_Conference_By_Uid;
+#define TOX_ERR_CONFERENCE_BY_UID_OK TOX_ERR_CONFERENCE_BY_ID_OK
+#define TOX_ERR_CONFERENCE_BY_UID_NULL TOX_ERR_CONFERENCE_BY_ID_NULL
+#define TOX_ERR_CONFERENCE_BY_UID_NOT_FOUND TOX_ERR_CONFERENCE_BY_ID_NOT_FOUND
+uint32_t tox_conference_uid_size(void);
+Tox_Conference_Number tox_conference_by_uid(const Tox *_Nonnull tox, const Tox_Conference_Uid _Nullable uid, Tox_Err_Conference_By_Uid *_Nullable error);
+const char *_Nonnull tox_err_conference_by_uid_to_string(Tox_Err_Conference_By_Uid value);
+bool tox_conference_get_uid(const Tox *_Nonnull tox, Tox_Conference_Number conference_number, Tox_Conference_Uid _Nullable uid);
+uint32_t tox_group_get_number_groups(const Tox *_Nonnull tox);
+bool tox_group_reconnect(Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Err_Group_Reconnect *_Nullable error);
+
 typedef Tox_Err_Options_New TOX_ERR_OPTIONS_NEW;
 typedef Tox_Err_New TOX_ERR_NEW;
 typedef Tox_Err_Bootstrap TOX_ERR_BOOTSTRAP;
@@ -5512,13 +5612,17 @@ typedef Tox_Err_Friend_Custom_Packet TOX_ERR_FRIEND_CUSTOM_PACKET;
 typedef Tox_Err_Get_Port TOX_ERR_GET_PORT;
 typedef Tox_User_Status TOX_USER_STATUS;
 typedef Tox_Message_Type TOX_MESSAGE_TYPE;
-typedef Tox_Proxy_Type TOX_PROXY_TYPE;
-typedef Tox_Savedata_Type TOX_SAVEDATA_TYPE;
+typedef Tox_Options_Proxy_Type TOX_PROXY_TYPE;
+typedef Tox_Options_Savedata_Type TOX_SAVEDATA_TYPE;
 typedef Tox_Connection TOX_CONNECTION;
 typedef Tox_File_Control TOX_FILE_CONTROL;
 typedef Tox_Conference_Type TOX_CONFERENCE_TYPE;
 typedef enum Tox_File_Kind TOX_FILE_KIND;
 #endif /* TOX_HIDE_DEPRECATED */
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
 
 #endif
 //!TOKSTYLE+

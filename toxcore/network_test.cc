@@ -1,4 +1,5 @@
 // clang-format off
+#include "../testing/support/doubles/fake_event.hh"
 #include "../testing/support/public/simulated_environment.hh"
 #include "network.h"
 // clang-format on
@@ -7,6 +8,8 @@
 
 #include <cstring>
 
+#include "logger.h"
+#include "net_profile.h"
 #include "network_test_util.hh"
 
 namespace {
@@ -173,6 +176,33 @@ TEST(IpportCmp, InvalidAlwaysComparesEqual)
     b.ip.ip.v4.uint8[0] = 0xba;
 
     EXPECT_EQ(ipport_cmp_handler(&a, &b, sizeof(IP_Port)), 0);
+}
+
+TEST(Sendpacket, RecordsNoPacketOfLengthZero)
+{
+    tox::test::SimulatedEnvironment env{12345};
+    auto node = env.create_node(0);
+    Logger *log = logger_new(&node->c_memory);
+    ASSERT_NE(log, nullptr);
+
+    IP ip;
+    ip_init(&ip, false);
+    Ev *ev = tox::test::FakeEvent::create(node->node->fake_network(), &node->c_memory);
+    ASSERT_NE(ev, nullptr);
+    Networking_Core *net
+        = new_networking_ex(log, &node->c_memory, &node->c_network, ev, &ip, 33445, 33446, nullptr);
+    ASSERT_NE(net, nullptr);
+
+    IP_Port target;
+    target.ip = node->node->ip;
+    target.port = net_htons(33447);
+    const uint8_t data[1] = {NET_PACKET_PING_REQUEST};
+    EXPECT_EQ(sendpacket(net, &target, data, 0), 0);
+    EXPECT_EQ(netprof_get_packet_count_total(net_get_net_profile(net), PACKET_DIRECTION_SEND), 0);
+
+    kill_networking(net);
+    ev_kill(ev);
+    logger_kill(log);
 }
 
 }  // namespace

@@ -75,6 +75,8 @@ void ev_del(Ev *_Nonnull ev, Ev_Watch *_Nullable watch);
  * Handles every socket that is ready, each at least once. One whose handler
  * leaves it ready may be handled again in the same call.
  *
+ * Must not be called from a callback.
+ *
  * @return The number of times a socket was found ready, or -1 on error.
  */
 int32_t ev_run(Ev *_Nonnull ev, int32_t timeout_ms);

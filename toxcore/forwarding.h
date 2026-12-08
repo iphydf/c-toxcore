@@ -62,12 +62,12 @@ uint16_t forward_chain_packet_size(uint16_t chain_length, uint16_t data_length);
  *   Must be at least 1 and at most MAX_FORWARD_CHAIN_LENGTH.
  * @param chain_keys Public keys of chain nodes. Must be of length
  *   `chain_length * CRYPTO_PUBLIC_KEY_SIZE`.
- * @param packet Must be of size at least
- *   `forward_chain_packet_size(chain_length, data_length)` bytes.
+ * @param packet_length At least `forward_chain_packet_size(chain_length, data_length)`.
  *
  * @return true on success, false otherwise.
  */
-bool create_forward_chain_packet(const uint8_t *_Nonnull chain_keys, uint16_t chain_length, const uint8_t *_Nonnull data, uint16_t data_length, uint8_t *_Nonnull packet);
+bool create_forward_chain_packet(const uint8_t *_Nonnull chain_keys, uint16_t chain_length, const uint8_t *_Nonnull data, uint16_t data_length,
+                                 uint8_t packet[_Nonnull], uint16_t packet_length);
 
 /**
  * @brief Send reply to forwarded packet via forwarder.

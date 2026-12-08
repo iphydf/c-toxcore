@@ -340,7 +340,7 @@ bool tox_node_friend_name_is(const ToxNode *node, uint32_t friend_number, const 
     }
     uint8_t *actual_name = (uint8_t *)malloc(length);
     ck_assert(actual_name != nullptr);
-    tox_friend_get_name(node->tox, friend_number, actual_name, nullptr);
+    tox_friend_get_name(node->tox, friend_number, actual_name, length, nullptr);
     bool match = (memcmp(actual_name, name, length) == 0);
     free(actual_name);
     return match;
@@ -356,7 +356,7 @@ bool tox_node_friend_status_message_is(const ToxNode *node, uint32_t friend_numb
     }
     uint8_t *actual_msg = (uint8_t *)malloc(length);
     ck_assert(actual_msg != nullptr);
-    tox_friend_get_status_message(node->tox, friend_number, actual_msg, nullptr);
+    tox_friend_get_status_message(node->tox, friend_number, actual_msg, length, nullptr);
     bool match = (memcmp(actual_msg, msg, length) == 0);
     free(actual_msg);
     return match;
@@ -837,7 +837,7 @@ void tox_node_reload(ToxNode *node)
     size_t size = tox_get_savedata_size(node->tox);
     uint8_t *data = (uint8_t *)malloc(size);
     ck_assert(data != nullptr);
-    tox_get_savedata(node->tox, data);
+    ck_assert(tox_get_savedata(node->tox, data, size, nullptr));
 
     Tox *old_tox = node->tox;
     Tox_Dispatch *old_dispatch = node->dispatch;
@@ -856,7 +856,7 @@ void tox_node_reload(ToxNode *node)
     Tox_Options *opts = tox_options_new(nullptr);
     ck_assert(opts != nullptr);
     tox_options_copy(opts, node->options);
-    tox_options_set_savedata_type(opts, TOX_SAVEDATA_TYPE_TOX_SAVE);
+    tox_options_set_savedata_type(opts, TOX_OPTIONS_SAVEDATA_TYPE_TOX_SAVE);
     tox_options_set_savedata_data(opts, data, size);
 
     Tox_Err_New err;

@@ -138,7 +138,7 @@ static bool tox_event_conference_invite_unpack_into(Tox_Event_Conference_Invite 
 
 const Tox_Event_Conference_Invite *tox_event_get_conference_invite(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_CONFERENCE_INVITE ? event->data.conference_invite : nullptr;
+    return event->type == TOX_EVENT_TYPE_CONFERENCE_INVITE ? event->data.conference_invite : nullptr;
 }
 
 Tox_Event_Conference_Invite *tox_event_conference_invite_new(const Memory *mem)
@@ -170,7 +170,7 @@ static void tox_events_add_conference_invite(Tox_Events_State *_Nonnull state, T
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_CONFERENCE_INVITE;
+    event.type = TOX_EVENT_TYPE_CONFERENCE_INVITE;
     event.data.conference_invite = conference_invite;
 
     if (!tox_events_add(state->events, &event)) {
@@ -183,14 +183,19 @@ bool tox_event_conference_invite_unpack(
     Tox_Event_Conference_Invite **event, Bin_Unpack *bu, const Memory *mem)
 {
     assert(event != nullptr);
-    assert(*event == nullptr);
-    *event = tox_event_conference_invite_new(mem);
+    Tox_Event_Conference_Invite *const unpacked = tox_event_conference_invite_new(mem);
 
-    if (*event == nullptr) {
+    if (unpacked == nullptr) {
         return false;
     }
 
-    return tox_event_conference_invite_unpack_into(*event, bu);
+    if (!tox_event_conference_invite_unpack_into(unpacked, bu)) {
+        tox_event_conference_invite_free(unpacked, mem);
+        return false;
+    }
+
+    *event = unpacked;
+    return true;
 }
 
 /*****************************************************
@@ -225,11 +230,13 @@ void tox_events_handle_conference_invite(
 
 void tox_events_handle_conference_invite_dispatch(Tox *tox, const Tox_Event_Conference_Invite *event, void *user_data)
 {
-    if (tox->conference_invite_callback == nullptr) {
+    tox_conference_invite_cb *const callback = tox->conference_invite_callback;
+
+    if (callback == nullptr) {
         return;
     }
 
     tox_unlock(tox);
-    tox->conference_invite_callback(tox, event->friend_number, event->type, event->cookie, event->cookie_length, user_data);
+    callback(tox, event->friend_number, event->type, event->cookie, event->cookie_length, user_data);
     tox_lock(tox);
 }

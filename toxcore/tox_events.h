@@ -20,6 +20,15 @@
 #include "tox_event.h"
 #include "tox_options.h"
 
+//!TOKSTYLE-
+#ifndef DOXYGEN_IGNORE
+
+/* Compatibility with the 0.2 API: see the start of tox.h. */
+#define tox_events_get_bytes(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , , , tox_events_get_bytes_0_3, , tox_events_get_bytes, )(__VA_ARGS__)
+
+#endif
+//!TOKSTYLE+
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -59,6 +68,8 @@ typedef enum Tox_Err_Events_Iterate {
      */
     TOX_ERR_EVENTS_ITERATE_MALLOC,
 } Tox_Err_Events_Iterate;
+
+const char *_Nonnull tox_err_events_iterate_to_string(Tox_Err_Events_Iterate value);
 
 /**
  * Run a single `tox_iterate` iteration and record all the events.
@@ -104,13 +115,42 @@ void tox_events_dispatch(Tox *_Nonnull tox, Tox_Events *_Nullable events, void *
 void tox_events_free(Tox_Events *_Nullable events);
 
 uint32_t tox_events_bytes_size(const Tox_Events *_Nullable events);
-bool tox_events_get_bytes(const Tox_Events *_Nullable events, uint8_t *_Nonnull bytes);
+
+typedef enum Tox_Err_Events_Get_Bytes {
+    /**
+     * The function returned successfully.
+     */
+    TOX_ERR_EVENTS_GET_BYTES_OK,
+
+    /**
+     * The buffer is smaller than the events' bytes: tox_events_bytes_size says
+     * how big it needs to be.
+     */
+    TOX_ERR_EVENTS_GET_BYTES_TOO_SMALL,
+} Tox_Err_Events_Get_Bytes;
+
+const char *_Nonnull tox_err_events_get_bytes_to_string(Tox_Err_Events_Get_Bytes value);
+
+/**
+ * Writes the events into `bytes`, which is `bytes_size` bytes long.
+ */
+bool tox_events_get_bytes(const Tox_Events *_Nullable events, uint8_t bytes[_Nonnull], uint32_t bytes_size,
+                          Tox_Err_Events_Get_Bytes *_Nullable error);
 
 typedef struct Tox_System Tox_System;
 
 Tox_Events *_Nullable tox_events_load(const Tox_System *_Nonnull sys, const uint8_t *_Nonnull bytes, uint32_t bytes_size);
 
 bool tox_events_equal(const Tox_System *_Nonnull sys, const Tox_Events *_Nullable a, const Tox_Events *_Nullable b);
+
+//!TOKSTYLE-
+#ifndef DOXYGEN_IGNORE
+
+/* The 0.2 form: see the start of this header. */
+bool tox_events_get_bytes(const Tox_Events *_Nullable events, uint8_t *_Nonnull bytes);
+
+#endif
+//!TOKSTYLE+
 
 #ifdef __cplusplus
 } /* extern "C" */

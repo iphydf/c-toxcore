@@ -62,7 +62,7 @@ typedef enum Afd_Poll {
 
 typedef struct OS_Ev {
     const Memory *_Nonnull mem;
-    const Logger *_Nonnull log;
+    const Logger *_Nullable log;
 
 #ifdef EV_USE_EPOLL
     int epoll_fd;
@@ -231,7 +231,10 @@ static bool os_ev_reserve(OS_Ev *_Nonnull os_ev)
 /** @brief Removes the watch at `index`, moving the last one into its place. */
 static void os_ev_remove(OS_Ev *_Nonnull os_ev, uint32_t index)
 {
-    assert(index < os_ev->watches_count);
+    if (index >= os_ev->watches_count) {
+        return;
+    }
+
     const uint32_t last = os_ev->watches_count - 1;
 
     os_ev->watches[index] = os_ev->watches[last];

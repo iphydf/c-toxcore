@@ -27,7 +27,7 @@ static bool create_tox(const unsigned char *const secret_key, Tox **const tox)
         return false;
     }
 
-    tox_options_set_savedata_type(options, TOX_SAVEDATA_TYPE_SECRET_KEY);
+    tox_options_set_savedata_type(options, TOX_OPTIONS_SAVEDATA_TYPE_SECRET_KEY);
     tox_options_set_savedata_data(options, secret_key, crypto_box_SECRETKEYBYTES);
     Tox_Err_New tox_error;
     *tox = tox_new(options, &tox_error);
@@ -50,7 +50,7 @@ static bool print_savedata(const Tox *const tox)
         return false;
     }
 
-    tox_get_savedata(tox, savedata);
+    tox_get_savedata(tox, savedata, savedata_size, nullptr);
     fwrite(savedata, savedata_size, 1, stderr);
     free(savedata);
     return true;

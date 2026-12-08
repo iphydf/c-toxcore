@@ -26,7 +26,7 @@
 #include "../toxcore/tox_struct.h"  // IWYU pragma: keep
 #include "../toxcore/util.h"
 
-static_assert(RTP_MAX_PACKET_SIZE == TOX_MAX_CUSTOM_PACKET_SIZE, "ToxAV and toxcore disagree on the packet size");
+static_assert(RTP_MAX_PACKET_SIZE == TOX_MAX_CUSTOM_PACKET_LENGTH, "ToxAV and toxcore disagree on the packet size");
 
 #define VIDEO_SEND_X_KEYFRAMES_FIRST 7 // force the first n frames to be keyframes!
 
@@ -351,19 +351,19 @@ ToxAV *toxav_new(Tox *tox, Toxav_Err_New *error)
         goto RETURN;
     }
 
-    av->mutex = (pthread_mutex_t *)mem_alloc(tox->sys.mem, sizeof(pthread_mutex_t));
+    av->mutex = (pthread_mutex_t *)mem_alloc(tox->mem, sizeof(pthread_mutex_t));
     if (av->mutex == nullptr) {
         rc = TOXAV_ERR_NEW_MALLOC;
         goto RETURN;
     }
 
     if (create_recursive_mutex(av->mutex) != 0) {
-        mem_delete(tox->sys.mem, av->mutex);
+        mem_delete(tox->mem, av->mutex);
         rc = TOXAV_ERR_NEW_MALLOC;
         goto RETURN;
     }
 
-    av->mem = tox->sys.mem;
+    av->mem = tox->mem;
     av->log = tox->m->log;
     av->tox = tox;
 
@@ -374,7 +374,7 @@ ToxAV *toxav_new(Tox *tox, Toxav_Err_New *error)
     tox_callback_friend_lossy_packet_per_pktid(av->tox, handle_bwc_packet, BWC_PACKET_ID);
     tox_callback_friend_lossless_packet_per_pktid(av->tox, handle_msi_packet, PACKET_ID_MSI);
 
-    av->toxav_mono_time = mono_time_new(tox->sys.mem, nullptr, nullptr);
+    av->toxav_mono_time = mono_time_new(tox->mem, nullptr, nullptr);
 
     if (av->msi == nullptr) {
         tox_callback_friend_lossy_packet_per_pktid(av->tox, nullptr, RTP_TYPE_AUDIO);
@@ -382,10 +382,10 @@ ToxAV *toxav_new(Tox *tox, Toxav_Err_New *error)
         tox_callback_friend_lossy_packet_per_pktid(av->tox, nullptr, BWC_PACKET_ID);
         tox_callback_friend_lossless_packet_per_pktid(av->tox, nullptr, PACKET_ID_MSI);
 
-        mono_time_free(tox->sys.mem, av->toxav_mono_time);
+        mono_time_free(tox->mem, av->toxav_mono_time);
 
         pthread_mutex_destroy(av->mutex);
-        mem_delete(tox->sys.mem, av->mutex);
+        mem_delete(tox->mem, av->mutex);
         rc = TOXAV_ERR_NEW_MALLOC;
         goto RETURN;
     }
@@ -447,11 +447,11 @@ void toxav_kill(ToxAV *av)
         }
     }
 
-    mono_time_free(av->tox->sys.mem, av->toxav_mono_time);
+    mono_time_free(av->tox->mem, av->toxav_mono_time);
 
     pthread_mutex_unlock(av->mutex);
     pthread_mutex_destroy(av->mutex);
-    mem_delete(av->tox->sys.mem, av->mutex);
+    mem_delete(av->tox->mem, av->mutex);
 
     // set ToxAV object to NULL in toxcore, to signal ToxAV has been shutdown
     tox_set_av_object(av->tox, nullptr);
@@ -1745,4 +1745,179 @@ static void call_kill_transmission(ToxAVCall *call)
 
     pthread_mutex_destroy(call->mutex_audio);
     pthread_mutex_destroy(call->mutex_video);
+}
+
+const char *toxav_err_new_to_string(Toxav_Err_New value)
+{
+    switch (value) {
+        case TOXAV_ERR_NEW_OK:
+            return "TOXAV_ERR_NEW_OK";
+
+        case TOXAV_ERR_NEW_NULL:
+            return "TOXAV_ERR_NEW_NULL";
+
+        case TOXAV_ERR_NEW_MALLOC:
+            return "TOXAV_ERR_NEW_MALLOC";
+
+        case TOXAV_ERR_NEW_MULTIPLE:
+            return "TOXAV_ERR_NEW_MULTIPLE";
+    }
+
+    return "<invalid Toxav_Err_New>";
+}
+
+const char *toxav_err_call_to_string(Toxav_Err_Call value)
+{
+    switch (value) {
+        case TOXAV_ERR_CALL_OK:
+            return "TOXAV_ERR_CALL_OK";
+
+        case TOXAV_ERR_CALL_MALLOC:
+            return "TOXAV_ERR_CALL_MALLOC";
+
+        case TOXAV_ERR_CALL_SYNC:
+            return "TOXAV_ERR_CALL_SYNC";
+
+        case TOXAV_ERR_CALL_FRIEND_NOT_FOUND:
+            return "TOXAV_ERR_CALL_FRIEND_NOT_FOUND";
+
+        case TOXAV_ERR_CALL_FRIEND_NOT_CONNECTED:
+            return "TOXAV_ERR_CALL_FRIEND_NOT_CONNECTED";
+
+        case TOXAV_ERR_CALL_FRIEND_ALREADY_IN_CALL:
+            return "TOXAV_ERR_CALL_FRIEND_ALREADY_IN_CALL";
+
+        case TOXAV_ERR_CALL_INVALID_BIT_RATE:
+            return "TOXAV_ERR_CALL_INVALID_BIT_RATE";
+    }
+
+    return "<invalid Toxav_Err_Call>";
+}
+
+const char *toxav_err_answer_to_string(Toxav_Err_Answer value)
+{
+    switch (value) {
+        case TOXAV_ERR_ANSWER_OK:
+            return "TOXAV_ERR_ANSWER_OK";
+
+        case TOXAV_ERR_ANSWER_SYNC:
+            return "TOXAV_ERR_ANSWER_SYNC";
+
+        case TOXAV_ERR_ANSWER_CODEC_INITIALIZATION:
+            return "TOXAV_ERR_ANSWER_CODEC_INITIALIZATION";
+
+        case TOXAV_ERR_ANSWER_FRIEND_NOT_FOUND:
+            return "TOXAV_ERR_ANSWER_FRIEND_NOT_FOUND";
+
+        case TOXAV_ERR_ANSWER_FRIEND_NOT_CALLING:
+            return "TOXAV_ERR_ANSWER_FRIEND_NOT_CALLING";
+
+        case TOXAV_ERR_ANSWER_INVALID_BIT_RATE:
+            return "TOXAV_ERR_ANSWER_INVALID_BIT_RATE";
+    }
+
+    return "<invalid Toxav_Err_Answer>";
+}
+
+const char *toxav_call_control_to_string(Toxav_Call_Control value)
+{
+    switch (value) {
+        case TOXAV_CALL_CONTROL_RESUME:
+            return "TOXAV_CALL_CONTROL_RESUME";
+
+        case TOXAV_CALL_CONTROL_PAUSE:
+            return "TOXAV_CALL_CONTROL_PAUSE";
+
+        case TOXAV_CALL_CONTROL_CANCEL:
+            return "TOXAV_CALL_CONTROL_CANCEL";
+
+        case TOXAV_CALL_CONTROL_MUTE_AUDIO:
+            return "TOXAV_CALL_CONTROL_MUTE_AUDIO";
+
+        case TOXAV_CALL_CONTROL_UNMUTE_AUDIO:
+            return "TOXAV_CALL_CONTROL_UNMUTE_AUDIO";
+
+        case TOXAV_CALL_CONTROL_HIDE_VIDEO:
+            return "TOXAV_CALL_CONTROL_HIDE_VIDEO";
+
+        case TOXAV_CALL_CONTROL_SHOW_VIDEO:
+            return "TOXAV_CALL_CONTROL_SHOW_VIDEO";
+    }
+
+    return "<invalid Toxav_Call_Control>";
+}
+
+const char *toxav_err_call_control_to_string(Toxav_Err_Call_Control value)
+{
+    switch (value) {
+        case TOXAV_ERR_CALL_CONTROL_OK:
+            return "TOXAV_ERR_CALL_CONTROL_OK";
+
+        case TOXAV_ERR_CALL_CONTROL_SYNC:
+            return "TOXAV_ERR_CALL_CONTROL_SYNC";
+
+        case TOXAV_ERR_CALL_CONTROL_FRIEND_NOT_FOUND:
+            return "TOXAV_ERR_CALL_CONTROL_FRIEND_NOT_FOUND";
+
+        case TOXAV_ERR_CALL_CONTROL_FRIEND_NOT_IN_CALL:
+            return "TOXAV_ERR_CALL_CONTROL_FRIEND_NOT_IN_CALL";
+
+        case TOXAV_ERR_CALL_CONTROL_INVALID_TRANSITION:
+            return "TOXAV_ERR_CALL_CONTROL_INVALID_TRANSITION";
+    }
+
+    return "<invalid Toxav_Err_Call_Control>";
+}
+
+const char *toxav_err_bit_rate_set_to_string(Toxav_Err_Bit_Rate_Set value)
+{
+    switch (value) {
+        case TOXAV_ERR_BIT_RATE_SET_OK:
+            return "TOXAV_ERR_BIT_RATE_SET_OK";
+
+        case TOXAV_ERR_BIT_RATE_SET_SYNC:
+            return "TOXAV_ERR_BIT_RATE_SET_SYNC";
+
+        case TOXAV_ERR_BIT_RATE_SET_INVALID_BIT_RATE:
+            return "TOXAV_ERR_BIT_RATE_SET_INVALID_BIT_RATE";
+
+        case TOXAV_ERR_BIT_RATE_SET_FRIEND_NOT_FOUND:
+            return "TOXAV_ERR_BIT_RATE_SET_FRIEND_NOT_FOUND";
+
+        case TOXAV_ERR_BIT_RATE_SET_FRIEND_NOT_IN_CALL:
+            return "TOXAV_ERR_BIT_RATE_SET_FRIEND_NOT_IN_CALL";
+    }
+
+    return "<invalid Toxav_Err_Bit_Rate_Set>";
+}
+
+const char *toxav_err_send_frame_to_string(Toxav_Err_Send_Frame value)
+{
+    switch (value) {
+        case TOXAV_ERR_SEND_FRAME_OK:
+            return "TOXAV_ERR_SEND_FRAME_OK";
+
+        case TOXAV_ERR_SEND_FRAME_NULL:
+            return "TOXAV_ERR_SEND_FRAME_NULL";
+
+        case TOXAV_ERR_SEND_FRAME_FRIEND_NOT_FOUND:
+            return "TOXAV_ERR_SEND_FRAME_FRIEND_NOT_FOUND";
+
+        case TOXAV_ERR_SEND_FRAME_FRIEND_NOT_IN_CALL:
+            return "TOXAV_ERR_SEND_FRAME_FRIEND_NOT_IN_CALL";
+
+        case TOXAV_ERR_SEND_FRAME_SYNC:
+            return "TOXAV_ERR_SEND_FRAME_SYNC";
+
+        case TOXAV_ERR_SEND_FRAME_INVALID:
+            return "TOXAV_ERR_SEND_FRAME_INVALID";
+
+        case TOXAV_ERR_SEND_FRAME_PAYLOAD_TYPE_DISABLED:
+            return "TOXAV_ERR_SEND_FRAME_PAYLOAD_TYPE_DISABLED";
+
+        case TOXAV_ERR_SEND_FRAME_RTP_FAILED:
+            return "TOXAV_ERR_SEND_FRAME_RTP_FAILED";
+    }
+
+    return "<invalid Toxav_Err_Send_Frame>";
 }

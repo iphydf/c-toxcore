@@ -7,11 +7,16 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <vector>
 
 #include "ev_test_util.hh"
 #include "logger.h"
+#include "mem.h"
 #include "net.h"
 #include "os_event.h"
 #include "os_memory.h"
@@ -22,6 +27,101 @@
 #endif
 
 namespace {
+
+/** @brief An allocator that can fail one realloc and sees writes past a block. */
+struct Guarded_Memory {
+    std::uint32_t reallocs = 0;
+    std::uint32_t fail_realloc = UINT32_MAX;
+    bool overrun = false;
+};
+
+struct alignas(std::max_align_t) Guarded_Block {
+    std::uint32_t size;
+};
+
+constexpr std::uint8_t guard_byte = 0xa5;
+constexpr std::size_t guard_size = 64;
+
+void *_Nullable guarded_malloc(void *_Nullable self, std::uint32_t size)
+{
+    auto *block
+        = static_cast<Guarded_Block *>(std::malloc(sizeof(Guarded_Block) + size + guard_size));
+    if (block == nullptr) {
+        return nullptr;
+    }
+    block->size = size;
+    std::memset(reinterpret_cast<std::uint8_t *>(block + 1) + size, guard_byte, guard_size);
+    return block + 1;
+}
+
+void guarded_dealloc(void *_Nullable self, void *_Nullable ptr)
+{
+    if (ptr == nullptr) {
+        return;
+    }
+    auto *block = static_cast<Guarded_Block *>(ptr) - 1;
+    const std::uint8_t *guard = static_cast<std::uint8_t *>(ptr) + block->size;
+    if (std::any_of(guard, guard + guard_size, [](std::uint8_t b) { return b != guard_byte; })) {
+        static_cast<Guarded_Memory *>(self)->overrun = true;
+    }
+    std::free(block);
+}
+
+void *_Nullable guarded_realloc(void *_Nullable self, void *_Nullable ptr, std::uint32_t new_size)
+{
+    auto *guarded = static_cast<Guarded_Memory *>(self);
+    if (guarded->reallocs++ == guarded->fail_realloc) {
+        return nullptr;
+    }
+    void *moved = guarded_malloc(self, new_size);
+    if (moved != nullptr && ptr != nullptr) {
+        std::memcpy(moved, ptr, std::min(new_size, (static_cast<Guarded_Block *>(ptr) - 1)->size));
+        guarded_dealloc(self, ptr);
+    }
+    return moved;
+}
+
+const Memory_Funcs guarded_funcs = {guarded_malloc, guarded_realloc, guarded_dealloc};
+
+// Adds after a growth that failed half way stay in what was allocated.
+TEST(EvGrowth, AddsAfterAFailedGrowthStayInTheirArrays)
+{
+    ASSERT_NE(os_network(), nullptr);  // WSAStartup
+    Guarded_Memory guarded;
+    const Memory mem = {&guarded_funcs, &guarded};
+    Logger *log = logger_new(os_memory());
+    Ev *ev = os_event_new(&mem, log);
+    ASSERT_NE(ev, nullptr);
+
+    std::vector<Socket> reads(10);
+    std::vector<Socket> writes(10);
+    std::vector<Ev_Watch *> watches;
+    int tag = 0;
+    for (std::size_t i = 0; i < reads.size(); ++i) {
+        ASSERT_EQ(create_pair(&reads[i], &writes[i]), 0);
+        if (i == 8) {
+            // The 9th add grows the watches: fail what's grown after them.
+            guarded.fail_realloc = guarded.reallocs + 1;
+        }
+        Ev_Watch *watch = ev_add(ev, reads[i], EV_READ, nullptr, &tag, 0);
+        if (i != 8) {
+            EXPECT_NE(watch, nullptr) << i;
+        }
+        if (watch != nullptr) {
+            watches.push_back(watch);
+        }
+    }
+
+    for (Ev_Watch *watch : watches) {
+        ev_del(ev, watch);
+    }
+    ev_kill(ev);
+    for (std::size_t i = 0; i < reads.size(); ++i) {
+        close_pair(reads[i], writes[i]);
+    }
+    logger_kill(log);
+    EXPECT_FALSE(guarded.overrun);
+}
 
 class EvTest : public ::testing::Test {
     static void logger_cb_stderr(void *context, Logger_Level level, const char *file, uint32_t line,
