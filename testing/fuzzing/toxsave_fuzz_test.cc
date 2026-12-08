@@ -29,7 +29,7 @@ void TestSaveDataLoading(Fuzz_Data &input)
 
     // pass test data to Tox
     tox_options_set_savedata_data(tox_options, savedata, savedata_size);
-    tox_options_set_savedata_type(tox_options, TOX_SAVEDATA_TYPE_TOX_SAVE);
+    tox_options_set_savedata_type(tox_options, TOX_OPTIONS_SAVEDATA_TYPE_TOX_SAVE);
 
     Tox_Options_Testing tox_options_testing;
     SimulatedEnvironment env{12345};
@@ -46,7 +46,7 @@ void TestSaveDataLoading(Fuzz_Data &input)
 
     // verify that the file can be saved again
     std::vector<uint8_t> new_savedata(tox_get_savedata_size(tox));
-    tox_get_savedata(tox, new_savedata.data());
+    tox_get_savedata(tox, new_savedata.data(), new_savedata.size(), nullptr);
 
     tox_kill(tox);
 }

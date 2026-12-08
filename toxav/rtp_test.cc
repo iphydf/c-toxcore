@@ -226,6 +226,14 @@ TEST_F(RtpPublicTest, HandlingInvalidPackets)
     wrong_id[0] = RTP_TYPE_VIDEO;  // Session expects AUDIO
     rtp_receive_packet(session, wrong_id, sizeof(wrong_id));
 
+    // Packet longer than a Tox packet can be
+    std::vector<std::uint8_t> long_pkt(65536 + RTP_HEADER_SIZE + 10);
+    long_pkt[0] = RTP_TYPE_AUDIO;
+    long_pkt[1] = 0x80;
+    long_pkt[2] = RTP_TYPE_AUDIO % 128;
+    long_pkt[80] = 9;  // The length that's left when it's cut to 16 bits.
+    rtp_receive_packet(session, long_pkt.data(), long_pkt.size());
+
     EXPECT_EQ(sd.received_frames.size(), 0);
 
     rtp_kill(log, session);

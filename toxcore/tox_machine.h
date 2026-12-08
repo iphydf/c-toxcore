@@ -12,8 +12,7 @@
  * IP addresses are 16 bytes in network byte order. IPv4 addresses are mapped to
  * IPv6 (`::ffff:1.2.3.4`). Ports are in host byte order.
  *
- * There is no DNS. LAN discovery still asks the system for its network
- * interfaces.
+ * There is no DNS, and LAN discovery finds no network interfaces.
  */
 
 #ifndef C_TOXCORE_TOXCORE_TOX_MACHINE_H

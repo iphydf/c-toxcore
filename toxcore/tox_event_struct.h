@@ -19,46 +19,46 @@ extern "C" {
 #endif
 
 typedef union Tox_Event_Data {
-    Tox_Event_Self_Connection_Status *_Nullable self_connection_status;
-    Tox_Event_Friend_Request *_Nullable friend_request;
-    Tox_Event_Friend_Connection_Status *_Nullable friend_connection_status;
-    Tox_Event_Friend_Lossy_Packet *_Nullable friend_lossy_packet;
-    Tox_Event_Friend_Lossless_Packet *_Nullable friend_lossless_packet;
-    Tox_Event_Friend_Name *_Nullable friend_name;
-    Tox_Event_Friend_Status *_Nullable friend_status;
-    Tox_Event_Friend_Status_Message *_Nullable friend_status_message;
-    Tox_Event_Friend_Message *_Nullable friend_message;
-    Tox_Event_Friend_Read_Receipt *_Nullable friend_read_receipt;
-    Tox_Event_Friend_Typing *_Nullable friend_typing;
-    Tox_Event_File_Chunk_Request *_Nullable file_chunk_request;
-    Tox_Event_File_Recv *_Nullable file_recv;
-    Tox_Event_File_Recv_Chunk *_Nullable file_recv_chunk;
-    Tox_Event_File_Recv_Control *_Nullable file_recv_control;
-    Tox_Event_Conference_Invite *_Nullable conference_invite;
-    Tox_Event_Conference_Connected *_Nullable conference_connected;
-    Tox_Event_Conference_Peer_List_Changed *_Nullable conference_peer_list_changed;
-    Tox_Event_Conference_Peer_Name *_Nullable conference_peer_name;
-    Tox_Event_Conference_Title *_Nullable conference_title;
-    Tox_Event_Conference_Message *_Nullable conference_message;
-    Tox_Event_Group_Peer_Name *_Nullable group_peer_name;
-    Tox_Event_Group_Peer_Status *_Nullable group_peer_status;
-    Tox_Event_Group_Topic *_Nullable group_topic;
-    Tox_Event_Group_Privacy_State *_Nullable group_privacy_state;
-    Tox_Event_Group_Voice_State *_Nullable group_voice_state;
-    Tox_Event_Group_Topic_Lock *_Nullable group_topic_lock;
-    Tox_Event_Group_Peer_Limit *_Nullable group_peer_limit;
-    Tox_Event_Group_Password *_Nullable group_password;
-    Tox_Event_Group_Message *_Nullable group_message;
-    Tox_Event_Group_Private_Message *_Nullable group_private_message;
-    Tox_Event_Group_Custom_Packet *_Nullable group_custom_packet;
-    Tox_Event_Group_Custom_Private_Packet *_Nullable group_custom_private_packet;
-    Tox_Event_Group_Invite *_Nullable group_invite;
-    Tox_Event_Group_Peer_Join *_Nullable group_peer_join;
-    Tox_Event_Group_Peer_Exit *_Nullable group_peer_exit;
-    Tox_Event_Group_Self_Join *_Nullable group_self_join;
-    Tox_Event_Group_Join_Fail *_Nullable group_join_fail;
-    Tox_Event_Group_Moderation *_Nullable group_moderation;
-    Tox_Event_Dht_Nodes_Response *_Nullable dht_nodes_response;
+    Tox_Event_Self_Connection_Status *_Nonnull self_connection_status;
+    Tox_Event_Friend_Request *_Nonnull friend_request;
+    Tox_Event_Friend_Connection_Status *_Nonnull friend_connection_status;
+    Tox_Event_Friend_Lossy_Packet *_Nonnull friend_lossy_packet;
+    Tox_Event_Friend_Lossless_Packet *_Nonnull friend_lossless_packet;
+    Tox_Event_Friend_Name *_Nonnull friend_name;
+    Tox_Event_Friend_Status *_Nonnull friend_status;
+    Tox_Event_Friend_Status_Message *_Nonnull friend_status_message;
+    Tox_Event_Friend_Message *_Nonnull friend_message;
+    Tox_Event_Friend_Read_Receipt *_Nonnull friend_read_receipt;
+    Tox_Event_Friend_Typing *_Nonnull friend_typing;
+    Tox_Event_File_Chunk_Request *_Nonnull file_chunk_request;
+    Tox_Event_File_Recv *_Nonnull file_recv;
+    Tox_Event_File_Recv_Chunk *_Nonnull file_recv_chunk;
+    Tox_Event_File_Recv_Control *_Nonnull file_recv_control;
+    Tox_Event_Conference_Invite *_Nonnull conference_invite;
+    Tox_Event_Conference_Connected *_Nonnull conference_connected;
+    Tox_Event_Conference_Peer_List_Changed *_Nonnull conference_peer_list_changed;
+    Tox_Event_Conference_Peer_Name *_Nonnull conference_peer_name;
+    Tox_Event_Conference_Title *_Nonnull conference_title;
+    Tox_Event_Conference_Message *_Nonnull conference_message;
+    Tox_Event_Group_Peer_Name *_Nonnull group_peer_name;
+    Tox_Event_Group_Peer_Status *_Nonnull group_peer_status;
+    Tox_Event_Group_Topic *_Nonnull group_topic;
+    Tox_Event_Group_Privacy_State *_Nonnull group_privacy_state;
+    Tox_Event_Group_Voice_State *_Nonnull group_voice_state;
+    Tox_Event_Group_Topic_Lock *_Nonnull group_topic_lock;
+    Tox_Event_Group_Peer_Limit *_Nonnull group_peer_limit;
+    Tox_Event_Group_Password *_Nonnull group_password;
+    Tox_Event_Group_Message *_Nonnull group_message;
+    Tox_Event_Group_Private_Message *_Nonnull group_private_message;
+    Tox_Event_Group_Custom_Packet *_Nonnull group_custom_packet;
+    Tox_Event_Group_Custom_Private_Packet *_Nonnull group_custom_private_packet;
+    Tox_Event_Group_Invite *_Nonnull group_invite;
+    Tox_Event_Group_Peer_Join *_Nonnull group_peer_join;
+    Tox_Event_Group_Peer_Exit *_Nonnull group_peer_exit;
+    Tox_Event_Group_Self_Join *_Nonnull group_self_join;
+    Tox_Event_Group_Join_Fail *_Nonnull group_join_fail;
+    Tox_Event_Group_Moderation *_Nonnull group_moderation;
+    Tox_Event_Dht_Nodes_Response *_Nonnull dht_nodes_response;
 } Tox_Event_Data;
 
 struct Tox_Event {
@@ -200,7 +200,7 @@ bool tox_event_group_moderation_pack(const Tox_Event_Group_Moderation *_Nonnull 
 bool tox_event_dht_nodes_response_pack(const Tox_Event_Dht_Nodes_Response *_Nonnull event, Bin_Pack *_Nonnull bp);
 
 /**
- * Unpack from msgpack.
+ * Unpack from msgpack. Where it fails, nothing it made is left to free.
  */
 bool tox_event_unpack_into(Tox_Event *_Nonnull event, Bin_Unpack *_Nonnull bu, const Memory *_Nonnull mem);
 
@@ -247,78 +247,78 @@ bool tox_event_dht_nodes_response_unpack(Tox_Event_Dht_Nodes_Response *_Nonnull 
 
 typedef struct Tox_Events_State Tox_Events_State;
 
-void tox_events_handle_conference_connected(Tox_Conference_Number conference_number, const uint8_t *_Nonnull conference_id, Tox_Events_State *_Nonnull state);
-void tox_events_handle_conference_invite(uint32_t friend_number, const uint8_t *_Nonnull friend_public_key, Tox_Conference_Type type, const uint8_t *_Nonnull cookie, size_t length,
+void tox_events_handle_conference_connected(Tox_Conference_Number conference_number, const uint8_t conference_id[_Nonnull TOX_CONFERENCE_ID_SIZE], Tox_Events_State *_Nonnull state);
+void tox_events_handle_conference_invite(uint32_t friend_number, const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE], Tox_Conference_Type type, const uint8_t *_Nonnull cookie, size_t length,
         Tox_Events_State *_Nonnull state);
-void tox_events_handle_conference_message(uint32_t conference_number, const uint8_t *_Nonnull conference_id, uint32_t peer_number,
-        const uint8_t *_Nonnull peer_public_key, Tox_Message_Type type, const uint8_t *_Nonnull message, size_t length, Tox_Events_State *_Nonnull state);
-void tox_events_handle_conference_peer_list_changed(uint32_t conference_number, const uint8_t *_Nonnull conference_id, Tox_Events_State *_Nonnull state);
-void tox_events_handle_conference_peer_name(uint32_t conference_number, const uint8_t *_Nonnull conference_id, uint32_t peer_number,
-        const uint8_t *_Nonnull peer_public_key, const uint8_t *_Nonnull name, size_t length, Tox_Events_State *_Nonnull state);
-void tox_events_handle_conference_title(uint32_t conference_number, const uint8_t *_Nonnull conference_id, uint32_t peer_number,
-                                        const uint8_t *_Nonnull peer_public_key, const uint8_t *_Nonnull title, size_t length, Tox_Events_State *_Nonnull state);
-void tox_events_handle_dht_nodes_response(const uint8_t *_Nonnull public_key, const char *_Nonnull ip, uint32_t ip_length, uint16_t port, Tox_Events_State *_Nonnull state);
-void tox_events_handle_file_chunk_request(uint32_t friend_number, const uint8_t *_Nonnull friend_public_key, uint32_t file_number, uint64_t file_serial,
+void tox_events_handle_conference_message(uint32_t conference_number, const uint8_t conference_id[_Nonnull TOX_CONFERENCE_ID_SIZE], uint32_t peer_number,
+        const uint8_t peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE], Tox_Message_Type type, const uint8_t *_Nonnull message, size_t length, Tox_Events_State *_Nonnull state);
+void tox_events_handle_conference_peer_list_changed(uint32_t conference_number, const uint8_t conference_id[_Nonnull TOX_CONFERENCE_ID_SIZE], Tox_Events_State *_Nonnull state);
+void tox_events_handle_conference_peer_name(uint32_t conference_number, const uint8_t conference_id[_Nonnull TOX_CONFERENCE_ID_SIZE], uint32_t peer_number,
+        const uint8_t peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE], const uint8_t *_Nonnull name, size_t length, Tox_Events_State *_Nonnull state);
+void tox_events_handle_conference_title(uint32_t conference_number, const uint8_t conference_id[_Nonnull TOX_CONFERENCE_ID_SIZE], uint32_t peer_number,
+                                        const uint8_t peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE], const uint8_t *_Nonnull title, size_t length, Tox_Events_State *_Nonnull state);
+void tox_events_handle_dht_nodes_response(const uint8_t public_key[_Nonnull TOX_PUBLIC_KEY_SIZE], const char *_Nonnull ip, uint32_t ip_length, uint16_t port, Tox_Events_State *_Nonnull state);
+void tox_events_handle_file_chunk_request(uint32_t friend_number, const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE], uint32_t file_number, uint64_t file_serial,
         uint64_t position, size_t length, Tox_Events_State *_Nonnull state);
-void tox_events_handle_file_recv(uint32_t friend_number, const uint8_t *_Nonnull friend_public_key, uint32_t file_number, uint64_t file_serial,
-                                 uint32_t kind, uint64_t file_size, const uint8_t *_Nonnull filename, size_t filename_length,
+void tox_events_handle_file_recv(uint32_t friend_number, const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE], uint32_t file_number, uint64_t file_serial,
+                                 uint32_t kind, uint64_t file_size, const uint8_t *_Nullable filename, size_t filename_length,
                                  Tox_Events_State *_Nonnull state);
-void tox_events_handle_file_recv_chunk(uint32_t friend_number, const uint8_t *_Nonnull friend_public_key, uint32_t file_number, uint64_t file_serial,
+void tox_events_handle_file_recv_chunk(uint32_t friend_number, const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE], uint32_t file_number, uint64_t file_serial,
                                        uint64_t position, const uint8_t *_Nullable data, size_t length, Tox_Events_State *_Nonnull state);
-void tox_events_handle_file_recv_control(uint32_t friend_number, const uint8_t *_Nonnull friend_public_key, uint32_t file_number, uint64_t file_serial,
+void tox_events_handle_file_recv_control(uint32_t friend_number, const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE], uint32_t file_number, uint64_t file_serial,
         Tox_File_Control control, Tox_Events_State *_Nonnull state);
-void tox_events_handle_friend_connection_status(uint32_t friend_number, const uint8_t *_Nonnull friend_public_key, Tox_Connection connection_status,
+void tox_events_handle_friend_connection_status(uint32_t friend_number, const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE], Tox_Connection connection_status,
         Tox_Events_State *_Nonnull state);
-void tox_events_handle_friend_lossless_packet(uint32_t friend_number, const uint8_t *_Nonnull friend_public_key, const uint8_t *_Nonnull data, size_t length,
+void tox_events_handle_friend_lossless_packet(uint32_t friend_number, const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE], const uint8_t *_Nonnull data, size_t length,
         Tox_Events_State *_Nonnull state);
-void tox_events_handle_friend_lossy_packet(uint32_t friend_number, const uint8_t *_Nonnull friend_public_key, const uint8_t *_Nonnull data, size_t length,
+void tox_events_handle_friend_lossy_packet(uint32_t friend_number, const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE], const uint8_t *_Nonnull data, size_t length,
         Tox_Events_State *_Nonnull state);
-void tox_events_handle_friend_message(uint32_t friend_number, const uint8_t *_Nonnull friend_public_key, Tox_Message_Type type, const uint8_t *_Nonnull message, size_t length,
+void tox_events_handle_friend_message(uint32_t friend_number, const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE], Tox_Message_Type type, const uint8_t *_Nonnull message, size_t length,
                                       Tox_Events_State *_Nonnull state);
-void tox_events_handle_friend_name(uint32_t friend_number, const uint8_t *_Nonnull friend_public_key, const uint8_t *_Nonnull name, size_t length,
+void tox_events_handle_friend_name(uint32_t friend_number, const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE], const uint8_t *_Nonnull name, size_t length,
                                    Tox_Events_State *_Nonnull state);
-void tox_events_handle_friend_read_receipt(uint32_t friend_number, const uint8_t *_Nonnull friend_public_key, uint32_t message_id, Tox_Events_State *_Nonnull state);
-void tox_events_handle_friend_request(const uint8_t *_Nonnull public_key, const uint8_t *_Nonnull message, size_t length, Tox_Events_State *_Nonnull state);
-void tox_events_handle_friend_status(uint32_t friend_number, const uint8_t *_Nonnull friend_public_key, Tox_User_Status status, Tox_Events_State *_Nonnull state);
-void tox_events_handle_friend_status_message(uint32_t friend_number, const uint8_t *_Nonnull friend_public_key, const uint8_t *_Nonnull message, size_t length,
+void tox_events_handle_friend_read_receipt(uint32_t friend_number, const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE], uint32_t message_id, Tox_Events_State *_Nonnull state);
+void tox_events_handle_friend_request(const uint8_t public_key[_Nonnull TOX_PUBLIC_KEY_SIZE], const uint8_t *_Nonnull message, size_t length, Tox_Events_State *_Nonnull state);
+void tox_events_handle_friend_status(uint32_t friend_number, const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE], Tox_User_Status status, Tox_Events_State *_Nonnull state);
+void tox_events_handle_friend_status_message(uint32_t friend_number, const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE], const uint8_t *_Nonnull message, size_t length,
         Tox_Events_State *_Nonnull state);
-void tox_events_handle_friend_typing(uint32_t friend_number, const uint8_t *_Nonnull friend_public_key, bool typing, Tox_Events_State *_Nonnull state);
+void tox_events_handle_friend_typing(uint32_t friend_number, const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE], bool typing, Tox_Events_State *_Nonnull state);
 void tox_events_handle_self_connection_status(Tox_Connection connection_status, Tox_Events_State *_Nonnull state);
-void tox_events_handle_group_peer_name(uint32_t group_number, const uint8_t *_Nonnull group_chat_id, uint32_t peer_id,
-                                       const uint8_t *_Nonnull peer_public_key, const uint8_t *_Nonnull name, size_t name_length, Tox_Events_State *_Nonnull state);
-void tox_events_handle_group_peer_status(uint32_t group_number, const uint8_t *_Nonnull group_chat_id, uint32_t peer_id,
-        const uint8_t *_Nonnull peer_public_key, Tox_User_Status status, Tox_Events_State *_Nonnull state);
-void tox_events_handle_group_topic(uint32_t group_number, const uint8_t *_Nonnull group_chat_id, uint32_t peer_id, const uint8_t *_Nonnull peer_public_key,
+void tox_events_handle_group_peer_name(uint32_t group_number, const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE], uint32_t peer_id,
+                                       const uint8_t peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE], const uint8_t *_Nonnull name, size_t name_length, Tox_Events_State *_Nonnull state);
+void tox_events_handle_group_peer_status(uint32_t group_number, const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE], uint32_t peer_id,
+        const uint8_t peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE], Tox_User_Status status, Tox_Events_State *_Nonnull state);
+void tox_events_handle_group_topic(uint32_t group_number, const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE], uint32_t peer_id, const uint8_t peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE],
                                    const uint8_t *_Nonnull topic, size_t topic_length, Tox_Events_State *_Nonnull state);
-void tox_events_handle_group_privacy_state(uint32_t group_number, const uint8_t *_Nonnull group_chat_id, Tox_Group_Privacy_State privacy_state,
+void tox_events_handle_group_privacy_state(uint32_t group_number, const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE], Tox_Group_Privacy_State privacy_state,
         Tox_Events_State *_Nonnull state);
-void tox_events_handle_group_voice_state(uint32_t group_number, const uint8_t *_Nonnull group_chat_id, Tox_Group_Voice_State voice_state, Tox_Events_State *_Nonnull state);
-void tox_events_handle_group_topic_lock(uint32_t group_number, const uint8_t *_Nonnull group_chat_id, Tox_Group_Topic_Lock topic_lock, Tox_Events_State *_Nonnull state);
-void tox_events_handle_group_peer_limit(uint32_t group_number, const uint8_t *_Nonnull group_chat_id, uint32_t peer_limit, Tox_Events_State *_Nonnull state);
-void tox_events_handle_group_password(uint32_t group_number, const uint8_t *_Nonnull group_chat_id, const uint8_t *_Nullable password, size_t password_length,
+void tox_events_handle_group_voice_state(uint32_t group_number, const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE], Tox_Group_Voice_State voice_state, Tox_Events_State *_Nonnull state);
+void tox_events_handle_group_topic_lock(uint32_t group_number, const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE], Tox_Group_Topic_Lock topic_lock, Tox_Events_State *_Nonnull state);
+void tox_events_handle_group_peer_limit(uint32_t group_number, const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE], uint32_t peer_limit, Tox_Events_State *_Nonnull state);
+void tox_events_handle_group_password(uint32_t group_number, const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE], const uint8_t *_Nullable password, size_t password_length,
                                       Tox_Events_State *_Nonnull state);
-void tox_events_handle_group_message(uint32_t group_number, const uint8_t *_Nonnull group_chat_id, uint32_t peer_id, const uint8_t *_Nonnull peer_public_key,
+void tox_events_handle_group_message(uint32_t group_number, const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE], uint32_t peer_id, const uint8_t peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE],
                                      Tox_Message_Type message_type, const uint8_t *_Nonnull message, size_t message_length, uint32_t message_id,
                                      Tox_Events_State *_Nonnull state);
-void tox_events_handle_group_private_message(uint32_t group_number, const uint8_t *_Nonnull group_chat_id, uint32_t peer_id,
-        const uint8_t *_Nonnull peer_public_key, Tox_Message_Type message_type, const uint8_t *_Nonnull message, size_t message_length, uint32_t message_id,
+void tox_events_handle_group_private_message(uint32_t group_number, const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE], uint32_t peer_id,
+        const uint8_t peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE], Tox_Message_Type message_type, const uint8_t *_Nonnull message, size_t message_length, uint32_t message_id,
         Tox_Events_State *_Nonnull state);
-void tox_events_handle_group_custom_packet(uint32_t group_number, const uint8_t *_Nonnull group_chat_id, uint32_t peer_id,
-        const uint8_t *_Nonnull peer_public_key, const uint8_t *_Nonnull data, size_t data_length, Tox_Events_State *_Nonnull state);
-void tox_events_handle_group_custom_private_packet(uint32_t group_number, const uint8_t *_Nonnull group_chat_id, uint32_t peer_id,
-        const uint8_t *_Nonnull peer_public_key, const uint8_t *_Nonnull data, size_t data_length, Tox_Events_State *_Nonnull state);
-void tox_events_handle_group_invite(uint32_t friend_number, const uint8_t *_Nonnull friend_public_key, const uint8_t *_Nonnull invite_data, size_t invite_data_length,
+void tox_events_handle_group_custom_packet(uint32_t group_number, const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE], uint32_t peer_id,
+        const uint8_t peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE], const uint8_t *_Nonnull data, size_t data_length, Tox_Events_State *_Nonnull state);
+void tox_events_handle_group_custom_private_packet(uint32_t group_number, const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE], uint32_t peer_id,
+        const uint8_t peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE], const uint8_t *_Nonnull data, size_t data_length, Tox_Events_State *_Nonnull state);
+void tox_events_handle_group_invite(uint32_t friend_number, const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE], const uint8_t *_Nonnull invite_data, size_t invite_data_length,
                                     const uint8_t *_Nonnull group_name, size_t group_name_length,
                                     Tox_Events_State *_Nonnull state);
-void tox_events_handle_group_peer_join(uint32_t group_number, const uint8_t *_Nonnull group_chat_id, uint32_t peer_id,
-                                       const uint8_t *_Nonnull peer_public_key, Tox_Events_State *_Nonnull state);
-void tox_events_handle_group_peer_exit(uint32_t group_number, const uint8_t *_Nonnull group_chat_id, uint32_t peer_id,
-                                       const uint8_t *_Nonnull peer_public_key, Tox_Group_Exit_Type exit_type, const uint8_t *_Nonnull name, size_t name_length, const uint8_t *_Nullable part_message,
+void tox_events_handle_group_peer_join(uint32_t group_number, const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE], uint32_t peer_id,
+                                       const uint8_t peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE], Tox_Events_State *_Nonnull state);
+void tox_events_handle_group_peer_exit(uint32_t group_number, const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE], uint32_t peer_id,
+                                       const uint8_t peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE], Tox_Group_Exit_Type exit_type, const uint8_t *_Nonnull name, size_t name_length, const uint8_t *_Nullable part_message,
                                        size_t part_message_length, Tox_Events_State *_Nonnull state);
-void tox_events_handle_group_self_join(uint32_t group_number, const uint8_t *_Nonnull group_chat_id, Tox_Events_State *_Nonnull state);
-void tox_events_handle_group_join_fail(uint32_t group_number, const uint8_t *_Nonnull group_chat_id, Tox_Group_Join_Fail fail_type, Tox_Events_State *_Nonnull state);
-void tox_events_handle_group_moderation(uint32_t group_number, const uint8_t *_Nonnull group_chat_id, uint32_t source_peer_id,
-                                        const uint8_t *_Nonnull source_peer_public_key, uint32_t target_peer_id, const uint8_t *_Nonnull target_peer_public_key, Tox_Group_Mod_Event mod_type,
+void tox_events_handle_group_self_join(uint32_t group_number, const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE], Tox_Events_State *_Nonnull state);
+void tox_events_handle_group_join_fail(uint32_t group_number, const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE], Tox_Group_Join_Fail fail_type, Tox_Events_State *_Nonnull state);
+void tox_events_handle_group_moderation(uint32_t group_number, const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE], uint32_t source_peer_id,
+                                        const uint8_t source_peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE], uint32_t target_peer_id, const uint8_t target_peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE], Tox_Group_Mod_Event mod_type,
                                         Tox_Events_State *_Nonnull state);
 
 void tox_events_handle_conference_connected_dispatch(Tox *_Nonnull tox, const Tox_Event_Conference_Connected *_Nonnull event, void *_Nullable user_data);

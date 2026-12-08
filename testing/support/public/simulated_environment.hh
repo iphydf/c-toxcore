@@ -18,6 +18,7 @@
 #include "../../../toxcore/rng.h"
 #include "../../../toxcore/tox_private.h"
 #include "../doubles/fake_clock.hh"
+#include "../doubles/fake_event.hh"
 #include "../doubles/fake_memory.hh"
 #include "../doubles/fake_random.hh"
 #include "environment.hh"
@@ -36,6 +37,9 @@ struct ScopedToxSystem {
     struct Network c_network;
     struct Random c_random;
     struct Memory c_memory;
+
+    // The event loop backend. Only one Tox can use it at a time.
+    std::unique_ptr<FakeEvent> event;
 
     // The main struct passed to tox_new
     Tox_System system;

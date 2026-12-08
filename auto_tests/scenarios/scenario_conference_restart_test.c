@@ -46,13 +46,13 @@ static void alice_script(ToxNode *self, void *ctx)
     State *state = (State *)ctx;
     const State *dave = (const State *)tox_node_get_peer_ctx(tox_scenario_get_node(tox_node_get_scenario(self), 3));
 
-    tox_events_callback_conference_invite(tox_node_get_dispatch(self), on_conference_invite);
+    tox_dispatch_callback_conference_invite(tox_node_get_dispatch(self), on_conference_invite);
     WAIT_UNTIL(tox_node_get_conference_peer_count(self, 0) == 3);
     tox_scenario_barrier_wait(self);
     tox_node_reload(self);
     tox_node_set_offline(self, true);
 
-    tox_events_callback_conference_message(tox_node_get_dispatch(self), on_conference_message);
+    tox_dispatch_callback_conference_message(tox_node_get_dispatch(self), on_conference_message);
     WAIT_UNTIL(dave->joined);
     tox_node_set_offline(self, false);
     WAIT_UNTIL(tox_node_get_conference_peer_count(self, 0) >= 2);
@@ -64,7 +64,7 @@ static void charlie_script(ToxNode *self, void *ctx)
 {
     const ToxNode *alice = tox_scenario_get_node(tox_node_get_scenario(self), 1);
 
-    tox_events_callback_conference_invite(tox_node_get_dispatch(self), on_conference_invite);
+    tox_dispatch_callback_conference_invite(tox_node_get_dispatch(self), on_conference_invite);
     WAIT_UNTIL(tox_node_get_conference_peer_count(self, 0) == 3);
     tox_scenario_barrier_wait(self);
     tox_node_set_offline(self, true);
@@ -76,7 +76,7 @@ static void dave_script(ToxNode *self, void *ctx)
     State *state = (State *)ctx;
     const State *alice = (const State *)tox_node_get_peer_ctx(tox_scenario_get_node(tox_node_get_scenario(self), 1));
 
-    tox_events_callback_conference_invite(tox_node_get_dispatch(self), on_conference_invite);
+    tox_dispatch_callback_conference_invite(tox_node_get_dispatch(self), on_conference_invite);
     tox_scenario_barrier_wait(self);
     WAIT_UNTIL(tox_node_get_conference_peer_count(self, 0) >= 3);
     state->joined = true;

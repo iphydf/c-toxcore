@@ -16,13 +16,21 @@ const Ev_Funcs FakeEvent::kFuncs = {
         int32_t timeout_ms) {
         return static_cast<FakeEvent *>(self)->wait(ready, ready_events, max_ready);
     },
-    [](void *self) { delete static_cast<FakeEvent *>(self); },
+    [](void *self) {},
 };
 
 Ev *FakeEvent::create(FakeNetworkStack &net, const Memory *mem)
 {
+    static const Ev_Funcs kOwnedFuncs = {
+        kFuncs.add_callback,
+        kFuncs.mod_callback,
+        kFuncs.del_callback,
+        kFuncs.wait_callback,
+        [](void *self) { delete static_cast<FakeEvent *>(self); },
+    };
+
     auto *fake = new FakeEvent(net);
-    Ev *ev = ev_new(mem, &kFuncs, fake);
+    Ev *ev = ev_new(mem, &kOwnedFuncs, fake);
 
     if (ev == nullptr) {
         delete fake;
@@ -31,13 +39,9 @@ Ev *FakeEvent::create(FakeNetworkStack &net, const Memory *mem)
     return ev;
 }
 
-Ev *FakeEvent::tox_ev_new(void *user_data, const Memory *mem, const Logger *log)
-{
-    return create(*static_cast<FakeNetworkStack *>(user_data), mem);
-}
-
 FakeEvent::FakeEvent(FakeNetworkStack &net)
     : net_(net)
+    , backend_{&kFuncs, this}
 {
 }
 

@@ -30,7 +30,6 @@ struct TCP_Priority_List {
     uint8_t *_Nonnull data;
 };
 
-void wipe_priority_list(const Memory *_Nonnull mem, TCP_Priority_List *_Nullable p);
 #define NUM_RESERVED_PORTS 16
 #define NUM_CLIENT_CONNECTIONS (256 - NUM_RESERVED_PORTS)
 
@@ -98,6 +97,8 @@ typedef struct TCP_Connection {
     Net_Profile *_Nullable net_profile;
 } TCP_Connection;
 
+void wipe_priority_list(TCP_Connection *_Nonnull con);
+
 /**
  * @retval 0 if pending data was sent completely
  * @retval -1 if it wasn't
@@ -138,7 +139,7 @@ void tcp_free_recv_partial(TCP_Connection *_Nonnull con);
  * @retval -1 on failure (connection must be killed).
  */
 int read_packet_tcp_secure_connection(const Logger *_Nonnull logger, TCP_Connection *_Nonnull con, uint16_t *_Nonnull next_packet_length,
-                                      uint8_t *_Nonnull recv_nonce, uint8_t *_Nonnull data, uint16_t max_len);
+                                      uint8_t recv_nonce[_Nonnull CRYPTO_NONCE_SIZE], uint8_t *_Nonnull data, uint16_t max_len);
 
 #ifdef __cplusplus
 } /* extern "C" */

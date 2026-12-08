@@ -438,6 +438,32 @@ TEST(HolePunching, SlowsDownIfItNeverWorks)
     EXPECT_GT(num_packets, 150);
 }
 
+TEST(PackNodes, NodesHaveThePackedNodeSize)
+{
+    SimulatedEnvironment env{12345};
+    auto c_mem = env.fake_memory().c_memory();
+    Logger *log = logger_new(&c_mem);
+    ASSERT_NE(log, nullptr);
+
+    for (const IP_Type type : {IP_TYPE_V4, IP_TYPE_V6}) {
+        Node_format node{};
+        node.ip_port.ip.type = type;
+        node.ip_port.port = net_htons(33445);
+
+        std::array<std::uint8_t, PACKED_NODE_SIZE_IP6> data{};
+        const int packed = pack_nodes(log, data.data(), data.size(), &node, 1);
+        EXPECT_EQ(packed, packed_node_size(type));
+
+        Node_format unpacked{};
+        std::uint16_t processed = 0;
+        EXPECT_EQ(unpack_nodes(&unpacked, 1, &processed, data.data(), data.size(), false), 1);
+        EXPECT_EQ(processed, packed);
+        EXPECT_EQ(unpacked.ip_port.ip.type, type);
+    }
+
+    logger_kill(log);
+}
+
 TEST(AnnounceNodes, SetAndTest)
 {
     SimulatedEnvironment env{12345};
@@ -497,6 +523,49 @@ TEST(AnnounceNodes, SetAndTest)
     set_announce_node(dht.get(), pk2.data());
     EXPECT_EQ(2, get_close_nodes(dht.get(), self_pk.data(), nodes, IP_TYPE_UNSPEC, true, true));
 
+    mono_time_free(&c_mem, mono_time);
+    logger_kill(log);
+}
+
+TEST(AddFriend, GivesEachUserOfAKeyItsOwnLock)
+{
+    SimulatedEnvironment env{12345};
+    auto c_mem = env.fake_memory().c_memory();
+    auto c_rng = env.fake_random().c_random();
+    auto node = env.create_node();
+    struct Network net_struct = node->c_network;
+
+    Logger *log = logger_new(&c_mem);
+    ASSERT_NE(log, nullptr);
+    Mono_Time *mono_time = mono_time_new(&c_mem, nullptr, nullptr);
+    ASSERT_NE(mono_time, nullptr);
+    Ptr<Ev> ev(os_event_new(&c_mem, log));
+    ASSERT_NE(ev, nullptr);
+    Ptr<Networking_Core> net(new_networking_no_udp(log, &c_mem, &net_struct, ev.get()));
+    ASSERT_NE(net, nullptr);
+    Ptr<DHT> dht(
+        new_dht(log, &c_mem, &c_mem, &c_rng, &net_struct, mono_time, net.get(), true, true));
+    ASSERT_NE(dht, nullptr);
+
+    const PublicKey pk = random_pk(&c_rng);
+    const std::uint16_t before = dht_get_num_friends(dht.get());
+
+    std::uint32_t first = 0;
+    std::uint32_t second = 0;
+    ASSERT_EQ(dht_addfriend(dht.get(), pk.data(), nullptr, nullptr, 0, &first), 0);
+    ASSERT_EQ(dht_addfriend(dht.get(), pk.data(), nullptr, nullptr, 1, &second), 0);
+    EXPECT_NE(first, 0);
+    EXPECT_NE(second, 0);
+    EXPECT_NE(first, second);
+
+    // The friend stays while either still holds its lock.
+    EXPECT_EQ(dht_delfriend(dht.get(), pk.data(), first), 0);
+    EXPECT_EQ(dht_get_num_friends(dht.get()), before + 1);
+    EXPECT_EQ(dht_delfriend(dht.get(), pk.data(), second), 0);
+    EXPECT_EQ(dht_get_num_friends(dht.get()), before);
+
+    dht.reset();
+    net.reset();
     mono_time_free(&c_mem, mono_time);
     logger_kill(log);
 }

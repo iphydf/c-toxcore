@@ -23,7 +23,7 @@ extern "C" {
 
 /**
  * The largest packet RTP sends: the largest Tox custom packet,
- * @ref TOX_MAX_CUSTOM_PACKET_SIZE.
+ * @ref TOX_MAX_CUSTOM_PACKET_LENGTH.
  */
 #define RTP_MAX_PACKET_SIZE 1373
 
@@ -64,6 +64,8 @@ typedef struct RTPSession RTPSession;
 /* RTPMessage accessors */
 const uint8_t *_Nonnull rtp_message_data(const RTPMessage *_Nonnull msg);
 uint32_t rtp_message_len(const RTPMessage *_Nonnull msg);
+/** Number of bytes allocated for the data. */
+uint32_t rtp_message_data_size(const RTPMessage *_Nonnull msg);
 uint8_t rtp_message_pt(const RTPMessage *_Nonnull msg);
 uint16_t rtp_message_sequnum(const RTPMessage *_Nonnull msg);
 uint32_t rtp_message_timestamp(const RTPMessage *_Nonnull msg);
@@ -99,7 +101,7 @@ void rtp_receive_packet(RTPSession *_Nonnull session, const uint8_t *_Nonnull da
  *   to this function.
  * @param header The RTPHeader to serialise.
  */
-size_t rtp_header_pack(uint8_t *_Nonnull rdata, const struct RTPHeader *_Nonnull header);
+size_t rtp_header_pack(uint8_t rdata[_Nonnull RTP_HEADER_SIZE], const struct RTPHeader *_Nonnull header);
 
 /**
  * Deserialise an RTPHeader from bytes received over the network.
@@ -107,7 +109,7 @@ size_t rtp_header_pack(uint8_t *_Nonnull rdata, const struct RTPHeader *_Nonnull
  * @param data A byte array of length RTP_HEADER_SIZE.
  * @param header The RTPHeader to write the unpacked values to.
  */
-size_t rtp_header_unpack(const uint8_t *_Nonnull data, struct RTPHeader *_Nonnull header);
+size_t rtp_header_unpack(const uint8_t data[_Nonnull RTP_HEADER_SIZE], struct RTPHeader *_Nonnull header);
 
 RTPSession *_Nullable rtp_new(const Logger *_Nonnull log, int payload_type, Mono_Time *_Nonnull mono_time,
                               rtp_send_packet_cb *_Nullable send_packet, void *_Nullable send_packet_user_data,

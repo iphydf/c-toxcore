@@ -1,4 +1,5 @@
 // clang-format off
+#include "../testing/support/doubles/fake_event.hh"
 #include "../testing/support/public/simulated_environment.hh"
 #include "network.h"
 // clang-format on
@@ -13,10 +14,10 @@
 #include <cstddef>
 #include <cstring>
 
-#include "../testing/support/doubles/fake_event.hh"
 #include "ev.h"
 #include "logger.h"
 #include "net.h"
+#include "net_profile.h"
 #include "network_test_util.hh"
 
 namespace {
@@ -291,6 +292,51 @@ TEST(NetworkingPoll, OpensANewSocketWhenTheSystemTakesOurs)
     ev_kill(our_ev);
     ev_kill(their_ev);
     logger_kill(log);
+}
+
+TEST(Sendpacket, RecordsNoPacketOfLengthZero)
+{
+    tox::test::SimulatedEnvironment env{12345};
+    auto node = env.create_node();
+    Logger *log = logger_new(&node->c_memory);
+    ASSERT_NE(log, nullptr);
+
+    IP ip;
+    ip_init(&ip, false);
+    Ev *ev = tox::test::FakeEvent::create(node->node->fake_network(), &node->c_memory);
+    ASSERT_NE(ev, nullptr);
+    Networking_Core *net
+        = new_networking_ex(log, &node->c_memory, &node->c_network, ev, &ip, 33445, 33446, nullptr);
+    ASSERT_NE(net, nullptr);
+
+    IP_Port target;
+    target.ip = node->node->ip;
+    target.port = net_htons(33447);
+    const uint8_t data[1] = {NET_PACKET_PING_REQUEST};
+    EXPECT_EQ(sendpacket(net, &target, data, 0), 0);
+    EXPECT_EQ(netprof_get_packet_count_total(net_get_net_profile(net), PACKET_DIRECTION_SEND), 0);
+
+    kill_networking(net);
+    ev_kill(ev);
+    logger_kill(log);
+}
+
+TEST(ResolveAddress, FailsWhenTheNetworkGivesNoAddresses)
+{
+    tox::test::SimulatedEnvironment env{12345};
+    auto node = env.create_node();
+    Network_Funcs funcs = *node->c_network.funcs;
+    funcs.getaddrinfo
+        = [](void *, const Memory *, const char *, int, int, IP_Port **) { return 1; };
+    const Network ns = {&funcs, node->c_network.obj};
+
+    IP to;
+    ip_init(&to, false);
+    EXPECT_FALSE(addr_resolve_or_parse_ip(&ns, &node->c_memory, "example.com", &to, nullptr, true));
+
+    IP_Port *res = nullptr;
+    EXPECT_EQ(net_getipport(&ns, &node->c_memory, "example.com", &res, TOX_SOCK_DGRAM, true), -1);
+    EXPECT_EQ(res, nullptr);
 }
 
 }  // namespace

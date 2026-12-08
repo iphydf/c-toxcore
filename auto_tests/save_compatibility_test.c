@@ -78,7 +78,7 @@ static void test_save_compatibility(const char *save_path)
     uint8_t *save_data = read_save(save_path, &size);
     ck_assert_msg(save_data != nullptr, "error while reading save file '%s'", save_path);
 
-    tox_options_set_savedata_type(options, TOX_SAVEDATA_TYPE_TOX_SAVE);
+    tox_options_set_savedata_type(options, TOX_OPTIONS_SAVEDATA_TYPE_TOX_SAVE);
     tox_options_set_savedata_data(options, save_data, size);
 
     size_t index = 0;
@@ -93,9 +93,9 @@ static void test_save_compatibility(const char *save_path)
     ck_assert_msg(name_size == EXPECTED_NAME_SIZE, "name sizes do not match expected %zu got %zu", EXPECTED_NAME_SIZE,
                   name_size);
 
-    uint8_t *name = (uint8_t *)malloc(tox_self_get_name_size(tox));
+    uint8_t *name = (uint8_t *)malloc(name_size);
     ck_assert(name != nullptr);
-    tox_self_get_name(tox, name);
+    ck_assert(tox_self_get_name(tox, name, name_size, nullptr));
     ck_assert_msg(strncmp((const char *)name, EXPECTED_NAME, name_size) == 0,
                   "names do not match, expected %s got %s", EXPECTED_NAME, name);
 
@@ -103,9 +103,9 @@ static void test_save_compatibility(const char *save_path)
     ck_assert_msg(status_message_size == EXPECTED_STATUS_MESSAGE_SIZE,
                   "status message sizes do not match, expected %zu got %zu", EXPECTED_STATUS_MESSAGE_SIZE, status_message_size);
 
-    uint8_t *status_message = (uint8_t *)malloc(tox_self_get_status_message_size(tox));
+    uint8_t *status_message = (uint8_t *)malloc(status_message_size);
     ck_assert(status_message != nullptr);
-    tox_self_get_status_message(tox, status_message);
+    ck_assert(tox_self_get_status_message(tox, status_message, status_message_size, nullptr));
     ck_assert_msg(strncmp((const char *)status_message, EXPECTED_STATUS_MESSAGE, status_message_size) == 0,
                   "status messages do not match, expected %s got %s",
                   EXPECTED_STATUS_MESSAGE, status_message);

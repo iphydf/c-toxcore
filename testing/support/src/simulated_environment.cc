@@ -52,8 +52,8 @@ std::unique_ptr<ScopedToxSystem> SimulatedEnvironment::create_node()
     scoped->system.secure_mem = &scoped->c_memory;
     scoped->system.ns = &scoped->c_network;
     scoped->system.rng = &scoped->c_random;
-    scoped->system.ev_new_callback = FakeEvent::tox_ev_new;
-    scoped->system.ev_new_user_data = &scoped->node->fake_network();
+    scoped->event = std::make_unique<FakeEvent>(scoped->node->fake_network());
+    scoped->system.ev_backend = scoped->event->backend();
 
     scoped->system.mono_time_user_data = &sim_->clock();
     scoped->system.mono_time_callback = [](void *_Nullable user_data) -> uint64_t {

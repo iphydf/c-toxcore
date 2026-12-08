@@ -30,8 +30,9 @@ function(_make_version_script target)
     list(GET sublib 0 header)
     list(GET sublib 1 ns)
 
+    # The `_0_3` symbols are the 0.3 functions behind the compatibility macros.
     execute_process(
-      COMMAND ${SHELL} -c "egrep '^\\w' ${header} | grep '${ns}_[a-z0-9_]*(' | grep -v '^typedef' | grep -o '${ns}_[a-z0-9_]*(' | egrep -o '[a-z0-9_]+' | sort -u"
+      COMMAND ${SHELL} -c "{ egrep '^\\w' ${header} | grep '${ns}_[a-z0-9_]*(' | grep -v '^typedef' | grep -o '${ns}_[a-z0-9_]*('; grep -o '${ns}_[a-z0-9_]*_0_3' ${header}; } | egrep -o '[a-z0-9_]+' | sort -u"
       OUTPUT_VARIABLE sublib_SYMS
       OUTPUT_STRIP_TRAILING_WHITESPACE)
     if("${sublib_SYMS}" STREQUAL "")

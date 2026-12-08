@@ -35,8 +35,11 @@ void vc_iterate(VCSession *_Nullable vc);
 int vc_queue_message(const Mono_Time *_Nonnull mono_time, void *_Nullable cs, struct RTPMessage *_Nullable msg);
 int vc_reconfigure_encoder(VCSession *_Nullable vc, uint32_t bit_rate, uint16_t width, uint16_t height, int16_t kf_max_dist);
 
-int vc_encode(VCSession *_Nonnull vc, uint16_t width, uint16_t height, const uint8_t *_Nonnull y,
-              const uint8_t *_Nonnull u, const uint8_t *_Nonnull v, int encode_flags);
+int vc_encode(VCSession *_Nonnull vc, uint16_t width, uint16_t height,
+              const uint8_t y[_Nonnull /*! width * height */],
+              const uint8_t u[_Nonnull /*! (width / 2) * (height / 2) */],
+              const uint8_t v[_Nonnull /*! (width / 2) * (height / 2) */],
+              int encode_flags);
 
 int vc_get_cx_data(VCSession *_Nonnull vc, uint8_t *_Nonnull *_Nonnull data, uint32_t *_Nonnull size, bool *_Nonnull is_keyframe);
 uint32_t vc_get_lcfd(const VCSession *_Nonnull vc);

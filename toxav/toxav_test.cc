@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "av_test_support.hh"
+#include "bwcontroller.h"
 #include "tox_av.h"
 
 class VirtualNetwork {
@@ -225,6 +226,195 @@ TEST_F(ToxAvTest, AudioVideoCall)
     step();
 
     ASSERT_EQ(bob_state, TOX_AV_FRIEND_CALL_STATE_FINISHED);
+}
+
+TEST_F(ToxAvTest, AnsweringAnActiveCallKeepsItRunning)
+{
+    ASSERT_TRUE(tox_av_call(alice, 0, 48, 0, nullptr));
+    step();
+    ASSERT_TRUE(tox_av_answer(bob, 0, 48, 0, nullptr));
+    step();
+
+    Tox_Err_Av_Answer answer_err;
+    EXPECT_FALSE(tox_av_answer(bob, 0, 48, 0, &answer_err));
+    EXPECT_EQ(answer_err, TOX_ERR_AV_ANSWER_FRIEND_NOT_CALLING);
+
+    std::vector<int16_t> pcm(960);
+    fill_audio_frame(48000, 1, 0, 960, pcm);
+    Tox_Err_Av_Send_Frame send_err;
+    EXPECT_TRUE(tox_av_audio_send_frame(bob, 0, pcm.data(), 960, 1, 48000, &send_err));
+    EXPECT_EQ(send_err, TOX_ERR_AV_SEND_FRAME_OK);
+}
+
+TEST_F(ToxAvTest, HangingUpWhenTheCallEndedFails)
+{
+    ASSERT_TRUE(tox_av_call(alice, 0, 48, 0, nullptr));
+    step();
+    ASSERT_TRUE(tox_av_answer(bob, 0, 48, 0, nullptr));
+    step();
+
+    // Clients should not do this, but it must not free the call twice.
+    static Tox_Err_Av_Call_Control hangup_err;
+    hangup_err = TOX_ERR_AV_CALL_CONTROL_OK;
+    tox_av_callback_call_state(
+        bob,
+        [](Tox_Av *av, uint32_t friend_number, uint32_t state, void *) {
+            if (state == TOX_AV_FRIEND_CALL_STATE_FINISHED) {
+                tox_av_call_control(av, friend_number, TOX_AV_CALL_CONTROL_CANCEL, &hangup_err);
+            }
+        },
+        nullptr);
+
+    ASSERT_TRUE(tox_av_call_control(alice, 0, TOX_AV_CALL_CONTROL_CANCEL, nullptr));
+    step();
+    EXPECT_EQ(hangup_err, TOX_ERR_AV_CALL_CONTROL_FRIEND_NOT_IN_CALL);
+}
+
+/** Hang up the next time that a callback runs, if we want to. */
+struct HangUp {
+    bool wanted = false;
+    int callbacks = 0;
+    Tox_Err_Av_Call_Control err = TOX_ERR_AV_CALL_CONTROL_SYNC;
+
+    static void now(Tox_Av *av, uint32_t friend_number, void *user_data)
+    {
+        HangUp *self = static_cast<HangUp *>(user_data);
+        if (!self->wanted) {
+            return;
+        }
+        if (self->callbacks == 0) {
+            tox_av_call_control(av, friend_number, TOX_AV_CALL_CONTROL_CANCEL, &self->err);
+        }
+        ++self->callbacks;
+    }
+};
+
+class ToxAvHangUpTest : public ToxAvTest {
+protected:
+    ~ToxAvHangUpTest() override;
+
+    void answer_call(uint32_t video_bit_rate)
+    {
+        ASSERT_TRUE(tox_av_call(alice, 0, 48, 1000, nullptr));
+        step();
+        ASSERT_TRUE(tox_av_answer(bob, 0, 48, video_bit_rate, nullptr));
+        step();
+    }
+
+    void send_audio()
+    {
+        std::vector<int16_t> pcm(960);
+        fill_audio_frame(48000, 1, 0, 960, pcm);
+        ASSERT_TRUE(tox_av_audio_send_frame(alice, 0, pcm.data(), 960, 1, 48000, nullptr));
+    }
+
+    /** Bob hung up in the callback. Both can start another call. */
+    void check_hung_up()
+    {
+        EXPECT_EQ(hang_up.callbacks, 1);
+        EXPECT_EQ(hang_up.err, TOX_ERR_AV_CALL_CONTROL_OK);
+        step();
+        EXPECT_EQ(alice_state, TOX_AV_FRIEND_CALL_STATE_FINISHED);
+        EXPECT_FALSE(tox_av_call_control(bob, 0, TOX_AV_CALL_CONTROL_CANCEL, nullptr));
+
+        tox_av_callback_audio_receive_frame(bob, on_audio_frame, this);
+        tox_av_callback_call(bob, on_call, this);
+        answer_call(1000);
+        send_audio();
+        step();
+        EXPECT_GT(bob_audio_frames, 0);
+    }
+
+    HangUp hang_up;
+};
+
+ToxAvHangUpTest::~ToxAvHangUpTest() = default;
+
+TEST_F(ToxAvHangUpTest, InTheCallCallback)
+{
+    tox_av_callback_call(
+        bob,
+        [](Tox_Av *av, uint32_t friend_number, bool, bool, void *user_data) {
+            HangUp::now(av, friend_number, user_data);
+        },
+        &hang_up);
+    hang_up.wanted = true;
+    ASSERT_TRUE(tox_av_call(alice, 0, 48, 0, nullptr));
+    step();
+    check_hung_up();
+}
+
+TEST_F(ToxAvHangUpTest, InTheCallStateCallback)
+{
+    tox_av_callback_call_state(
+        bob,
+        [](Tox_Av *av, uint32_t friend_number, uint32_t, void *user_data) {
+            HangUp::now(av, friend_number, user_data);
+        },
+        &hang_up);
+    answer_call(0);
+    hang_up.wanted = true;
+    ASSERT_TRUE(tox_av_call_control(alice, 0, TOX_AV_CALL_CONTROL_MUTE_AUDIO, nullptr));
+    step();
+    check_hung_up();
+}
+
+TEST_F(ToxAvHangUpTest, InTheAudioCallback)
+{
+    tox_av_callback_audio_receive_frame(
+        bob,
+        [](Tox_Av *av, uint32_t friend_number, const int16_t *, uint32_t, uint8_t, uint32_t,
+            void *user_data) { HangUp::now(av, friend_number, user_data); },
+        &hang_up);
+    answer_call(0);
+    hang_up.wanted = true;
+    // The second frame is still in the queue when Bob hangs up.
+    send_audio();
+    send_audio();
+    step();
+    check_hung_up();
+}
+
+TEST_F(ToxAvHangUpTest, InTheVideoCallback)
+{
+    tox_av_callback_video_receive_frame(
+        bob,
+        [](Tox_Av *av, uint32_t friend_number, uint16_t, uint16_t, const uint8_t *, const uint8_t *,
+            const uint8_t *, int32_t, int32_t, int32_t,
+            void *user_data) { HangUp::now(av, friend_number, user_data); },
+        &hang_up);
+    answer_call(1000);
+    hang_up.wanted = true;
+    std::vector<uint8_t> y, u, v;
+    fill_video_frame(320, 240, 0, y, u, v);
+    ASSERT_TRUE(
+        tox_av_video_send_frame(alice, 0, 320, 240, y.data(), u.data(), v.data(), nullptr));
+    step();
+    check_hung_up();
+}
+
+TEST_F(ToxAvHangUpTest, InTheBitRateCallbacks)
+{
+    const auto on_bit_rate
+        = [](Tox_Av *av, uint32_t friend_number, uint32_t, void *user_data) {
+              HangUp::now(av, friend_number, user_data);
+          };
+    // Alice lost half of the bytes.
+    const std::vector<uint8_t> loss = {BWC_PACKET_ID, 0, 0, 1, 0, 0, 0, 1, 0};
+
+    // We only get one of the callbacks: the one for video if Bob sends video.
+    for (const uint32_t video_bit_rate : {0u, 1000u}) {
+        hang_up = HangUp{};
+        tox_av_callback_audio_bit_rate(bob, video_bit_rate == 0 ? on_bit_rate : nullptr, &hang_up);
+        tox_av_callback_video_bit_rate(bob, video_bit_rate != 0 ? on_bit_rate : nullptr, &hang_up);
+        answer_call(video_bit_rate);
+        hang_up.wanted = true;
+        ASSERT_TRUE(tox_av_receive_packet(bob, 0, loss.data(), loss.size(), nullptr));
+        check_hung_up();
+        ASSERT_TRUE(tox_av_call_control(alice, 0, TOX_AV_CALL_CONTROL_CANCEL, nullptr));
+        step();
+        bob_audio_frames = 0;
+    }
 }
 
 TEST_F(ToxAvTest, BidirectionalCall)

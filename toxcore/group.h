@@ -56,7 +56,7 @@ typedef void peer_list_changed_cb(Messenger *_Nonnull m, uint32_t conference_num
 
 /** @brief Callback for title changes.
  *
- * If peer_number == -1, then author is unknown (e.g. initial joining the group).
+ * If peer_number == UINT32_MAX, then author is unknown (e.g. initial joining the group).
  */
 typedef void title_cb(Messenger *_Nonnull m, uint32_t conference_number, uint32_t peer_number, const uint8_t *_Nonnull title,
                       size_t length, void *_Nullable user_data);
@@ -136,15 +136,15 @@ int group_peername_size(const Group_Chats *_Nonnull g_c, uint32_t groupnumber, u
 
 /**
  * @brief Copy the name of (frozen, if frozen is true) peernumber who is in
- *   groupnumber to name.
- *
- * @param  name must be at least MAX_NAME_LENGTH long.
+ *   groupnumber into name, which has name_size bytes of room.
  *
  * @return length of name if success
  * @retval -1 if groupnumber is invalid.
  * @retval -2 if peernumber is invalid.
+ * @retval -3 if it doesn't fit.
  */
-int group_peername(const Group_Chats *_Nonnull g_c, uint32_t groupnumber, uint32_t peernumber, uint8_t *_Nonnull name, bool frozen);
+int group_peername(const Group_Chats *_Nonnull g_c, uint32_t groupnumber, uint32_t peernumber, uint8_t name[_Nullable], uint32_t name_size,
+                   bool frozen);
 
 /**
  * @brief Copy last active timestamp of frozen peernumber who is in groupnumber to
@@ -170,7 +170,7 @@ int group_set_max_frozen(const Group_Chats *_Nonnull g_c, uint32_t groupnumber, 
  * @retval -2 if invite packet failed to send.
  * @retval -3 if we are not connected to the group chat.
  */
-int invite_friend(const Group_Chats *_Nonnull g_c, uint32_t friendnumber, uint32_t groupnumber);
+int invite_friend(const Group_Chats *_Nonnull g_c, int32_t friendnumber, uint32_t groupnumber);
 
 /** @brief Join a group (we need to have been invited first).
  *
@@ -185,7 +185,7 @@ int invite_friend(const Group_Chats *_Nonnull g_c, uint32_t friendnumber, uint32
  * @retval -5 if group instance failed to initialize.
  * @retval -6 if join packet fails to send.
  */
-int join_groupchat(Group_Chats *_Nonnull g_c, uint32_t friendnumber, uint8_t expected_type, const uint8_t *_Nonnull data, uint16_t length);
+int join_groupchat(Group_Chats *_Nonnull g_c, int32_t friendnumber, uint8_t expected_type, const uint8_t *_Nonnull data, uint16_t length);
 
 /** @brief send a group message
  * @retval 0 on success
@@ -213,16 +213,14 @@ int group_title_send(const Group_Chats *_Nonnull g_c, uint32_t groupnumber, cons
  */
 int group_title_get_size(const Group_Chats *_Nonnull g_c, uint32_t groupnumber);
 
-/** @brief Get group title from groupnumber and put it in title.
- *
- * Title needs to be NULL or a valid memory location with a size of at least
- * MAX_NAME_LENGTH (128) bytes. If it is NULL, nothing is copied.
+/** @brief Copy the title of groupnumber into title, which has title_size bytes of room.
  *
  * @return length of copied title if success.
  * @retval -1 if groupnumber is invalid.
  * @retval -2 if title is too long or empty.
+ * @retval -3 if it doesn't fit.
  */
-int group_title_get(const Group_Chats *_Nonnull g_c, uint32_t groupnumber, uint8_t *_Nullable title);
+int group_title_get(const Group_Chats *_Nonnull g_c, uint32_t groupnumber, uint8_t title[_Nullable], uint32_t title_size);
 
 /**
  * @return the number of (frozen, if frozen is true) peers in the group chat on success.
@@ -280,7 +278,7 @@ int group_get_type(const Group_Chats *_Nonnull g_c, uint32_t groupnumber);
  */
 bool conference_get_id(const Group_Chats *_Nonnull g_c, uint32_t groupnumber, uint8_t *_Nullable id);
 
-int32_t conference_by_id(const Group_Chats *_Nonnull g_c, const uint8_t *_Nonnull id);
+int32_t conference_by_id(const Group_Chats *_Nonnull g_c, const uint8_t id[_Nonnull CRYPTO_PUBLIC_KEY_SIZE]);
 
 /** Send current name (set in messenger) to all online groups. */
 void send_name_all_groups(const Group_Chats *_Nonnull g_c);
@@ -332,8 +330,11 @@ int callback_groupchat_delete(const Group_Chats *_Nonnull g_c, uint32_t groupnum
 /** Return size of the conferences data (for saving). */
 uint32_t conferences_size(const Group_Chats *_Nonnull g_c);
 
-/** Save the conferences in data (must be allocated memory of size at least `conferences_size()`). */
-uint8_t *_Nonnull conferences_save(const Group_Chats *_Nonnull g_c, uint8_t *_Nonnull data);
+/** @brief Save the conferences in data, which has length bytes of room (`conferences_size()` is enough).
+ *
+ * @return how many bytes it wrote, or 0 if they don't fit.
+ */
+uint32_t conferences_save(const Group_Chats *_Nonnull g_c, uint8_t data[_Nonnull], uint32_t length);
 
 /**
  * Load a state section.

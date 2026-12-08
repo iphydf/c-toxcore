@@ -41,7 +41,7 @@ uint32_t tox_event_friend_typing_get_friend_number(const Tox_Event_Friend_Typing
     return friend_typing->friend_number;
 }
 
-static bool tox_event_friend_typing_set_friend_public_key(Tox_Event_Friend_Typing *_Nonnull friend_typing, const uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE])
+static bool tox_event_friend_typing_set_friend_public_key(Tox_Event_Friend_Typing *_Nonnull friend_typing, const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE])
 {
     assert(friend_typing != nullptr);
     memcpy(friend_typing->friend_public_key, friend_public_key, TOX_PUBLIC_KEY_SIZE);
@@ -104,7 +104,7 @@ static bool tox_event_friend_typing_unpack_into(Tox_Event_Friend_Typing *_Nonnul
 
 const Tox_Event_Friend_Typing *tox_event_get_friend_typing(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_FRIEND_TYPING ? event->data.friend_typing : nullptr;
+    return event->type == TOX_EVENT_TYPE_FRIEND_TYPING ? event->data.friend_typing : nullptr;
 }
 
 Tox_Event_Friend_Typing *tox_event_friend_typing_new(const Memory *mem)
@@ -136,7 +136,7 @@ static void tox_events_add_friend_typing(Tox_Events_State *_Nonnull state, Tox_E
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_FRIEND_TYPING;
+    event.type = TOX_EVENT_TYPE_FRIEND_TYPING;
     event.data.friend_typing = friend_typing;
 
     if (!tox_events_add(state->events, &event)) {
@@ -149,14 +149,19 @@ bool tox_event_friend_typing_unpack(
     Tox_Event_Friend_Typing **event, Bin_Unpack *bu, const Memory *mem)
 {
     assert(event != nullptr);
-    assert(*event == nullptr);
-    *event = tox_event_friend_typing_new(mem);
+    Tox_Event_Friend_Typing *const unpacked = tox_event_friend_typing_new(mem);
 
-    if (*event == nullptr) {
+    if (unpacked == nullptr) {
         return false;
     }
 
-    return tox_event_friend_typing_unpack_into(*event, bu);
+    if (!tox_event_friend_typing_unpack_into(unpacked, bu)) {
+        tox_event_friend_typing_free(unpacked, mem);
+        return false;
+    }
+
+    *event = unpacked;
+    return true;
 }
 
 /*****************************************************
@@ -167,7 +172,7 @@ bool tox_event_friend_typing_unpack(
 
 void tox_events_handle_friend_typing(
     uint32_t friend_number,
-    const uint8_t *friend_public_key,
+    const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE],
     bool typing,
     Tox_Events_State *state)
 {
@@ -187,11 +192,13 @@ void tox_events_handle_friend_typing(
 
 void tox_events_handle_friend_typing_dispatch(Tox *tox, const Tox_Event_Friend_Typing *event, void *user_data)
 {
-    if (tox->friend_typing_callback == nullptr) {
+    tox_friend_typing_cb *const callback = tox->friend_typing_callback;
+
+    if (callback == nullptr) {
         return;
     }
 
     tox_unlock(tox);
-    tox->friend_typing_callback(tox, event->friend_number, event->typing, user_data);
+    callback(tox, event->friend_number, event->typing, user_data);
     tox_lock(tox);
 }

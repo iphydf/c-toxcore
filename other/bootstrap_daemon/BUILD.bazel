@@ -1,11 +1,17 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary")
 
-cc_binary(
-    name = "bootstrap_daemon",
+filegroup(
+    name = "c_files",
     srcs = glob([
         "src/*.c",
         "src/*.h",
     ]),
+    visibility = ["//c-toxcore/other:__pkg__"],
+)
+
+cc_binary(
+    name = "bootstrap_daemon",
+    srcs = [":c_files"],
     tags = ["no-windows"],
     deps = [
         "//c-toxcore/other:bootstrap_node_packets",

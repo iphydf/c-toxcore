@@ -60,8 +60,8 @@ typedef void ev_handler_cb(void *_Nullable obj, uint32_t key, Ev_Events events);
 Ev_Watch *_Nullable ev_add(Ev *_Nonnull ev, Socket sock, Ev_Events events, ev_handler_cb *_Nullable handler,
                            void *_Nullable obj, uint32_t key);
 
-/** @brief Changes the events and key of a watch. */
-bool ev_mod(Ev *_Nonnull ev, Ev_Watch *_Nonnull watch, Ev_Events events, uint32_t key);
+/** @brief Changes the events and key of a watch. Fails without one. */
+bool ev_mod(Ev *_Nonnull ev, Ev_Watch *_Nullable watch, Ev_Events events, uint32_t key);
 
 /** @brief Stops watching a socket. Can be called from a handler. */
 void ev_del(Ev *_Nonnull ev, Ev_Watch *_Nullable watch);
@@ -74,6 +74,8 @@ void ev_del(Ev *_Nonnull ev, Ev_Watch *_Nullable watch);
  *
  * Handles every socket that is ready, each at least once. One whose handler
  * leaves it ready may be handled again in the same call.
+ *
+ * Must not be called from a callback.
  *
  * @return The number of times a socket was found ready, or -1 on error.
  */
@@ -111,6 +113,12 @@ typedef struct Ev_Funcs {
     ev_wait_cb *_Nonnull wait_callback;
     ev_kill_cb *_Nonnull kill_callback;
 } Ev_Funcs;
+
+/** @brief Backend of an event loop: the backend functions and the backend object. */
+typedef struct Ev_Backend {
+    const Ev_Funcs *_Nonnull funcs;
+    void *_Nullable self;
+} Ev_Backend;
 
 /** @brief Creates an event loop on a backend, which `ev_kill` frees with its kill callback. */
 Ev *_Nullable ev_new(const Memory *_Nonnull mem, const Ev_Funcs *_Nonnull funcs, void *_Nullable self);

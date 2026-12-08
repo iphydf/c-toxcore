@@ -95,7 +95,7 @@ struct MockMsi {
         self->stats.capabilities++;
         self->last_call = call;
         if (self->hangup_log != nullptr) {
-            msi_hangup(self->hangup_log, call);
+            msi_hangup(self->hangup_log, call->session, call->friend_number);
         }
         return 0;
     }
@@ -122,6 +122,17 @@ protected:
         logger_kill(log);
     }
 
+    /** Get the call with a friend. Returns null if there is no call. */
+    const MSICall *_Nullable find_call(std::uint32_t friend_number) const
+    {
+        for (const MSICall *call = session->calls; call != nullptr; call = call->next) {
+            if (call->friend_number == friend_number) {
+                return call;
+            }
+        }
+        return nullptr;
+    }
+
     Logger *_Nullable log;
     MSISession *_Nullable session = nullptr;
     MockMsi mock;
@@ -134,14 +145,13 @@ TEST_F(MsiTest, BasicNewKill)
 
 TEST_F(MsiTest, Invite)
 {
-    MSICall *call = nullptr;
     std::uint32_t friend_number = 123;
     std::uint8_t capabilities = MSI_CAP_S_AUDIO | MSI_CAP_R_AUDIO;
 
-    int rc = msi_invite(log, session, &call, friend_number, capabilities);
+    int rc = msi_invite(log, session, friend_number, capabilities);
     ASSERT_EQ(rc, 0);
+    const MSICall *call = find_call(friend_number);
     ASSERT_NE(call, nullptr);
-    EXPECT_EQ(call->friend_number, friend_number);
     EXPECT_EQ(call->self_capabilities, capabilities);
     EXPECT_EQ(call->state, MSI_CALL_REQUESTING);
 
@@ -159,14 +169,12 @@ TEST_F(MsiTest, Invite)
 
 TEST_F(MsiTest, InviteUnsent)
 {
-    MSICall *call = nullptr;
-
     // The friend would never ring, so there's no call.
     mock.refuse_sends = true;
-    EXPECT_EQ(msi_invite(log, session, &call, 123, MSI_CAP_S_AUDIO), -1);
+    EXPECT_EQ(msi_invite(log, session, 123, MSI_CAP_S_AUDIO), -1);
 
     mock.refuse_sends = false;
-    EXPECT_EQ(msi_invite(log, session, &call, 123, MSI_CAP_S_AUDIO), 0);
+    EXPECT_EQ(msi_invite(log, session, 123, MSI_CAP_S_AUDIO), 0);
 }
 
 TEST_F(MsiTest, HandleIncomingInvite)
@@ -209,11 +217,11 @@ TEST_F(MsiTest, Answer)
     std::uint8_t peer_caps = MSI_CAP_S_VIDEO | MSI_CAP_R_VIDEO;
     std::uint8_t invite_pkt[] = {1, 1, 0, 3, 1, peer_caps, 0};
     msi_handle_packet(session, log, friend_number, invite_pkt, sizeof(invite_pkt));
-    MSICall *call = mock.last_call;
+    const MSICall *call = mock.last_call;
 
     // 2. Answer it
     std::uint8_t my_caps = MSI_CAP_S_AUDIO | MSI_CAP_R_AUDIO;
-    int rc = msi_answer(log, call, my_caps);
+    int rc = msi_answer(log, session, friend_number, my_caps);
     ASSERT_EQ(rc, 0);
     EXPECT_EQ(call->state, MSI_CALL_ACTIVE);
     EXPECT_EQ(call->self_capabilities, my_caps);
@@ -230,24 +238,23 @@ TEST_F(MsiTest, AnswerUnsent)
     std::uint32_t friend_number = 456;
     std::uint8_t invite_pkt[] = {1, 1, 0, 3, 1, MSI_CAP_S_AUDIO, 0};
     msi_handle_packet(session, log, friend_number, invite_pkt, sizeof(invite_pkt));
-    MSICall *call = mock.last_call;
+    const MSICall *call = mock.last_call;
 
     // The friend would never know, so it still rings.
     mock.refuse_sends = true;
-    EXPECT_EQ(msi_answer(log, call, MSI_CAP_S_AUDIO), -1);
+    EXPECT_EQ(msi_answer(log, session, friend_number, MSI_CAP_S_AUDIO), -1);
     EXPECT_EQ(call->state, MSI_CALL_REQUESTED);
 
     mock.refuse_sends = false;
-    EXPECT_EQ(msi_answer(log, call, MSI_CAP_S_AUDIO), 0);
+    EXPECT_EQ(msi_answer(log, session, friend_number, MSI_CAP_S_AUDIO), 0);
 }
 
 TEST_F(MsiTest, Hangup)
 {
-    MSICall *call = nullptr;
-    msi_invite(log, session, &call, 123, 0);
+    msi_invite(log, session, 123, 0);
     mock.sent_packets.clear();
 
-    int rc = msi_hangup(log, call);
+    int rc = msi_hangup(log, session, 123);
     ASSERT_EQ(rc, 0);
 
     ASSERT_EQ(mock.sent_packets.size(), 1u);
@@ -258,17 +265,18 @@ TEST_F(MsiTest, Hangup)
 
 TEST_F(MsiTest, HangupUnsent)
 {
-    MSICall *call = nullptr;
-    msi_invite(log, session, &call, 123, 0);
+    msi_invite(log, session, 123, 0);
 
     // The friend would never know, so the call goes on.
     mock.refuse_sends = true;
-    EXPECT_EQ(msi_hangup(log, call), -1);
+    EXPECT_EQ(msi_hangup(log, session, 123), -1);
+    const MSICall *call = find_call(123);
+    ASSERT_NE(call, nullptr);
     EXPECT_EQ(call->state, MSI_CALL_REQUESTING);
 
     mock.refuse_sends = false;
     mock.sent_packets.clear();
-    EXPECT_EQ(msi_hangup(log, call), 0);
+    EXPECT_EQ(msi_hangup(log, session, 123), 0);
     ASSERT_EQ(mock.sent_packets.size(), 1u);
     EXPECT_EQ(mock.sent_packets[0][2], 2);  // REQU_POP
 }
@@ -279,12 +287,12 @@ TEST_F(MsiTest, ChangeCapabilities)
     std::uint32_t friend_number = 123;
     std::uint8_t invite_pkt[] = {1, 1, 0, 3, 1, 0, 0};
     msi_handle_packet(session, log, friend_number, invite_pkt, sizeof(invite_pkt));
-    MSICall *call = mock.last_call;
-    msi_answer(log, call, 0);
+    const MSICall *call = mock.last_call;
+    msi_answer(log, session, friend_number, 0);
     mock.sent_packets.clear();
 
     std::uint8_t new_caps = MSI_CAP_S_VIDEO;
-    int rc = msi_change_capabilities(log, call, new_caps);
+    int rc = msi_change_capabilities(log, session, friend_number, new_caps);
     ASSERT_EQ(rc, 0);
     EXPECT_EQ(call->self_capabilities, new_caps);
 
@@ -298,20 +306,19 @@ TEST_F(MsiTest, ChangeCapabilitiesUnsent)
     std::uint32_t friend_number = 123;
     std::uint8_t invite_pkt[] = {1, 1, 0, 3, 1, 0, 0};
     msi_handle_packet(session, log, friend_number, invite_pkt, sizeof(invite_pkt));
-    MSICall *call = mock.last_call;
-    msi_answer(log, call, MSI_CAP_R_AUDIO);
+    const MSICall *call = mock.last_call;
+    msi_answer(log, session, friend_number, MSI_CAP_R_AUDIO);
 
     // The friend would never know, so it's no change.
     mock.refuse_sends = true;
-    EXPECT_EQ(msi_change_capabilities(log, call, MSI_CAP_S_VIDEO), -1);
+    EXPECT_EQ(msi_change_capabilities(log, session, friend_number, MSI_CAP_S_VIDEO), -1);
     EXPECT_EQ(call->self_capabilities, MSI_CAP_R_AUDIO);
 }
 
 TEST_F(MsiTest, PeerTimeout)
 {
-    MSICall *call = nullptr;
     std::uint32_t friend_number = 123;
-    msi_invite(log, session, &call, friend_number, 0);
+    msi_invite(log, session, friend_number, 0);
 
     msi_call_timeout(session, log, friend_number);
 
@@ -321,8 +328,7 @@ TEST_F(MsiTest, PeerTimeout)
 TEST_F(MsiTest, RemoteHangup)
 {
     std::uint32_t friend_number = 123;
-    MSICall *call = nullptr;
-    msi_invite(log, session, &call, friend_number, 0);
+    msi_invite(log, session, friend_number, 0);
 
     // Craft pop packet
     std::uint8_t pop_pkt[] = {1, 1, 2, 0};  // REQU_POP
@@ -334,8 +340,7 @@ TEST_F(MsiTest, RemoteHangup)
 TEST_F(MsiTest, RemoteError)
 {
     std::uint32_t friend_number = 123;
-    MSICall *call = nullptr;
-    msi_invite(log, session, &call, friend_number, 0);
+    msi_invite(log, session, friend_number, 0);
 
     // Craft error packet (ID_ERROR = 2)
     std::uint8_t error_pkt[] = {1, 1, 2, 2, 1, 1, 0};  // REQU_POP + MSI_E_INVALID_MESSAGE
@@ -348,18 +353,15 @@ TEST_F(MsiTest, RemoteError)
 
 TEST_F(MsiTest, MultipleConcurrentCalls)
 {
-    MSICall *call1 = nullptr;
-    MSICall *call2 = nullptr;
+    msi_invite(log, session, 1, 0);
+    msi_invite(log, session, 2, 0);
 
-    msi_invite(log, session, &call1, 1, 0);
-    msi_invite(log, session, &call2, 2, 0);
-
-    EXPECT_NE(call1, call2);
-    EXPECT_EQ(call1->friend_number, 1u);
-    EXPECT_EQ(call2->friend_number, 2u);
+    EXPECT_NE(find_call(1), nullptr);
+    EXPECT_NE(find_call(2), nullptr);
 
     // End call 1
-    msi_hangup(log, call1);
+    msi_hangup(log, session, 1);
+    EXPECT_EQ(find_call(1), nullptr);
 
     // Call 2 should still be there
     std::uint8_t pop_pkt[] = {1, 1, 2, 0};
@@ -369,14 +371,15 @@ TEST_F(MsiTest, MultipleConcurrentCalls)
 
 TEST_F(MsiTest, RemoteAnswer)
 {
-    MSICall *call = nullptr;
-    msi_invite(log, session, &call, 123, 0);
+    msi_invite(log, session, 123, 0);
 
     std::uint8_t peer_caps = MSI_CAP_S_AUDIO;
     std::uint8_t push_pkt[] = {1, 1, 1, 3, 1, peer_caps, 0};  // REQU_PUSH + capabilities
     msi_handle_packet(session, log, 123, push_pkt, sizeof(push_pkt));
 
     EXPECT_EQ(mock.stats.start, 1);
+    const MSICall *call = find_call(123);
+    ASSERT_NE(call, nullptr);
     EXPECT_EQ(call->state, MSI_CALL_ACTIVE);
     EXPECT_EQ(call->peer_capabilities, peer_caps);
 }
@@ -386,8 +389,8 @@ TEST_F(MsiTest, RemoteCapabilitiesChange)
     std::uint32_t friend_number = 123;
     std::uint8_t invite_pkt[] = {1, 1, 0, 3, 1, 0, 0};
     msi_handle_packet(session, log, friend_number, invite_pkt, sizeof(invite_pkt));
-    MSICall *call = mock.last_call;
-    msi_answer(log, call, 0);
+    const MSICall *call = mock.last_call;
+    msi_answer(log, session, friend_number, 0);
 
     std::uint8_t new_caps = MSI_CAP_S_VIDEO;
     std::uint8_t push_pkt[] = {1, 1, 1, 3, 1, new_caps, 0};  // REQU_PUSH + new capabilities
@@ -402,8 +405,7 @@ TEST_F(MsiTest, FriendRecall)
     std::uint32_t friend_number = 123;
     std::uint8_t invite_pkt[] = {1, 1, 0, 3, 1, 0, 0};
     msi_handle_packet(session, log, friend_number, invite_pkt, sizeof(invite_pkt));
-    MSICall *call = mock.last_call;
-    msi_answer(log, call, 0);
+    msi_answer(log, session, friend_number, 0);
     mock.sent_packets.clear();
 
     // Friend sends invite again while we are active
@@ -416,8 +418,7 @@ TEST_F(MsiTest, FriendRecall)
 
 TEST_F(MsiTest, BothCallAtTheSameTime)
 {
-    MSICall *call = nullptr;
-    ASSERT_EQ(msi_invite(log, session, &call, 123, MSI_CAP_S_AUDIO), 0);
+    ASSERT_EQ(msi_invite(log, session, 123, MSI_CAP_S_AUDIO), 0);
     mock.sent_packets.clear();
 
     // The friend sent this before our invite arrived.
@@ -425,6 +426,8 @@ TEST_F(MsiTest, BothCallAtTheSameTime)
     msi_handle_packet(session, log, 123, invite.data(), invite.size());
     EXPECT_EQ(mock.stats.start, 1);
     EXPECT_EQ(mock.stats.error, 0);
+    const MSICall *call = find_call(123);
+    ASSERT_NE(call, nullptr);
     EXPECT_EQ(call->state, MSI_CALL_ACTIVE);
     EXPECT_EQ(call->peer_capabilities, MSI_CAP_S_VIDEO);
     const std::vector<std::uint8_t> answer = {1, 1, 1, 3, 1, MSI_CAP_S_AUDIO, 0};
@@ -442,8 +445,7 @@ TEST_F(MsiTest, BothCallAtTheSameTime)
 
 TEST_F(MsiTest, CallAgainAfterBothCalledAtTheSameTime)
 {
-    MSICall *call = nullptr;
-    ASSERT_EQ(msi_invite(log, session, &call, 123, MSI_CAP_S_AUDIO), 0);
+    ASSERT_EQ(msi_invite(log, session, 123, MSI_CAP_S_AUDIO), 0);
     const std::vector<std::uint8_t> invite = {1, 1, 0, 3, 1, MSI_CAP_S_VIDEO, 0};
     msi_handle_packet(session, log, 123, invite.data(), invite.size());
     const std::vector<std::uint8_t> answer = {1, 1, 1, 3, 1, MSI_CAP_S_VIDEO, 0};
@@ -462,7 +464,7 @@ TEST_F(MsiTest, HangupWhileFriendRecalls)
     std::uint32_t friend_number = 123;
     std::uint8_t invite_pkt[] = {1, 1, 0, 3, 1, 0, 0};
     msi_handle_packet(session, log, friend_number, invite_pkt, sizeof(invite_pkt));
-    msi_answer(log, mock.last_call, 0);
+    msi_answer(log, session, friend_number, 0);
     mock.sent_packets.clear();
 
     // Friend calls again with video, and we hang up in the callback.
@@ -478,31 +480,25 @@ TEST_F(MsiTest, HangupWhileFriendRecalls)
 
 TEST_F(MsiTest, GapInFriendNumbers)
 {
-    MSICall *call1 = nullptr;
-    MSICall *call3 = nullptr;
-    MSICall *call2 = nullptr;
-
-    msi_invite(log, session, &call1, 1, 0);
-    msi_invite(log, session, &call3, 3, 0);
-    msi_invite(log, session, &call2, 2, 0);  // This fills a hole
+    msi_invite(log, session, 1, 0);
+    msi_invite(log, session, 3, 0);
+    msi_invite(log, session, 2, 0);  // This fills a hole
 
     // Friend 2 hangs up, which ends only its own call.
     std::uint8_t pop_pkt[] = {1, 1, 2, 0};
     msi_handle_packet(session, log, 2, pop_pkt, sizeof(pop_pkt));
     EXPECT_EQ(mock.stats.end, 1);
-    EXPECT_EQ(mock.last_call, call2);
+    EXPECT_EQ(find_call(2), nullptr);
 
-    MSICall *again = nullptr;
-    EXPECT_EQ(msi_invite(log, session, &again, 1, 0), -1);
-    EXPECT_EQ(msi_invite(log, session, &again, 3, 0), -1);
-    EXPECT_EQ(msi_invite(log, session, &again, 2, 0), 0);
+    EXPECT_EQ(msi_invite(log, session, 1, 0), -1);
+    EXPECT_EQ(msi_invite(log, session, 3, 0), -1);
+    EXPECT_EQ(msi_invite(log, session, 2, 0), 0);
 }
 
 TEST_F(MsiTest, LargeFriendNumber)
 {
-    MSICall *call = nullptr;
-    ASSERT_EQ(msi_invite(log, session, &call, UINT32_MAX - 1, 0), 0);
-    EXPECT_EQ(call->friend_number, UINT32_MAX - 1);
+    ASSERT_EQ(msi_invite(log, session, UINT32_MAX - 1, 0), 0);
+    EXPECT_NE(find_call(UINT32_MAX - 1), nullptr);
 }
 
 TEST_F(MsiTest, InvalidPackets)
@@ -560,18 +556,21 @@ TEST_F(MsiTest, CallbackFailure)
 
 TEST_F(MsiTest, InvalidStates)
 {
-    MSICall *call = nullptr;
-    msi_invite(log, session, &call, 123, 0);
+    msi_invite(log, session, 123, 0);
 
     // Cannot answer a REQUESTING call
-    EXPECT_EQ(msi_answer(log, call, 0), -1);
+    EXPECT_EQ(msi_answer(log, session, 123, 0), -1);
 
     // Cannot change capabilities of a REQUESTING call
-    EXPECT_EQ(msi_change_capabilities(log, call, 0), -1);
+    EXPECT_EQ(msi_change_capabilities(log, session, 123, 0), -1);
+
+    // Cannot answer, change or hang up a call that doesn't exist
+    EXPECT_EQ(msi_answer(log, session, 124, 0), -1);
+    EXPECT_EQ(msi_change_capabilities(log, session, 124, 0), -1);
+    EXPECT_EQ(msi_hangup(log, session, 124), -1);
 
     // Cannot invite a friend we are already in call with
-    MSICall *call2 = nullptr;
-    EXPECT_EQ(msi_invite(log, session, &call2, 123, 0), -1);
+    EXPECT_EQ(msi_invite(log, session, 123, 0), -1);
 }
 
 TEST_F(MsiTest, StrayPackets)
@@ -599,11 +598,8 @@ TEST_F(MsiTest, StrayPackets)
 
 TEST_F(MsiTest, KillMultipleCalls)
 {
-    MSICall *call1 = nullptr;
-    MSICall *call2 = nullptr;
-
-    msi_invite(log, session, &call1, 1, 0);
-    msi_invite(log, session, &call2, 2, 0);
+    msi_invite(log, session, 1, 0);
+    msi_invite(log, session, 2, 0);
 
     mock.sent_packets.clear();
 

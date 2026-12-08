@@ -82,10 +82,10 @@ static void send_message(ToxNode *self, uint32_t number, const char *text)
 static void alice_script(ToxNode *self, void *ctx)
 {
     const State *state = (const State *)ctx;
-    tox_events_callback_conference_invite(tox_node_get_dispatch(self), on_conference_invite);
-    tox_events_callback_conference_peer_list_changed(tox_node_get_dispatch(self), on_peer_list_changed);
-    tox_events_callback_conference_message(tox_node_get_dispatch(self), on_conference_message);
-    tox_events_callback_friend_lossless_packet(tox_node_get_dispatch(self), on_lossless_packet);
+    tox_dispatch_callback_conference_invite(tox_node_get_dispatch(self), on_conference_invite);
+    tox_dispatch_callback_conference_peer_list_changed(tox_node_get_dispatch(self), on_peer_list_changed);
+    tox_dispatch_callback_conference_message(tox_node_get_dispatch(self), on_conference_message);
+    tox_dispatch_callback_friend_lossless_packet(tox_node_get_dispatch(self), on_lossless_packet);
 
     WAIT_UNTIL(state->done);
     ck_assert(state->a_seen == 1);

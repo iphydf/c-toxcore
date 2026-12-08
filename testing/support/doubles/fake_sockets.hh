@@ -51,8 +51,7 @@ public:
         = 0;
     virtual int recvfrom(uint8_t *_Nonnull buf, std::size_t len, IP_Port *_Nonnull addr) = 0;
 
-    virtual int getsockopt(
-        int level, int optname, void *_Nonnull optval, std::size_t *_Nonnull optlen);
+    virtual int getsockopt(int level, int optname, void *_Nonnull optval, std::size_t optlen);
     virtual int setsockopt(int level, int optname, const void *_Nonnull optval, std::size_t optlen);
     virtual int socket_nonblock(bool nonblock);
 
@@ -157,8 +156,7 @@ public:
     int sendto(const uint8_t *_Nonnull buf, std::size_t len, const IP_Port *_Nonnull addr) override;
     int recvfrom(uint8_t *_Nonnull buf, std::size_t len, IP_Port *_Nonnull addr) override;
 
-    int getsockopt(
-        int level, int optname, void *_Nonnull optval, std::size_t *_Nonnull optlen) override;
+    int getsockopt(int level, int optname, void *_Nonnull optval, std::size_t optlen) override;
 
     // Internal events
     bool handle_packet(const Packet &p);

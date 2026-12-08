@@ -15,7 +15,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "ring_buffer.h"
 #include "rtp.h"
 
 #include "../toxcore/attributes.h"
@@ -24,9 +23,62 @@
 #include "../toxcore/mono_time.h"
 #include "../toxcore/util.h"
 
+/** The number of messages we keep for decoding. There's normally at most 1. */
+#define VIDEO_DECODE_BUFFER_SIZE 5
+
+/** Messages that we haven't decoded yet. A null message means that its place is free. */
+struct VideoQueue {
+    struct RTPMessage *_Nullable messages[VIDEO_DECODE_BUFFER_SIZE];
+    uint8_t next_read;
+    uint8_t next_write;
+};
+
+static bool video_queue_empty(const struct VideoQueue *_Nonnull q)
+{
+    return q->messages[q->next_read] == nullptr;
+}
+
+/** Take ownership of the message. If the queue is full, it replaces the oldest one. */
+static void video_queue_write(struct VideoQueue *_Nonnull q, struct RTPMessage *_Nonnull msg)
+{
+    const uint8_t num = q->next_write;
+
+    if (q->messages[num] != nullptr) {
+        free(q->messages[num]);
+        q->next_read = (num + 1) % VIDEO_DECODE_BUFFER_SIZE;
+    }
+
+    q->messages[num] = msg;
+    q->next_write = (num + 1) % VIDEO_DECODE_BUFFER_SIZE;
+}
+
+/** Take the oldest message out of the queue. The caller owns it. */
+static struct RTPMessage *_Nullable video_queue_read(struct VideoQueue *_Nonnull q)
+{
+    const uint8_t num = q->next_read;
+
+    if (q->messages[num] == nullptr) {
+        return nullptr;
+    }
+
+    struct RTPMessage *msg = q->messages[num];
+    q->messages[num] = nullptr;
+    q->next_read = (num + 1) % VIDEO_DECODE_BUFFER_SIZE;
+    return msg;
+}
+
+static void video_queue_clear(struct VideoQueue *_Nonnull q)
+{
+    for (uint8_t i = 0; i < VIDEO_DECODE_BUFFER_SIZE; ++i) {
+        free(q->messages[i]);
+        q->messages[i] = nullptr;
+    }
+}
+
 struct VCSession {
     /* encoding */
     vpx_codec_ctx_t encoder[1];
+    vpx_codec_enc_cfg_t encoder_cfg; /* The settings that the encoder uses now */
     uint32_t frame_counter;
 
     vpx_image_t raw_encoder_frame;
@@ -34,7 +86,7 @@ struct VCSession {
 
     /* decoding */
     vpx_codec_ctx_t decoder[1];
-    struct RingBuffer *_Nonnull vbuf_raw; /* Un-decoded data */
+    struct VideoQueue queue;
 
     uint32_t linfts; /* Last received frame time stamp */
     bool has_linfts; /* Whether linfts has been set from a received frame */
@@ -69,7 +121,6 @@ struct VCSession {
  * Target bandwidth to use for this stream, in kilobits per second.
  */
 #define VIDEO_BITRATE_INITIAL_VALUE 5000
-#define VIDEO_DECODE_BUFFER_SIZE 5 // this buffer has normally max. 1 entry
 
 /**
  * Security limits to prevent resource exhaustion.
@@ -183,30 +234,19 @@ VCSession *vc_new(const Memory *mem, const Logger *log, uint32_t friend_number,
         return nullptr;
     }
 
+    pthread_mutex_t *queue_mutex = (pthread_mutex_t *)mem_alloc(mem, sizeof(pthread_mutex_t));
+
+    if (queue_mutex == nullptr || create_recursive_mutex(queue_mutex) != 0) {
+        LOGGER_ERROR(log, "Failed to create the video session");
+        mem_delete(mem, queue_mutex);
+        free(vc);
+        return nullptr;
+    }
+
     vc->mem = mem;
-
-    vc->queue_mutex = (pthread_mutex_t *)mem_alloc(mem, sizeof(pthread_mutex_t));
-    if (vc->queue_mutex == nullptr) {
-        LOGGER_ERROR(log, "Allocation failed! Application might misbehave!");
-        free(vc);
-        return nullptr;
-    }
-
-    if (create_recursive_mutex(vc->queue_mutex) != 0) {
-        LOGGER_ERROR(log, "Failed to create recursive mutex!");
-        mem_delete(mem, vc->queue_mutex);
-        free(vc);
-        return nullptr;
-    }
+    vc->queue_mutex = queue_mutex;
 
     const int cpu_used_value = VP8E_SET_CPUUSED_VALUE;
-
-    vc->vbuf_raw = rb_new(VIDEO_DECODE_BUFFER_SIZE);
-
-    if (vc->vbuf_raw == nullptr) {
-        LOGGER_ERROR(log, "Failed to create ring buffer!");
-        goto BASE_CLEANUP;
-    }
 
     /*
      * VPX_CODEC_USE_FRAME_THREADING
@@ -306,6 +346,7 @@ VCSession *vc_new(const Memory *mem, const Logger *log, uint32_t friend_number,
 
 #endif /* 0 */
 
+    vc->encoder_cfg = cfg;
     vc->lcfd = 60;
     vc->vcb = cb;
     vc->user_data = user_data;
@@ -318,7 +359,6 @@ BASE_CLEANUP_1:
 BASE_CLEANUP:
     pthread_mutex_destroy(vc->queue_mutex);
     mem_delete(vc->mem, vc->queue_mutex);
-    rb_kill(vc->vbuf_raw);
     free(vc);
 
     return nullptr;
@@ -339,13 +379,7 @@ void vc_kill(VCSession *vc)
 
     pthread_mutex_lock(vc->queue_mutex);
 
-    void *p;
-    while (rb_read(vc->vbuf_raw, &p)) {
-        free(p);
-    }
-
-    rb_kill(vc->vbuf_raw);
-
+    video_queue_clear(&vc->queue);
     pthread_mutex_unlock(vc->queue_mutex);
     pthread_mutex_destroy(vc->queue_mutex);
     mem_delete(vc->mem, vc->queue_mutex);
@@ -361,15 +395,14 @@ void vc_iterate(VCSession *vc)
 
     pthread_mutex_lock(vc->queue_mutex);
 
-    struct RTPMessage *p;
+    struct RTPMessage *p = video_queue_read(&vc->queue);
 
-    if (!rb_read(vc->vbuf_raw, (void **)&p)) {
+    if (p == nullptr) {
         LOGGER_TRACE(vc->log, "no Video frame data available");
         pthread_mutex_unlock(vc->queue_mutex);
         return;
     }
 
-    const uint16_t log_rb_size = rb_size(vc->vbuf_raw);
     pthread_mutex_unlock(vc->queue_mutex);
 
     uint32_t full_data_len;
@@ -383,17 +416,16 @@ void vc_iterate(VCSession *vc)
     }
 
     /* Security check: Ensure the reported full data length does not exceed the actual buffer size.
-     * rtp_message_len(p) returns the actual allocated payload size.
+     * rtp_message_data_size(p) returns the actual allocated payload size.
      */
-    if (full_data_len > rtp_message_len(p)) {
+    if (full_data_len > rtp_message_data_size(p)) {
         LOGGER_ERROR(vc->log, "vc_iterate: Malicious packet detected! Lying length: %u actual: %u",
-                     full_data_len, (uint32_t)rtp_message_len(p));
+                     full_data_len, rtp_message_data_size(p));
         free(p);
         return;
     }
 
-    LOGGER_DEBUG(vc->log, "vc_iterate: rb_read p->len=%u", full_data_len);
-    LOGGER_DEBUG(vc->log, "vc_iterate: rb_read rb size=%d", (int)log_rb_size);
+    LOGGER_DEBUG(vc->log, "vc_iterate: p->len=%u", full_data_len);
     const vpx_codec_err_t rc = vpx_codec_decode(vc->decoder, rtp_message_data(p), full_data_len, nullptr, 0);
     free(p);
 
@@ -452,11 +484,11 @@ int vc_queue_message(const Mono_Time *mono_time, void *cs, struct RTPMessage *ms
     pthread_mutex_lock(vc->queue_mutex);
 
     if ((rtp_message_flags(msg) & RTP_LARGE_FRAME) != 0 && rtp_message_pt(msg) == RTP_TYPE_VIDEO % 128) {
-        LOGGER_DEBUG(vc->log, "rb_write msg->len=%d b0=%d b1=%d", (int)rtp_message_len(msg), (int)rtp_message_data(msg)[0], (int)rtp_message_data(msg)[1]);
+        LOGGER_DEBUG(vc->log, "vc_queue_message: msg->len=%u", rtp_message_len(msg));
     }
 
     const uint32_t sent = rtp_message_timestamp(msg);
-    free(rb_write(vc->vbuf_raw, msg));
+    video_queue_write(&vc->queue, msg);
 
     /* Calculate time it took for peer to send us this frame */
     if (vc->has_linfts) {
@@ -483,7 +515,7 @@ int vc_reconfigure_encoder(VCSession *vc, uint32_t bit_rate, uint16_t width, uin
         return -1;
     }
 
-    vpx_codec_enc_cfg_t cfg2 = *vc->encoder->config.enc;
+    vpx_codec_enc_cfg_t cfg2 = vc->encoder_cfg;
 
     if (cfg2.rc_target_bitrate == bit_rate && cfg2.g_w == width && cfg2.g_h == height && kf_max_dist == -1) {
         return 0; /* Nothing changed */
@@ -499,6 +531,8 @@ int vc_reconfigure_encoder(VCSession *vc, uint32_t bit_rate, uint16_t width, uin
             LOGGER_ERROR(vc->log, "Failed to set encoder control setting: %s", vpx_codec_err_to_string(rc));
             return -1;
         }
+
+        vc->encoder_cfg = cfg2;
     } else {
         /* Resolution is changed, must reinitialize encoder since libvpx v1.4 doesn't support
          * reconfiguring encoder to use resolutions greater than initially set.
@@ -544,6 +578,7 @@ int vc_reconfigure_encoder(VCSession *vc, uint32_t bit_rate, uint16_t width, uin
         /* Swap only on success */
         vpx_codec_destroy(vc->encoder);
         *vc->encoder = new_encoder;
+        vc->encoder_cfg = cfg;
         return 0;
     }
 
@@ -554,11 +589,11 @@ int vc_reconfigure_encoder(VCSession *vc, uint32_t bit_rate, uint16_t width, uin
  * Copy a packed plane into an image plane, which may be larger. The last
  * column and row are repeated to fill the rest.
  */
-static void copy_plane(uint8_t *_Nonnull dst, int dst_stride, uint16_t width, uint16_t height,
-                       const uint8_t *_Nonnull src, uint16_t src_width, uint16_t src_height)
+static void copy_plane(uint8_t dst[_Nonnull /*! dst_stride * height */], size_t dst_stride, uint16_t width, uint16_t height,
+                       const uint8_t src[_Nonnull /*! src_width * src_height */], uint16_t src_width, uint16_t src_height)
 {
     for (uint16_t row = 0; row < height; ++row) {
-        uint8_t *line = &dst[(size_t)row * (size_t)dst_stride];
+        uint8_t *line = &dst[row * dst_stride];
 
         if (src_width == 0 || src_height == 0) {
             // A 1 pixel wide or high picture has no chroma, so we make it grey.
@@ -578,12 +613,12 @@ static void copy_plane(uint8_t *_Nonnull dst, int dst_stride, uint16_t width, ui
 int vc_encode(VCSession *vc, uint16_t width, uint16_t height, const uint8_t *y,
               const uint8_t *u, const uint8_t *v, int encode_flags)
 {
-    if (vc->raw_encoder_frame_allocated && (vc->raw_encoder_frame.d_w != width || vc->raw_encoder_frame.d_h != height)) {
-        vpx_img_free(&vc->raw_encoder_frame);
-        vc->raw_encoder_frame_allocated = false;
-    }
+    if (!vc->raw_encoder_frame_allocated || vc->raw_encoder_frame.d_w != width || vc->raw_encoder_frame.d_h != height) {
+        if (vc->raw_encoder_frame_allocated) {
+            vpx_img_free(&vc->raw_encoder_frame);
+            vc->raw_encoder_frame_allocated = false;
+        }
 
-    if (!vc->raw_encoder_frame_allocated) {
         if (vpx_img_alloc(&vc->raw_encoder_frame, VPX_IMG_FMT_I420, width, height, 1) == nullptr) {
             LOGGER_ERROR(vc->log, "Could not allocate image for frame");
             return -1;
@@ -596,9 +631,9 @@ int vc_encode(VCSession *vc, uint16_t width, uint16_t height, const uint8_t *y,
 
     const uint16_t chroma_width = (uint16_t)((width + 1) / 2);
     const uint16_t chroma_height = (uint16_t)((height + 1) / 2);
-    copy_plane(img->planes[VPX_PLANE_Y], img->stride[VPX_PLANE_Y], width, height, y, width, height);
-    copy_plane(img->planes[VPX_PLANE_U], img->stride[VPX_PLANE_U], chroma_width, chroma_height, u, width / 2, height / 2);
-    copy_plane(img->planes[VPX_PLANE_V], img->stride[VPX_PLANE_V], chroma_width, chroma_height, v, width / 2, height / 2);
+    copy_plane(img->planes[VPX_PLANE_Y], (size_t)img->stride[VPX_PLANE_Y], width, height, y, width, height);
+    copy_plane(img->planes[VPX_PLANE_U], (size_t)img->stride[VPX_PLANE_U], chroma_width, chroma_height, u, width / 2, height / 2);
+    copy_plane(img->planes[VPX_PLANE_V], (size_t)img->stride[VPX_PLANE_V], chroma_width, chroma_height, v, width / 2, height / 2);
 
     int vpx_flags = 0;
 
@@ -626,7 +661,7 @@ int vc_get_cx_data(VCSession *vc, uint8_t **data, uint32_t *size, bool *is_keyfr
         pkt = vpx_codec_get_cx_data(vc->encoder, &vc->iter);
     }
 
-    if (pkt == nullptr) {
+    if (pkt == nullptr || pkt->data.frame.buf == nullptr) {
         return 0;
     }
 
@@ -649,7 +684,7 @@ uint32_t vc_get_lcfd(const VCSession *vc)
 bool vc_has_frame(const VCSession *vc)
 {
     pthread_mutex_lock(vc->queue_mutex);
-    const bool has_frame = !rb_empty(vc->vbuf_raw);
+    const bool has_frame = !video_queue_empty(&vc->queue);
     pthread_mutex_unlock(vc->queue_mutex);
 
     return has_frame;
