@@ -26,9 +26,13 @@ extern "C" {
 typedef struct Tox_Event_Conference_Connected Tox_Event_Conference_Connected;
 uint32_t tox_event_conference_connected_get_conference_number(
     const Tox_Event_Conference_Connected *_Nonnull conference_connected);
+const uint8_t *_Nonnull tox_event_conference_connected_get_conference_id(
+    const Tox_Event_Conference_Connected *_Nonnull conference_connected);
 
 typedef struct Tox_Event_Conference_Invite Tox_Event_Conference_Invite;
 uint32_t tox_event_conference_invite_get_friend_number(
+    const Tox_Event_Conference_Invite *_Nonnull conference_invite);
+const uint8_t *_Nonnull tox_event_conference_invite_get_friend_public_key(
     const Tox_Event_Conference_Invite *_Nonnull conference_invite);
 Tox_Conference_Type tox_event_conference_invite_get_type(
     const Tox_Event_Conference_Invite *_Nonnull conference_invite);
@@ -40,7 +44,11 @@ uint32_t tox_event_conference_invite_get_cookie_length(
 typedef struct Tox_Event_Conference_Message Tox_Event_Conference_Message;
 uint32_t tox_event_conference_message_get_conference_number(
     const Tox_Event_Conference_Message *_Nonnull conference_message);
+const uint8_t *_Nonnull tox_event_conference_message_get_conference_id(
+    const Tox_Event_Conference_Message *_Nonnull conference_message);
 uint32_t tox_event_conference_message_get_peer_number(
+    const Tox_Event_Conference_Message *_Nonnull conference_message);
+const uint8_t *_Nonnull tox_event_conference_message_get_peer_public_key(
     const Tox_Event_Conference_Message *_Nonnull conference_message);
 Tox_Message_Type tox_event_conference_message_get_type(
     const Tox_Event_Conference_Message *_Nonnull conference_message);
@@ -52,11 +60,17 @@ uint32_t tox_event_conference_message_get_message_length(
 typedef struct Tox_Event_Conference_Peer_List_Changed Tox_Event_Conference_Peer_List_Changed;
 uint32_t tox_event_conference_peer_list_changed_get_conference_number(
     const Tox_Event_Conference_Peer_List_Changed *_Nonnull conference_peer_list_changed);
+const uint8_t *_Nonnull tox_event_conference_peer_list_changed_get_conference_id(
+    const Tox_Event_Conference_Peer_List_Changed *_Nonnull conference_peer_list_changed);
 
 typedef struct Tox_Event_Conference_Peer_Name Tox_Event_Conference_Peer_Name;
 uint32_t tox_event_conference_peer_name_get_conference_number(
     const Tox_Event_Conference_Peer_Name *_Nonnull conference_peer_name);
+const uint8_t *_Nonnull tox_event_conference_peer_name_get_conference_id(
+    const Tox_Event_Conference_Peer_Name *_Nonnull conference_peer_name);
 uint32_t tox_event_conference_peer_name_get_peer_number(
+    const Tox_Event_Conference_Peer_Name *_Nonnull conference_peer_name);
+const uint8_t *_Nonnull tox_event_conference_peer_name_get_peer_public_key(
     const Tox_Event_Conference_Peer_Name *_Nonnull conference_peer_name);
 const uint8_t *_Nullable tox_event_conference_peer_name_get_name(
     const Tox_Event_Conference_Peer_Name *_Nonnull conference_peer_name);
@@ -66,7 +80,11 @@ uint32_t tox_event_conference_peer_name_get_name_length(
 typedef struct Tox_Event_Conference_Title Tox_Event_Conference_Title;
 uint32_t tox_event_conference_title_get_conference_number(
     const Tox_Event_Conference_Title *_Nonnull conference_title);
+const uint8_t *_Nonnull tox_event_conference_title_get_conference_id(
+    const Tox_Event_Conference_Title *_Nonnull conference_title);
 uint32_t tox_event_conference_title_get_peer_number(
+    const Tox_Event_Conference_Title *_Nonnull conference_title);
+const uint8_t *_Nonnull tox_event_conference_title_get_peer_public_key(
     const Tox_Event_Conference_Title *_Nonnull conference_title);
 const uint8_t *_Nullable tox_event_conference_title_get_title(
     const Tox_Event_Conference_Title *_Nonnull conference_title);
@@ -76,7 +94,11 @@ uint32_t tox_event_conference_title_get_title_length(
 typedef struct Tox_Event_File_Chunk_Request Tox_Event_File_Chunk_Request;
 uint32_t tox_event_file_chunk_request_get_friend_number(
     const Tox_Event_File_Chunk_Request *_Nonnull file_chunk_request);
+const uint8_t *_Nonnull tox_event_file_chunk_request_get_friend_public_key(
+    const Tox_Event_File_Chunk_Request *_Nonnull file_chunk_request);
 uint32_t tox_event_file_chunk_request_get_file_number(
+    const Tox_Event_File_Chunk_Request *_Nonnull file_chunk_request);
+uint64_t tox_event_file_chunk_request_get_file_serial(
     const Tox_Event_File_Chunk_Request *_Nonnull file_chunk_request);
 uint64_t tox_event_file_chunk_request_get_position(
     const Tox_Event_File_Chunk_Request *_Nonnull file_chunk_request);
@@ -86,7 +108,11 @@ uint16_t tox_event_file_chunk_request_get_length(
 typedef struct Tox_Event_File_Recv Tox_Event_File_Recv;
 uint32_t tox_event_file_recv_get_friend_number(
     const Tox_Event_File_Recv *_Nonnull file_recv);
+const uint8_t *_Nonnull tox_event_file_recv_get_friend_public_key(
+    const Tox_Event_File_Recv *_Nonnull file_recv);
 uint32_t tox_event_file_recv_get_file_number(
+    const Tox_Event_File_Recv *_Nonnull file_recv);
+uint64_t tox_event_file_recv_get_file_serial(
     const Tox_Event_File_Recv *_Nonnull file_recv);
 uint32_t tox_event_file_recv_get_kind(
     const Tox_Event_File_Recv *_Nonnull file_recv);
@@ -100,7 +126,11 @@ uint32_t tox_event_file_recv_get_filename_length(
 typedef struct Tox_Event_File_Recv_Chunk Tox_Event_File_Recv_Chunk;
 uint32_t tox_event_file_recv_chunk_get_friend_number(
     const Tox_Event_File_Recv_Chunk *_Nonnull file_recv_chunk);
+const uint8_t *_Nonnull tox_event_file_recv_chunk_get_friend_public_key(
+    const Tox_Event_File_Recv_Chunk *_Nonnull file_recv_chunk);
 uint32_t tox_event_file_recv_chunk_get_file_number(
+    const Tox_Event_File_Recv_Chunk *_Nonnull file_recv_chunk);
+uint64_t tox_event_file_recv_chunk_get_file_serial(
     const Tox_Event_File_Recv_Chunk *_Nonnull file_recv_chunk);
 uint64_t tox_event_file_recv_chunk_get_position(
     const Tox_Event_File_Recv_Chunk *_Nonnull file_recv_chunk);
@@ -112,7 +142,11 @@ uint32_t tox_event_file_recv_chunk_get_data_length(
 typedef struct Tox_Event_File_Recv_Control Tox_Event_File_Recv_Control;
 uint32_t tox_event_file_recv_control_get_friend_number(
     const Tox_Event_File_Recv_Control *_Nonnull file_recv_control);
+const uint8_t *_Nonnull tox_event_file_recv_control_get_friend_public_key(
+    const Tox_Event_File_Recv_Control *_Nonnull file_recv_control);
 uint32_t tox_event_file_recv_control_get_file_number(
+    const Tox_Event_File_Recv_Control *_Nonnull file_recv_control);
+uint64_t tox_event_file_recv_control_get_file_serial(
     const Tox_Event_File_Recv_Control *_Nonnull file_recv_control);
 Tox_File_Control tox_event_file_recv_control_get_control(
     const Tox_Event_File_Recv_Control *_Nonnull file_recv_control);
@@ -120,11 +154,15 @@ Tox_File_Control tox_event_file_recv_control_get_control(
 typedef struct Tox_Event_Friend_Connection_Status Tox_Event_Friend_Connection_Status;
 uint32_t tox_event_friend_connection_status_get_friend_number(
     const Tox_Event_Friend_Connection_Status *_Nonnull friend_connection_status);
+const uint8_t *_Nonnull tox_event_friend_connection_status_get_friend_public_key(
+    const Tox_Event_Friend_Connection_Status *_Nonnull friend_connection_status);
 Tox_Connection tox_event_friend_connection_status_get_connection_status(
     const Tox_Event_Friend_Connection_Status *_Nonnull friend_connection_status);
 
 typedef struct Tox_Event_Friend_Lossless_Packet Tox_Event_Friend_Lossless_Packet;
 uint32_t tox_event_friend_lossless_packet_get_friend_number(
+    const Tox_Event_Friend_Lossless_Packet *_Nonnull friend_lossless_packet);
+const uint8_t *_Nonnull tox_event_friend_lossless_packet_get_friend_public_key(
     const Tox_Event_Friend_Lossless_Packet *_Nonnull friend_lossless_packet);
 const uint8_t *_Nullable tox_event_friend_lossless_packet_get_data(
     const Tox_Event_Friend_Lossless_Packet *_Nonnull friend_lossless_packet);
@@ -134,6 +172,8 @@ uint32_t tox_event_friend_lossless_packet_get_data_length(
 typedef struct Tox_Event_Friend_Lossy_Packet Tox_Event_Friend_Lossy_Packet;
 uint32_t tox_event_friend_lossy_packet_get_friend_number(
     const Tox_Event_Friend_Lossy_Packet *_Nonnull friend_lossy_packet);
+const uint8_t *_Nonnull tox_event_friend_lossy_packet_get_friend_public_key(
+    const Tox_Event_Friend_Lossy_Packet *_Nonnull friend_lossy_packet);
 const uint8_t *_Nullable tox_event_friend_lossy_packet_get_data(
     const Tox_Event_Friend_Lossy_Packet *_Nonnull friend_lossy_packet);
 uint32_t tox_event_friend_lossy_packet_get_data_length(
@@ -141,6 +181,8 @@ uint32_t tox_event_friend_lossy_packet_get_data_length(
 
 typedef struct Tox_Event_Friend_Message Tox_Event_Friend_Message;
 uint32_t tox_event_friend_message_get_friend_number(
+    const Tox_Event_Friend_Message *_Nonnull friend_message);
+const uint8_t *_Nonnull tox_event_friend_message_get_friend_public_key(
     const Tox_Event_Friend_Message *_Nonnull friend_message);
 Tox_Message_Type tox_event_friend_message_get_type(
     const Tox_Event_Friend_Message *_Nonnull friend_message);
@@ -152,6 +194,8 @@ uint32_t tox_event_friend_message_get_message_length(
 typedef struct Tox_Event_Friend_Name Tox_Event_Friend_Name;
 uint32_t tox_event_friend_name_get_friend_number(
     const Tox_Event_Friend_Name *_Nonnull friend_name);
+const uint8_t *_Nonnull tox_event_friend_name_get_friend_public_key(
+    const Tox_Event_Friend_Name *_Nonnull friend_name);
 const uint8_t *_Nullable tox_event_friend_name_get_name(
     const Tox_Event_Friend_Name *_Nonnull friend_name);
 uint32_t tox_event_friend_name_get_name_length(
@@ -159,6 +203,8 @@ uint32_t tox_event_friend_name_get_name_length(
 
 typedef struct Tox_Event_Friend_Read_Receipt Tox_Event_Friend_Read_Receipt;
 uint32_t tox_event_friend_read_receipt_get_friend_number(
+    const Tox_Event_Friend_Read_Receipt *_Nonnull friend_read_receipt);
+const uint8_t *_Nonnull tox_event_friend_read_receipt_get_friend_public_key(
     const Tox_Event_Friend_Read_Receipt *_Nonnull friend_read_receipt);
 uint32_t tox_event_friend_read_receipt_get_message_id(
     const Tox_Event_Friend_Read_Receipt *_Nonnull friend_read_receipt);
@@ -174,11 +220,15 @@ uint32_t tox_event_friend_request_get_message_length(
 typedef struct Tox_Event_Friend_Status Tox_Event_Friend_Status;
 uint32_t tox_event_friend_status_get_friend_number(
     const Tox_Event_Friend_Status *_Nonnull friend_status);
+const uint8_t *_Nonnull tox_event_friend_status_get_friend_public_key(
+    const Tox_Event_Friend_Status *_Nonnull friend_status);
 Tox_User_Status tox_event_friend_status_get_status(
     const Tox_Event_Friend_Status *_Nonnull friend_status);
 
 typedef struct Tox_Event_Friend_Status_Message Tox_Event_Friend_Status_Message;
 uint32_t tox_event_friend_status_message_get_friend_number(
+    const Tox_Event_Friend_Status_Message *_Nonnull friend_status_message);
+const uint8_t *_Nonnull tox_event_friend_status_message_get_friend_public_key(
     const Tox_Event_Friend_Status_Message *_Nonnull friend_status_message);
 const uint8_t *_Nullable tox_event_friend_status_message_get_message(
     const Tox_Event_Friend_Status_Message *_Nonnull friend_status_message);
@@ -187,6 +237,8 @@ uint32_t tox_event_friend_status_message_get_message_length(
 
 typedef struct Tox_Event_Friend_Typing Tox_Event_Friend_Typing;
 uint32_t tox_event_friend_typing_get_friend_number(
+    const Tox_Event_Friend_Typing *_Nonnull friend_typing);
+const uint8_t *_Nonnull tox_event_friend_typing_get_friend_public_key(
     const Tox_Event_Friend_Typing *_Nonnull friend_typing);
 bool tox_event_friend_typing_get_typing(
     const Tox_Event_Friend_Typing *_Nonnull friend_typing);
@@ -198,7 +250,11 @@ Tox_Connection tox_event_self_connection_status_get_connection_status(
 typedef struct Tox_Event_Group_Peer_Name Tox_Event_Group_Peer_Name;
 uint32_t tox_event_group_peer_name_get_group_number(
     const Tox_Event_Group_Peer_Name *_Nonnull group_peer_name);
+const uint8_t *_Nonnull tox_event_group_peer_name_get_group_chat_id(
+    const Tox_Event_Group_Peer_Name *_Nonnull group_peer_name);
 uint32_t tox_event_group_peer_name_get_peer_id(
+    const Tox_Event_Group_Peer_Name *_Nonnull group_peer_name);
+const uint8_t *_Nonnull tox_event_group_peer_name_get_peer_public_key(
     const Tox_Event_Group_Peer_Name *_Nonnull group_peer_name);
 const uint8_t *_Nullable tox_event_group_peer_name_get_name(
     const Tox_Event_Group_Peer_Name *_Nonnull group_peer_name);
@@ -208,7 +264,11 @@ uint32_t tox_event_group_peer_name_get_name_length(
 typedef struct Tox_Event_Group_Peer_Status Tox_Event_Group_Peer_Status;
 uint32_t tox_event_group_peer_status_get_group_number(
     const Tox_Event_Group_Peer_Status *_Nonnull group_peer_status);
+const uint8_t *_Nonnull tox_event_group_peer_status_get_group_chat_id(
+    const Tox_Event_Group_Peer_Status *_Nonnull group_peer_status);
 uint32_t tox_event_group_peer_status_get_peer_id(
+    const Tox_Event_Group_Peer_Status *_Nonnull group_peer_status);
+const uint8_t *_Nonnull tox_event_group_peer_status_get_peer_public_key(
     const Tox_Event_Group_Peer_Status *_Nonnull group_peer_status);
 Tox_User_Status tox_event_group_peer_status_get_status(
     const Tox_Event_Group_Peer_Status *_Nonnull group_peer_status);
@@ -216,7 +276,11 @@ Tox_User_Status tox_event_group_peer_status_get_status(
 typedef struct Tox_Event_Group_Topic Tox_Event_Group_Topic;
 uint32_t tox_event_group_topic_get_group_number(
     const Tox_Event_Group_Topic *_Nonnull group_topic);
+const uint8_t *_Nonnull tox_event_group_topic_get_group_chat_id(
+    const Tox_Event_Group_Topic *_Nonnull group_topic);
 uint32_t tox_event_group_topic_get_peer_id(
+    const Tox_Event_Group_Topic *_Nonnull group_topic);
+const uint8_t *_Nonnull tox_event_group_topic_get_peer_public_key(
     const Tox_Event_Group_Topic *_Nonnull group_topic);
 const uint8_t *_Nullable tox_event_group_topic_get_topic(
     const Tox_Event_Group_Topic *_Nonnull group_topic);
@@ -226,11 +290,15 @@ uint32_t tox_event_group_topic_get_topic_length(
 typedef struct Tox_Event_Group_Privacy_State Tox_Event_Group_Privacy_State;
 uint32_t tox_event_group_privacy_state_get_group_number(
     const Tox_Event_Group_Privacy_State *_Nonnull group_privacy_state);
+const uint8_t *_Nonnull tox_event_group_privacy_state_get_group_chat_id(
+    const Tox_Event_Group_Privacy_State *_Nonnull group_privacy_state);
 Tox_Group_Privacy_State tox_event_group_privacy_state_get_privacy_state(
     const Tox_Event_Group_Privacy_State *_Nonnull group_privacy_state);
 
 typedef struct Tox_Event_Group_Voice_State Tox_Event_Group_Voice_State;
 uint32_t tox_event_group_voice_state_get_group_number(
+    const Tox_Event_Group_Voice_State *_Nonnull group_voice_state);
+const uint8_t *_Nonnull tox_event_group_voice_state_get_group_chat_id(
     const Tox_Event_Group_Voice_State *_Nonnull group_voice_state);
 Tox_Group_Voice_State tox_event_group_voice_state_get_voice_state(
     const Tox_Event_Group_Voice_State *_Nonnull group_voice_state);
@@ -238,17 +306,23 @@ Tox_Group_Voice_State tox_event_group_voice_state_get_voice_state(
 typedef struct Tox_Event_Group_Topic_Lock Tox_Event_Group_Topic_Lock;
 uint32_t tox_event_group_topic_lock_get_group_number(
     const Tox_Event_Group_Topic_Lock *_Nonnull group_topic_lock);
+const uint8_t *_Nonnull tox_event_group_topic_lock_get_group_chat_id(
+    const Tox_Event_Group_Topic_Lock *_Nonnull group_topic_lock);
 Tox_Group_Topic_Lock tox_event_group_topic_lock_get_topic_lock(
     const Tox_Event_Group_Topic_Lock *_Nonnull group_topic_lock);
 
 typedef struct Tox_Event_Group_Peer_Limit Tox_Event_Group_Peer_Limit;
 uint32_t tox_event_group_peer_limit_get_group_number(
     const Tox_Event_Group_Peer_Limit *_Nonnull group_peer_limit);
+const uint8_t *_Nonnull tox_event_group_peer_limit_get_group_chat_id(
+    const Tox_Event_Group_Peer_Limit *_Nonnull group_peer_limit);
 uint32_t tox_event_group_peer_limit_get_peer_limit(
     const Tox_Event_Group_Peer_Limit *_Nonnull group_peer_limit);
 
 typedef struct Tox_Event_Group_Password Tox_Event_Group_Password;
 uint32_t tox_event_group_password_get_group_number(
+    const Tox_Event_Group_Password *_Nonnull group_password);
+const uint8_t *_Nonnull tox_event_group_password_get_group_chat_id(
     const Tox_Event_Group_Password *_Nonnull group_password);
 const uint8_t *_Nullable tox_event_group_password_get_password(
     const Tox_Event_Group_Password *_Nonnull group_password);
@@ -258,7 +332,11 @@ uint32_t tox_event_group_password_get_password_length(
 typedef struct Tox_Event_Group_Message Tox_Event_Group_Message;
 uint32_t tox_event_group_message_get_group_number(
     const Tox_Event_Group_Message *_Nonnull group_message);
+const uint8_t *_Nonnull tox_event_group_message_get_group_chat_id(
+    const Tox_Event_Group_Message *_Nonnull group_message);
 uint32_t tox_event_group_message_get_peer_id(
+    const Tox_Event_Group_Message *_Nonnull group_message);
+const uint8_t *_Nonnull tox_event_group_message_get_peer_public_key(
     const Tox_Event_Group_Message *_Nonnull group_message);
 Tox_Message_Type tox_event_group_message_get_message_type(
     const Tox_Event_Group_Message *_Nonnull group_message);
@@ -272,7 +350,11 @@ uint32_t tox_event_group_message_get_message_id(
 typedef struct Tox_Event_Group_Private_Message Tox_Event_Group_Private_Message;
 uint32_t tox_event_group_private_message_get_group_number(
     const Tox_Event_Group_Private_Message *_Nonnull group_private_message);
+const uint8_t *_Nonnull tox_event_group_private_message_get_group_chat_id(
+    const Tox_Event_Group_Private_Message *_Nonnull group_private_message);
 uint32_t tox_event_group_private_message_get_peer_id(
+    const Tox_Event_Group_Private_Message *_Nonnull group_private_message);
+const uint8_t *_Nonnull tox_event_group_private_message_get_peer_public_key(
     const Tox_Event_Group_Private_Message *_Nonnull group_private_message);
 Tox_Message_Type tox_event_group_private_message_get_message_type(
     const Tox_Event_Group_Private_Message *_Nonnull group_private_message);
@@ -286,7 +368,11 @@ uint32_t tox_event_group_private_message_get_message_id(
 typedef struct Tox_Event_Group_Custom_Packet Tox_Event_Group_Custom_Packet;
 uint32_t tox_event_group_custom_packet_get_group_number(
     const Tox_Event_Group_Custom_Packet *_Nonnull group_custom_packet);
+const uint8_t *_Nonnull tox_event_group_custom_packet_get_group_chat_id(
+    const Tox_Event_Group_Custom_Packet *_Nonnull group_custom_packet);
 uint32_t tox_event_group_custom_packet_get_peer_id(
+    const Tox_Event_Group_Custom_Packet *_Nonnull group_custom_packet);
+const uint8_t *_Nonnull tox_event_group_custom_packet_get_peer_public_key(
     const Tox_Event_Group_Custom_Packet *_Nonnull group_custom_packet);
 const uint8_t *_Nullable tox_event_group_custom_packet_get_data(
     const Tox_Event_Group_Custom_Packet *_Nonnull group_custom_packet);
@@ -296,7 +382,11 @@ uint32_t tox_event_group_custom_packet_get_data_length(
 typedef struct Tox_Event_Group_Custom_Private_Packet Tox_Event_Group_Custom_Private_Packet;
 uint32_t tox_event_group_custom_private_packet_get_group_number(
     const Tox_Event_Group_Custom_Private_Packet *_Nonnull group_custom_private_packet);
+const uint8_t *_Nonnull tox_event_group_custom_private_packet_get_group_chat_id(
+    const Tox_Event_Group_Custom_Private_Packet *_Nonnull group_custom_private_packet);
 uint32_t tox_event_group_custom_private_packet_get_peer_id(
+    const Tox_Event_Group_Custom_Private_Packet *_Nonnull group_custom_private_packet);
+const uint8_t *_Nonnull tox_event_group_custom_private_packet_get_peer_public_key(
     const Tox_Event_Group_Custom_Private_Packet *_Nonnull group_custom_private_packet);
 const uint8_t *_Nullable tox_event_group_custom_private_packet_get_data(
     const Tox_Event_Group_Custom_Private_Packet *_Nonnull group_custom_private_packet);
@@ -305,6 +395,8 @@ uint32_t tox_event_group_custom_private_packet_get_data_length(
 
 typedef struct Tox_Event_Group_Invite Tox_Event_Group_Invite;
 uint32_t tox_event_group_invite_get_friend_number(
+    const Tox_Event_Group_Invite *_Nonnull group_invite);
+const uint8_t *_Nonnull tox_event_group_invite_get_friend_public_key(
     const Tox_Event_Group_Invite *_Nonnull group_invite);
 const uint8_t *_Nullable tox_event_group_invite_get_invite_data(
     const Tox_Event_Group_Invite *_Nonnull group_invite);
@@ -318,13 +410,21 @@ uint32_t tox_event_group_invite_get_group_name_length(
 typedef struct Tox_Event_Group_Peer_Join Tox_Event_Group_Peer_Join;
 uint32_t tox_event_group_peer_join_get_group_number(
     const Tox_Event_Group_Peer_Join *_Nonnull group_peer_join);
+const uint8_t *_Nonnull tox_event_group_peer_join_get_group_chat_id(
+    const Tox_Event_Group_Peer_Join *_Nonnull group_peer_join);
 uint32_t tox_event_group_peer_join_get_peer_id(
+    const Tox_Event_Group_Peer_Join *_Nonnull group_peer_join);
+const uint8_t *_Nonnull tox_event_group_peer_join_get_peer_public_key(
     const Tox_Event_Group_Peer_Join *_Nonnull group_peer_join);
 
 typedef struct Tox_Event_Group_Peer_Exit Tox_Event_Group_Peer_Exit;
 uint32_t tox_event_group_peer_exit_get_group_number(
     const Tox_Event_Group_Peer_Exit *_Nonnull group_peer_exit);
+const uint8_t *_Nonnull tox_event_group_peer_exit_get_group_chat_id(
+    const Tox_Event_Group_Peer_Exit *_Nonnull group_peer_exit);
 uint32_t tox_event_group_peer_exit_get_peer_id(
+    const Tox_Event_Group_Peer_Exit *_Nonnull group_peer_exit);
+const uint8_t *_Nonnull tox_event_group_peer_exit_get_peer_public_key(
     const Tox_Event_Group_Peer_Exit *_Nonnull group_peer_exit);
 Tox_Group_Exit_Type tox_event_group_peer_exit_get_exit_type(
     const Tox_Event_Group_Peer_Exit *_Nonnull group_peer_exit);
@@ -340,9 +440,13 @@ uint32_t tox_event_group_peer_exit_get_part_message_length(
 typedef struct Tox_Event_Group_Self_Join Tox_Event_Group_Self_Join;
 uint32_t tox_event_group_self_join_get_group_number(
     const Tox_Event_Group_Self_Join *_Nonnull group_self_join);
+const uint8_t *_Nonnull tox_event_group_self_join_get_group_chat_id(
+    const Tox_Event_Group_Self_Join *_Nonnull group_self_join);
 
 typedef struct Tox_Event_Group_Join_Fail Tox_Event_Group_Join_Fail;
 uint32_t tox_event_group_join_fail_get_group_number(
+    const Tox_Event_Group_Join_Fail *_Nonnull group_join_fail);
+const uint8_t *_Nonnull tox_event_group_join_fail_get_group_chat_id(
     const Tox_Event_Group_Join_Fail *_Nonnull group_join_fail);
 Tox_Group_Join_Fail tox_event_group_join_fail_get_fail_type(
     const Tox_Event_Group_Join_Fail *_Nonnull group_join_fail);
@@ -350,9 +454,15 @@ Tox_Group_Join_Fail tox_event_group_join_fail_get_fail_type(
 typedef struct Tox_Event_Group_Moderation Tox_Event_Group_Moderation;
 uint32_t tox_event_group_moderation_get_group_number(
     const Tox_Event_Group_Moderation *_Nonnull group_moderation);
+const uint8_t *_Nonnull tox_event_group_moderation_get_group_chat_id(
+    const Tox_Event_Group_Moderation *_Nonnull group_moderation);
 uint32_t tox_event_group_moderation_get_source_peer_id(
     const Tox_Event_Group_Moderation *_Nonnull group_moderation);
+const uint8_t *_Nonnull tox_event_group_moderation_get_source_peer_public_key(
+    const Tox_Event_Group_Moderation *_Nonnull group_moderation);
 uint32_t tox_event_group_moderation_get_target_peer_id(
+    const Tox_Event_Group_Moderation *_Nonnull group_moderation);
+const uint8_t *_Nonnull tox_event_group_moderation_get_target_peer_public_key(
     const Tox_Event_Group_Moderation *_Nonnull group_moderation);
 Tox_Group_Mod_Event tox_event_group_moderation_get_mod_type(
     const Tox_Event_Group_Moderation *_Nonnull group_moderation);

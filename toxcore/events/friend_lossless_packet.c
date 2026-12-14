@@ -26,6 +26,7 @@
 
 struct Tox_Event_Friend_Lossless_Packet {
     uint32_t friend_number;
+    uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE];
     uint8_t *_Nullable data;
     uint32_t data_length;
 };
@@ -39,6 +40,18 @@ uint32_t tox_event_friend_lossless_packet_get_friend_number(const Tox_Event_Frie
 {
     assert(friend_lossless_packet != nullptr);
     return friend_lossless_packet->friend_number;
+}
+
+static bool tox_event_friend_lossless_packet_set_friend_public_key(Tox_Event_Friend_Lossless_Packet *_Nonnull friend_lossless_packet, const uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE])
+{
+    assert(friend_lossless_packet != nullptr);
+    memcpy(friend_lossless_packet->friend_public_key, friend_public_key, TOX_PUBLIC_KEY_SIZE);
+    return true;
+}
+const uint8_t *tox_event_friend_lossless_packet_get_friend_public_key(const Tox_Event_Friend_Lossless_Packet *friend_lossless_packet)
+{
+    assert(friend_lossless_packet != nullptr);
+    return friend_lossless_packet->friend_public_key;
 }
 
 static bool tox_event_friend_lossless_packet_set_data(Tox_Event_Friend_Lossless_Packet *_Nonnull friend_lossless_packet,
@@ -98,19 +111,21 @@ static void tox_event_friend_lossless_packet_destruct(Tox_Event_Friend_Lossless_
 bool tox_event_friend_lossless_packet_pack(
     const Tox_Event_Friend_Lossless_Packet *event, Bin_Pack *bp)
 {
-    return bin_pack_array(bp, 2)
+    return bin_pack_array(bp, 3)
            && bin_pack_u32(bp, event->friend_number)
+           && bin_pack_bin(bp, event->friend_public_key, TOX_PUBLIC_KEY_SIZE)
            && bin_pack_bin(bp, event->data, event->data_length);
 }
 
 static bool tox_event_friend_lossless_packet_unpack_into(Tox_Event_Friend_Lossless_Packet *_Nonnull event, Bin_Unpack *_Nonnull bu)
 {
     assert(event != nullptr);
-    if (!bin_unpack_array_fixed(bu, 2, nullptr)) {
+    if (!bin_unpack_array_fixed(bu, 3, nullptr)) {
         return false;
     }
 
     return bin_unpack_u32(bu, &event->friend_number)
+           && bin_unpack_bin_fixed(bu, event->friend_public_key, TOX_PUBLIC_KEY_SIZE)
            && bin_unpack_bin(bu, &event->data, &event->data_length);
 }
 
@@ -185,6 +200,7 @@ bool tox_event_friend_lossless_packet_unpack(
 
 void tox_events_handle_friend_lossless_packet(
     uint32_t friend_number,
+    const uint8_t *friend_public_key,
     const uint8_t *data, size_t length,
     Tox_Events_State *state)
 {
@@ -196,6 +212,7 @@ void tox_events_handle_friend_lossless_packet(
     }
 
     tox_event_friend_lossless_packet_set_friend_number(friend_lossless_packet, friend_number);
+    tox_event_friend_lossless_packet_set_friend_public_key(friend_lossless_packet, friend_public_key);
     if (!tox_event_friend_lossless_packet_set_data(friend_lossless_packet, state->mem, data, length)) {
         tox_event_friend_lossless_packet_free(friend_lossless_packet, state->mem);
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;

@@ -5,6 +5,7 @@
 #include "events_alloc.h"
 
 #include <assert.h>
+#include <string.h>
 
 #include "../attributes.h"
 #include "../bin_pack.h"
@@ -25,6 +26,7 @@
 
 struct Tox_Event_Group_Self_Join {
     uint32_t group_number;
+    uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE];
 };
 
 static void tox_event_group_self_join_set_group_number(Tox_Event_Group_Self_Join *_Nonnull group_self_join, uint32_t group_number)
@@ -36,6 +38,18 @@ uint32_t tox_event_group_self_join_get_group_number(const Tox_Event_Group_Self_J
 {
     assert(group_self_join != nullptr);
     return group_self_join->group_number;
+}
+
+static bool tox_event_group_self_join_set_group_chat_id(Tox_Event_Group_Self_Join *_Nonnull group_self_join, const uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE])
+{
+    assert(group_self_join != nullptr);
+    memcpy(group_self_join->group_chat_id, group_chat_id, TOX_GROUP_CHAT_ID_SIZE);
+    return true;
+}
+const uint8_t *tox_event_group_self_join_get_group_chat_id(const Tox_Event_Group_Self_Join *group_self_join)
+{
+    assert(group_self_join != nullptr);
+    return group_self_join->group_chat_id;
 }
 
 static void tox_event_group_self_join_construct(Tox_Event_Group_Self_Join *_Nonnull group_self_join)
@@ -52,13 +66,20 @@ static void tox_event_group_self_join_destruct(Tox_Event_Group_Self_Join *_Nonnu
 bool tox_event_group_self_join_pack(
     const Tox_Event_Group_Self_Join *event, Bin_Pack *bp)
 {
-    return bin_pack_u32(bp, event->group_number);
+    return bin_pack_array(bp, 2)
+           && bin_pack_u32(bp, event->group_number)
+           && bin_pack_bin(bp, event->group_chat_id, TOX_GROUP_CHAT_ID_SIZE);
 }
 
 static bool tox_event_group_self_join_unpack_into(Tox_Event_Group_Self_Join *_Nonnull event, Bin_Unpack *_Nonnull bu)
 {
     assert(event != nullptr);
-    return bin_unpack_u32(bu, &event->group_number);
+    if (!bin_unpack_array_fixed(bu, 2, nullptr)) {
+        return false;
+    }
+
+    return bin_unpack_u32(bu, &event->group_number)
+           && bin_unpack_bin_fixed(bu, event->group_chat_id, TOX_GROUP_CHAT_ID_SIZE);
 }
 
 /*****************************************************
@@ -132,6 +153,7 @@ bool tox_event_group_self_join_unpack(
 
 void tox_events_handle_group_self_join(
     uint32_t group_number,
+    const uint8_t *group_chat_id,
     Tox_Events_State *state)
 {
     Tox_Event_Group_Self_Join *group_self_join = tox_event_group_self_join_new(state->mem);
@@ -142,6 +164,7 @@ void tox_events_handle_group_self_join(
     }
 
     tox_event_group_self_join_set_group_number(group_self_join, group_number);
+    tox_event_group_self_join_set_group_chat_id(group_self_join, group_chat_id);
 
     tox_events_add_group_self_join(tox_events_alloc(state), group_self_join);
 }

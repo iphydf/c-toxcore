@@ -5,6 +5,7 @@
 #include "events_alloc.h"
 
 #include <assert.h>
+#include <string.h>
 
 #include "../attributes.h"
 #include "../bin_pack.h"
@@ -27,6 +28,7 @@
 
 struct Tox_Event_Group_Join_Fail {
     uint32_t group_number;
+    uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE];
     Tox_Group_Join_Fail fail_type;
 };
 
@@ -39,6 +41,18 @@ uint32_t tox_event_group_join_fail_get_group_number(const Tox_Event_Group_Join_F
 {
     assert(group_join_fail != nullptr);
     return group_join_fail->group_number;
+}
+
+static bool tox_event_group_join_fail_set_group_chat_id(Tox_Event_Group_Join_Fail *_Nonnull group_join_fail, const uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE])
+{
+    assert(group_join_fail != nullptr);
+    memcpy(group_join_fail->group_chat_id, group_chat_id, TOX_GROUP_CHAT_ID_SIZE);
+    return true;
+}
+const uint8_t *tox_event_group_join_fail_get_group_chat_id(const Tox_Event_Group_Join_Fail *group_join_fail)
+{
+    assert(group_join_fail != nullptr);
+    return group_join_fail->group_chat_id;
 }
 
 static void tox_event_group_join_fail_set_fail_type(Tox_Event_Group_Join_Fail *_Nonnull group_join_fail, Tox_Group_Join_Fail fail_type)
@@ -66,19 +80,21 @@ static void tox_event_group_join_fail_destruct(Tox_Event_Group_Join_Fail *_Nonnu
 bool tox_event_group_join_fail_pack(
     const Tox_Event_Group_Join_Fail *event, Bin_Pack *bp)
 {
-    return bin_pack_array(bp, 2)
+    return bin_pack_array(bp, 3)
            && bin_pack_u32(bp, event->group_number)
+           && bin_pack_bin(bp, event->group_chat_id, TOX_GROUP_CHAT_ID_SIZE)
            && tox_group_join_fail_pack(event->fail_type, bp);
 }
 
 static bool tox_event_group_join_fail_unpack_into(Tox_Event_Group_Join_Fail *_Nonnull event, Bin_Unpack *_Nonnull bu)
 {
     assert(event != nullptr);
-    if (!bin_unpack_array_fixed(bu, 2, nullptr)) {
+    if (!bin_unpack_array_fixed(bu, 3, nullptr)) {
         return false;
     }
 
     return bin_unpack_u32(bu, &event->group_number)
+           && bin_unpack_bin_fixed(bu, event->group_chat_id, TOX_GROUP_CHAT_ID_SIZE)
            && tox_group_join_fail_unpack(&event->fail_type, bu);
 }
 
@@ -153,6 +169,7 @@ bool tox_event_group_join_fail_unpack(
 
 void tox_events_handle_group_join_fail(
     uint32_t group_number,
+    const uint8_t *group_chat_id,
     Tox_Group_Join_Fail fail_type,
     Tox_Events_State *state)
 {
@@ -164,6 +181,7 @@ void tox_events_handle_group_join_fail(
     }
 
     tox_event_group_join_fail_set_group_number(group_join_fail, group_number);
+    tox_event_group_join_fail_set_group_chat_id(group_join_fail, group_chat_id);
     tox_event_group_join_fail_set_fail_type(group_join_fail, fail_type);
 
     tox_events_add_group_join_fail(tox_events_alloc(state), group_join_fail);

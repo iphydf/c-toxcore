@@ -5,6 +5,7 @@
 #include "events_alloc.h"
 
 #include <assert.h>
+#include <string.h>
 
 #include "../attributes.h"
 #include "../bin_pack.h"
@@ -27,7 +28,9 @@
 
 struct Tox_Event_Group_Peer_Status {
     uint32_t group_number;
+    uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE];
     uint32_t peer_id;
+    uint8_t peer_public_key[TOX_PUBLIC_KEY_SIZE];
     Tox_User_Status status;
 };
 
@@ -42,6 +45,18 @@ uint32_t tox_event_group_peer_status_get_group_number(const Tox_Event_Group_Peer
     return group_peer_status->group_number;
 }
 
+static bool tox_event_group_peer_status_set_group_chat_id(Tox_Event_Group_Peer_Status *_Nonnull group_peer_status, const uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE])
+{
+    assert(group_peer_status != nullptr);
+    memcpy(group_peer_status->group_chat_id, group_chat_id, TOX_GROUP_CHAT_ID_SIZE);
+    return true;
+}
+const uint8_t *tox_event_group_peer_status_get_group_chat_id(const Tox_Event_Group_Peer_Status *group_peer_status)
+{
+    assert(group_peer_status != nullptr);
+    return group_peer_status->group_chat_id;
+}
+
 static void tox_event_group_peer_status_set_peer_id(Tox_Event_Group_Peer_Status *_Nonnull group_peer_status, uint32_t peer_id)
 {
     assert(group_peer_status != nullptr);
@@ -51,6 +66,18 @@ uint32_t tox_event_group_peer_status_get_peer_id(const Tox_Event_Group_Peer_Stat
 {
     assert(group_peer_status != nullptr);
     return group_peer_status->peer_id;
+}
+
+static bool tox_event_group_peer_status_set_peer_public_key(Tox_Event_Group_Peer_Status *_Nonnull group_peer_status, const uint8_t peer_public_key[TOX_PUBLIC_KEY_SIZE])
+{
+    assert(group_peer_status != nullptr);
+    memcpy(group_peer_status->peer_public_key, peer_public_key, TOX_PUBLIC_KEY_SIZE);
+    return true;
+}
+const uint8_t *tox_event_group_peer_status_get_peer_public_key(const Tox_Event_Group_Peer_Status *group_peer_status)
+{
+    assert(group_peer_status != nullptr);
+    return group_peer_status->peer_public_key;
 }
 
 static void tox_event_group_peer_status_set_status(Tox_Event_Group_Peer_Status *_Nonnull group_peer_status, Tox_User_Status status)
@@ -78,21 +105,25 @@ static void tox_event_group_peer_status_destruct(Tox_Event_Group_Peer_Status *_N
 bool tox_event_group_peer_status_pack(
     const Tox_Event_Group_Peer_Status *event, Bin_Pack *bp)
 {
-    return bin_pack_array(bp, 3)
+    return bin_pack_array(bp, 5)
            && bin_pack_u32(bp, event->group_number)
+           && bin_pack_bin(bp, event->group_chat_id, TOX_GROUP_CHAT_ID_SIZE)
            && bin_pack_u32(bp, event->peer_id)
+           && bin_pack_bin(bp, event->peer_public_key, TOX_PUBLIC_KEY_SIZE)
            && tox_user_status_pack(event->status, bp);
 }
 
 static bool tox_event_group_peer_status_unpack_into(Tox_Event_Group_Peer_Status *_Nonnull event, Bin_Unpack *_Nonnull bu)
 {
     assert(event != nullptr);
-    if (!bin_unpack_array_fixed(bu, 3, nullptr)) {
+    if (!bin_unpack_array_fixed(bu, 5, nullptr)) {
         return false;
     }
 
     return bin_unpack_u32(bu, &event->group_number)
+           && bin_unpack_bin_fixed(bu, event->group_chat_id, TOX_GROUP_CHAT_ID_SIZE)
            && bin_unpack_u32(bu, &event->peer_id)
+           && bin_unpack_bin_fixed(bu, event->peer_public_key, TOX_PUBLIC_KEY_SIZE)
            && tox_user_status_unpack(&event->status, bu);
 }
 
@@ -167,7 +198,9 @@ bool tox_event_group_peer_status_unpack(
 
 void tox_events_handle_group_peer_status(
     uint32_t group_number,
+    const uint8_t *group_chat_id,
     uint32_t peer_id,
+    const uint8_t *peer_public_key,
     Tox_User_Status status,
     Tox_Events_State *state)
 {
@@ -179,7 +212,9 @@ void tox_events_handle_group_peer_status(
     }
 
     tox_event_group_peer_status_set_group_number(group_peer_status, group_number);
+    tox_event_group_peer_status_set_group_chat_id(group_peer_status, group_chat_id);
     tox_event_group_peer_status_set_peer_id(group_peer_status, peer_id);
+    tox_event_group_peer_status_set_peer_public_key(group_peer_status, peer_public_key);
     tox_event_group_peer_status_set_status(group_peer_status, status);
 
     tox_events_add_group_peer_status(tox_events_alloc(state), group_peer_status);

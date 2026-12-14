@@ -26,7 +26,9 @@
 
 struct Tox_Event_File_Recv_Chunk {
     uint32_t friend_number;
+    uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE];
     uint32_t file_number;
+    uint64_t file_serial;
     uint64_t position;
     uint8_t *_Nullable data;
     uint32_t data_length;
@@ -43,6 +45,18 @@ uint32_t tox_event_file_recv_chunk_get_friend_number(const Tox_Event_File_Recv_C
     return file_recv_chunk->friend_number;
 }
 
+static bool tox_event_file_recv_chunk_set_friend_public_key(Tox_Event_File_Recv_Chunk *_Nonnull file_recv_chunk, const uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE])
+{
+    assert(file_recv_chunk != nullptr);
+    memcpy(file_recv_chunk->friend_public_key, friend_public_key, TOX_PUBLIC_KEY_SIZE);
+    return true;
+}
+const uint8_t *tox_event_file_recv_chunk_get_friend_public_key(const Tox_Event_File_Recv_Chunk *file_recv_chunk)
+{
+    assert(file_recv_chunk != nullptr);
+    return file_recv_chunk->friend_public_key;
+}
+
 static void tox_event_file_recv_chunk_set_file_number(Tox_Event_File_Recv_Chunk *_Nonnull file_recv_chunk, uint32_t file_number)
 {
     assert(file_recv_chunk != nullptr);
@@ -52,6 +66,17 @@ uint32_t tox_event_file_recv_chunk_get_file_number(const Tox_Event_File_Recv_Chu
 {
     assert(file_recv_chunk != nullptr);
     return file_recv_chunk->file_number;
+}
+
+static void tox_event_file_recv_chunk_set_file_serial(Tox_Event_File_Recv_Chunk *_Nonnull file_recv_chunk, uint64_t file_serial)
+{
+    assert(file_recv_chunk != nullptr);
+    file_recv_chunk->file_serial = file_serial;
+}
+uint64_t tox_event_file_recv_chunk_get_file_serial(const Tox_Event_File_Recv_Chunk *file_recv_chunk)
+{
+    assert(file_recv_chunk != nullptr);
+    return file_recv_chunk->file_serial;
 }
 
 static void tox_event_file_recv_chunk_set_position(Tox_Event_File_Recv_Chunk *_Nonnull file_recv_chunk, uint64_t position)
@@ -122,9 +147,11 @@ static void tox_event_file_recv_chunk_destruct(Tox_Event_File_Recv_Chunk *_Nonnu
 bool tox_event_file_recv_chunk_pack(
     const Tox_Event_File_Recv_Chunk *event, Bin_Pack *bp)
 {
-    return bin_pack_array(bp, 4)
+    return bin_pack_array(bp, 6)
            && bin_pack_u32(bp, event->friend_number)
+           && bin_pack_bin(bp, event->friend_public_key, TOX_PUBLIC_KEY_SIZE)
            && bin_pack_u32(bp, event->file_number)
+           && bin_pack_u64(bp, event->file_serial)
            && bin_pack_u64(bp, event->position)
            && bin_pack_bin(bp, event->data, event->data_length);
 }
@@ -132,12 +159,14 @@ bool tox_event_file_recv_chunk_pack(
 static bool tox_event_file_recv_chunk_unpack_into(Tox_Event_File_Recv_Chunk *_Nonnull event, Bin_Unpack *_Nonnull bu)
 {
     assert(event != nullptr);
-    if (!bin_unpack_array_fixed(bu, 4, nullptr)) {
+    if (!bin_unpack_array_fixed(bu, 6, nullptr)) {
         return false;
     }
 
     return bin_unpack_u32(bu, &event->friend_number)
+           && bin_unpack_bin_fixed(bu, event->friend_public_key, TOX_PUBLIC_KEY_SIZE)
            && bin_unpack_u32(bu, &event->file_number)
+           && bin_unpack_u64(bu, &event->file_serial)
            && bin_unpack_u64(bu, &event->position)
            && bin_unpack_bin(bu, &event->data, &event->data_length);
 }
@@ -213,7 +242,9 @@ bool tox_event_file_recv_chunk_unpack(
 
 void tox_events_handle_file_recv_chunk(
     uint32_t friend_number,
+    const uint8_t *friend_public_key,
     uint32_t file_number,
+    uint64_t file_serial,
     uint64_t position,
     const uint8_t *data, size_t length,
     Tox_Events_State *state)
@@ -226,7 +257,9 @@ void tox_events_handle_file_recv_chunk(
     }
 
     tox_event_file_recv_chunk_set_friend_number(file_recv_chunk, friend_number);
+    tox_event_file_recv_chunk_set_friend_public_key(file_recv_chunk, friend_public_key);
     tox_event_file_recv_chunk_set_file_number(file_recv_chunk, file_number);
+    tox_event_file_recv_chunk_set_file_serial(file_recv_chunk, file_serial);
     tox_event_file_recv_chunk_set_position(file_recv_chunk, position);
     if (!tox_event_file_recv_chunk_set_data(file_recv_chunk, state->mem, data, length)) {
         tox_event_file_recv_chunk_free(file_recv_chunk, state->mem);

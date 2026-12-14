@@ -89,13 +89,15 @@ TEST(ToxEvents, FailedFieldCopyAddsNoEvent)
     const Memory mem = env.fake_memory().c_memory();
     Tox_Events_State state = {TOX_ERR_EVENTS_ITERATE_OK, &mem, nullptr};
 
+    const std::array<std::uint8_t, TOX_PUBLIC_KEY_SIZE> public_key{};
     const std::array<std::uint8_t, kLength> message{};
-    tox_events_handle_friend_message(0, TOX_MESSAGE_TYPE_NORMAL, message.data(), 1, &state);
+    tox_events_handle_friend_message(
+        0, public_key.data(), TOX_MESSAGE_TYPE_NORMAL, message.data(), 1, &state);
     ASSERT_EQ(state.error, TOX_ERR_EVENTS_ITERATE_OK);
     ASSERT_EQ(tox_events_get_size(state.events), 1);
 
     tox_events_handle_friend_message(
-        0, TOX_MESSAGE_TYPE_NORMAL, message.data(), message.size(), &state);
+        0, public_key.data(), TOX_MESSAGE_TYPE_NORMAL, message.data(), message.size(), &state);
     EXPECT_EQ(state.error, TOX_ERR_EVENTS_ITERATE_MALLOC);
     EXPECT_EQ(tox_events_get_size(state.events), 1);
 

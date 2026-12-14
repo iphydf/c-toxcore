@@ -26,7 +26,9 @@
 
 struct Tox_Event_Conference_Title {
     uint32_t conference_number;
+    uint8_t conference_id[TOX_CONFERENCE_ID_SIZE];
     uint32_t peer_number;
+    uint8_t peer_public_key[TOX_PUBLIC_KEY_SIZE];
     uint8_t *_Nullable title;
     uint32_t title_length;
 };
@@ -42,6 +44,18 @@ uint32_t tox_event_conference_title_get_conference_number(const Tox_Event_Confer
     return conference_title->conference_number;
 }
 
+static bool tox_event_conference_title_set_conference_id(Tox_Event_Conference_Title *_Nonnull conference_title, const uint8_t conference_id[TOX_CONFERENCE_ID_SIZE])
+{
+    assert(conference_title != nullptr);
+    memcpy(conference_title->conference_id, conference_id, TOX_CONFERENCE_ID_SIZE);
+    return true;
+}
+const uint8_t *tox_event_conference_title_get_conference_id(const Tox_Event_Conference_Title *conference_title)
+{
+    assert(conference_title != nullptr);
+    return conference_title->conference_id;
+}
+
 static void tox_event_conference_title_set_peer_number(Tox_Event_Conference_Title *_Nonnull conference_title, uint32_t peer_number)
 {
     assert(conference_title != nullptr);
@@ -51,6 +65,18 @@ uint32_t tox_event_conference_title_get_peer_number(const Tox_Event_Conference_T
 {
     assert(conference_title != nullptr);
     return conference_title->peer_number;
+}
+
+static bool tox_event_conference_title_set_peer_public_key(Tox_Event_Conference_Title *_Nonnull conference_title, const uint8_t peer_public_key[TOX_PUBLIC_KEY_SIZE])
+{
+    assert(conference_title != nullptr);
+    memcpy(conference_title->peer_public_key, peer_public_key, TOX_PUBLIC_KEY_SIZE);
+    return true;
+}
+const uint8_t *tox_event_conference_title_get_peer_public_key(const Tox_Event_Conference_Title *conference_title)
+{
+    assert(conference_title != nullptr);
+    return conference_title->peer_public_key;
 }
 
 static bool tox_event_conference_title_set_title(Tox_Event_Conference_Title *_Nonnull conference_title,
@@ -110,21 +136,25 @@ static void tox_event_conference_title_destruct(Tox_Event_Conference_Title *_Non
 bool tox_event_conference_title_pack(
     const Tox_Event_Conference_Title *event, Bin_Pack *bp)
 {
-    return bin_pack_array(bp, 3)
+    return bin_pack_array(bp, 5)
            && bin_pack_u32(bp, event->conference_number)
+           && bin_pack_bin(bp, event->conference_id, TOX_CONFERENCE_ID_SIZE)
            && bin_pack_u32(bp, event->peer_number)
+           && bin_pack_bin(bp, event->peer_public_key, TOX_PUBLIC_KEY_SIZE)
            && bin_pack_bin(bp, event->title, event->title_length);
 }
 
 static bool tox_event_conference_title_unpack_into(Tox_Event_Conference_Title *_Nonnull event, Bin_Unpack *_Nonnull bu)
 {
     assert(event != nullptr);
-    if (!bin_unpack_array_fixed(bu, 3, nullptr)) {
+    if (!bin_unpack_array_fixed(bu, 5, nullptr)) {
         return false;
     }
 
     return bin_unpack_u32(bu, &event->conference_number)
+           && bin_unpack_bin_fixed(bu, event->conference_id, TOX_CONFERENCE_ID_SIZE)
            && bin_unpack_u32(bu, &event->peer_number)
+           && bin_unpack_bin_fixed(bu, event->peer_public_key, TOX_PUBLIC_KEY_SIZE)
            && bin_unpack_bin(bu, &event->title, &event->title_length);
 }
 
@@ -199,7 +229,9 @@ bool tox_event_conference_title_unpack(
 
 void tox_events_handle_conference_title(
     uint32_t conference_number,
+    const uint8_t *conference_id,
     uint32_t peer_number,
+    const uint8_t *peer_public_key,
     const uint8_t *title, size_t length,
     Tox_Events_State *state)
 {
@@ -211,7 +243,9 @@ void tox_events_handle_conference_title(
     }
 
     tox_event_conference_title_set_conference_number(conference_title, conference_number);
+    tox_event_conference_title_set_conference_id(conference_title, conference_id);
     tox_event_conference_title_set_peer_number(conference_title, peer_number);
+    tox_event_conference_title_set_peer_public_key(conference_title, peer_public_key);
     if (!tox_event_conference_title_set_title(conference_title, state->mem, title, length)) {
         tox_event_conference_title_free(conference_title, state->mem);
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;

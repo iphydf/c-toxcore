@@ -28,6 +28,7 @@
 
 struct Tox_Event_Friend_Message {
     uint32_t friend_number;
+    uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE];
     Tox_Message_Type type;
     uint8_t *_Nullable message;
     uint32_t message_length;
@@ -42,6 +43,18 @@ uint32_t tox_event_friend_message_get_friend_number(const Tox_Event_Friend_Messa
 {
     assert(friend_message != nullptr);
     return friend_message->friend_number;
+}
+
+static bool tox_event_friend_message_set_friend_public_key(Tox_Event_Friend_Message *_Nonnull friend_message, const uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE])
+{
+    assert(friend_message != nullptr);
+    memcpy(friend_message->friend_public_key, friend_public_key, TOX_PUBLIC_KEY_SIZE);
+    return true;
+}
+const uint8_t *tox_event_friend_message_get_friend_public_key(const Tox_Event_Friend_Message *friend_message)
+{
+    assert(friend_message != nullptr);
+    return friend_message->friend_public_key;
 }
 
 static void tox_event_friend_message_set_type(Tox_Event_Friend_Message *_Nonnull friend_message, Tox_Message_Type type)
@@ -112,8 +125,9 @@ static void tox_event_friend_message_destruct(Tox_Event_Friend_Message *_Nonnull
 bool tox_event_friend_message_pack(
     const Tox_Event_Friend_Message *event, Bin_Pack *bp)
 {
-    return bin_pack_array(bp, 3)
+    return bin_pack_array(bp, 4)
            && bin_pack_u32(bp, event->friend_number)
+           && bin_pack_bin(bp, event->friend_public_key, TOX_PUBLIC_KEY_SIZE)
            && tox_message_type_pack(event->type, bp)
            && bin_pack_bin(bp, event->message, event->message_length);
 }
@@ -121,11 +135,12 @@ bool tox_event_friend_message_pack(
 static bool tox_event_friend_message_unpack_into(Tox_Event_Friend_Message *_Nonnull event, Bin_Unpack *_Nonnull bu)
 {
     assert(event != nullptr);
-    if (!bin_unpack_array_fixed(bu, 3, nullptr)) {
+    if (!bin_unpack_array_fixed(bu, 4, nullptr)) {
         return false;
     }
 
     return bin_unpack_u32(bu, &event->friend_number)
+           && bin_unpack_bin_fixed(bu, event->friend_public_key, TOX_PUBLIC_KEY_SIZE)
            && tox_message_type_unpack(&event->type, bu)
            && bin_unpack_bin(bu, &event->message, &event->message_length);
 }
@@ -201,6 +216,7 @@ bool tox_event_friend_message_unpack(
 
 void tox_events_handle_friend_message(
     uint32_t friend_number,
+    const uint8_t *friend_public_key,
     Tox_Message_Type type,
     const uint8_t *message, size_t length,
     Tox_Events_State *state)
@@ -213,6 +229,7 @@ void tox_events_handle_friend_message(
     }
 
     tox_event_friend_message_set_friend_number(friend_message, friend_number);
+    tox_event_friend_message_set_friend_public_key(friend_message, friend_public_key);
     tox_event_friend_message_set_type(friend_message, type);
     if (!tox_event_friend_message_set_message(friend_message, state->mem, message, length)) {
         tox_event_friend_message_free(friend_message, state->mem);

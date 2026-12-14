@@ -5,6 +5,7 @@
 #include "events_alloc.h"
 
 #include <assert.h>
+#include <string.h>
 
 #include "../attributes.h"
 #include "../bin_pack.h"
@@ -27,8 +28,11 @@
 
 struct Tox_Event_Group_Moderation {
     uint32_t group_number;
+    uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE];
     uint32_t source_peer_id;
+    uint8_t source_peer_public_key[TOX_PUBLIC_KEY_SIZE];
     uint32_t target_peer_id;
+    uint8_t target_peer_public_key[TOX_PUBLIC_KEY_SIZE];
     Tox_Group_Mod_Event mod_type;
 };
 
@@ -43,6 +47,18 @@ uint32_t tox_event_group_moderation_get_group_number(const Tox_Event_Group_Moder
     return group_moderation->group_number;
 }
 
+static bool tox_event_group_moderation_set_group_chat_id(Tox_Event_Group_Moderation *_Nonnull group_moderation, const uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE])
+{
+    assert(group_moderation != nullptr);
+    memcpy(group_moderation->group_chat_id, group_chat_id, TOX_GROUP_CHAT_ID_SIZE);
+    return true;
+}
+const uint8_t *tox_event_group_moderation_get_group_chat_id(const Tox_Event_Group_Moderation *group_moderation)
+{
+    assert(group_moderation != nullptr);
+    return group_moderation->group_chat_id;
+}
+
 static void tox_event_group_moderation_set_source_peer_id(Tox_Event_Group_Moderation *_Nonnull group_moderation, uint32_t source_peer_id)
 {
     assert(group_moderation != nullptr);
@@ -54,6 +70,18 @@ uint32_t tox_event_group_moderation_get_source_peer_id(const Tox_Event_Group_Mod
     return group_moderation->source_peer_id;
 }
 
+static bool tox_event_group_moderation_set_source_peer_public_key(Tox_Event_Group_Moderation *_Nonnull group_moderation, const uint8_t source_peer_public_key[TOX_PUBLIC_KEY_SIZE])
+{
+    assert(group_moderation != nullptr);
+    memcpy(group_moderation->source_peer_public_key, source_peer_public_key, TOX_PUBLIC_KEY_SIZE);
+    return true;
+}
+const uint8_t *tox_event_group_moderation_get_source_peer_public_key(const Tox_Event_Group_Moderation *group_moderation)
+{
+    assert(group_moderation != nullptr);
+    return group_moderation->source_peer_public_key;
+}
+
 static void tox_event_group_moderation_set_target_peer_id(Tox_Event_Group_Moderation *_Nonnull group_moderation, uint32_t target_peer_id)
 {
     assert(group_moderation != nullptr);
@@ -63,6 +91,18 @@ uint32_t tox_event_group_moderation_get_target_peer_id(const Tox_Event_Group_Mod
 {
     assert(group_moderation != nullptr);
     return group_moderation->target_peer_id;
+}
+
+static bool tox_event_group_moderation_set_target_peer_public_key(Tox_Event_Group_Moderation *_Nonnull group_moderation, const uint8_t target_peer_public_key[TOX_PUBLIC_KEY_SIZE])
+{
+    assert(group_moderation != nullptr);
+    memcpy(group_moderation->target_peer_public_key, target_peer_public_key, TOX_PUBLIC_KEY_SIZE);
+    return true;
+}
+const uint8_t *tox_event_group_moderation_get_target_peer_public_key(const Tox_Event_Group_Moderation *group_moderation)
+{
+    assert(group_moderation != nullptr);
+    return group_moderation->target_peer_public_key;
 }
 
 static void tox_event_group_moderation_set_mod_type(Tox_Event_Group_Moderation *_Nonnull group_moderation, Tox_Group_Mod_Event mod_type)
@@ -90,23 +130,29 @@ static void tox_event_group_moderation_destruct(Tox_Event_Group_Moderation *_Non
 bool tox_event_group_moderation_pack(
     const Tox_Event_Group_Moderation *event, Bin_Pack *bp)
 {
-    return bin_pack_array(bp, 4)
+    return bin_pack_array(bp, 7)
            && bin_pack_u32(bp, event->group_number)
+           && bin_pack_bin(bp, event->group_chat_id, TOX_GROUP_CHAT_ID_SIZE)
            && bin_pack_u32(bp, event->source_peer_id)
+           && bin_pack_bin(bp, event->source_peer_public_key, TOX_PUBLIC_KEY_SIZE)
            && bin_pack_u32(bp, event->target_peer_id)
+           && bin_pack_bin(bp, event->target_peer_public_key, TOX_PUBLIC_KEY_SIZE)
            && tox_group_mod_event_pack(event->mod_type, bp);
 }
 
 static bool tox_event_group_moderation_unpack_into(Tox_Event_Group_Moderation *_Nonnull event, Bin_Unpack *_Nonnull bu)
 {
     assert(event != nullptr);
-    if (!bin_unpack_array_fixed(bu, 4, nullptr)) {
+    if (!bin_unpack_array_fixed(bu, 7, nullptr)) {
         return false;
     }
 
     return bin_unpack_u32(bu, &event->group_number)
+           && bin_unpack_bin_fixed(bu, event->group_chat_id, TOX_GROUP_CHAT_ID_SIZE)
            && bin_unpack_u32(bu, &event->source_peer_id)
+           && bin_unpack_bin_fixed(bu, event->source_peer_public_key, TOX_PUBLIC_KEY_SIZE)
            && bin_unpack_u32(bu, &event->target_peer_id)
+           && bin_unpack_bin_fixed(bu, event->target_peer_public_key, TOX_PUBLIC_KEY_SIZE)
            && tox_group_mod_event_unpack(&event->mod_type, bu);
 }
 
@@ -181,8 +227,11 @@ bool tox_event_group_moderation_unpack(
 
 void tox_events_handle_group_moderation(
     uint32_t group_number,
+    const uint8_t *group_chat_id,
     uint32_t source_peer_id,
+    const uint8_t *source_peer_public_key,
     uint32_t target_peer_id,
+    const uint8_t *target_peer_public_key,
     Tox_Group_Mod_Event mod_type,
     Tox_Events_State *state)
 {
@@ -194,8 +243,11 @@ void tox_events_handle_group_moderation(
     }
 
     tox_event_group_moderation_set_group_number(group_moderation, group_number);
+    tox_event_group_moderation_set_group_chat_id(group_moderation, group_chat_id);
     tox_event_group_moderation_set_source_peer_id(group_moderation, source_peer_id);
+    tox_event_group_moderation_set_source_peer_public_key(group_moderation, source_peer_public_key);
     tox_event_group_moderation_set_target_peer_id(group_moderation, target_peer_id);
+    tox_event_group_moderation_set_target_peer_public_key(group_moderation, target_peer_public_key);
     tox_event_group_moderation_set_mod_type(group_moderation, mod_type);
 
     tox_events_add_group_moderation(tox_events_alloc(state), group_moderation);

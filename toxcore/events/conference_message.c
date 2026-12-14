@@ -28,7 +28,9 @@
 
 struct Tox_Event_Conference_Message {
     uint32_t conference_number;
+    uint8_t conference_id[TOX_CONFERENCE_ID_SIZE];
     uint32_t peer_number;
+    uint8_t peer_public_key[TOX_PUBLIC_KEY_SIZE];
     Tox_Message_Type type;
     uint8_t *_Nullable message;
     uint32_t message_length;
@@ -45,6 +47,18 @@ uint32_t tox_event_conference_message_get_conference_number(const Tox_Event_Conf
     return conference_message->conference_number;
 }
 
+static bool tox_event_conference_message_set_conference_id(Tox_Event_Conference_Message *_Nonnull conference_message, const uint8_t conference_id[TOX_CONFERENCE_ID_SIZE])
+{
+    assert(conference_message != nullptr);
+    memcpy(conference_message->conference_id, conference_id, TOX_CONFERENCE_ID_SIZE);
+    return true;
+}
+const uint8_t *tox_event_conference_message_get_conference_id(const Tox_Event_Conference_Message *conference_message)
+{
+    assert(conference_message != nullptr);
+    return conference_message->conference_id;
+}
+
 static void tox_event_conference_message_set_peer_number(Tox_Event_Conference_Message *_Nonnull conference_message, uint32_t peer_number)
 {
     assert(conference_message != nullptr);
@@ -54,6 +68,18 @@ uint32_t tox_event_conference_message_get_peer_number(const Tox_Event_Conference
 {
     assert(conference_message != nullptr);
     return conference_message->peer_number;
+}
+
+static bool tox_event_conference_message_set_peer_public_key(Tox_Event_Conference_Message *_Nonnull conference_message, const uint8_t peer_public_key[TOX_PUBLIC_KEY_SIZE])
+{
+    assert(conference_message != nullptr);
+    memcpy(conference_message->peer_public_key, peer_public_key, TOX_PUBLIC_KEY_SIZE);
+    return true;
+}
+const uint8_t *tox_event_conference_message_get_peer_public_key(const Tox_Event_Conference_Message *conference_message)
+{
+    assert(conference_message != nullptr);
+    return conference_message->peer_public_key;
 }
 
 static void tox_event_conference_message_set_type(Tox_Event_Conference_Message *_Nonnull conference_message, Tox_Message_Type type)
@@ -124,9 +150,11 @@ static void tox_event_conference_message_destruct(Tox_Event_Conference_Message *
 bool tox_event_conference_message_pack(
     const Tox_Event_Conference_Message *event, Bin_Pack *bp)
 {
-    return bin_pack_array(bp, 4)
+    return bin_pack_array(bp, 6)
            && bin_pack_u32(bp, event->conference_number)
+           && bin_pack_bin(bp, event->conference_id, TOX_CONFERENCE_ID_SIZE)
            && bin_pack_u32(bp, event->peer_number)
+           && bin_pack_bin(bp, event->peer_public_key, TOX_PUBLIC_KEY_SIZE)
            && tox_message_type_pack(event->type, bp)
            && bin_pack_bin(bp, event->message, event->message_length);
 }
@@ -134,12 +162,14 @@ bool tox_event_conference_message_pack(
 static bool tox_event_conference_message_unpack_into(Tox_Event_Conference_Message *_Nonnull event, Bin_Unpack *_Nonnull bu)
 {
     assert(event != nullptr);
-    if (!bin_unpack_array_fixed(bu, 4, nullptr)) {
+    if (!bin_unpack_array_fixed(bu, 6, nullptr)) {
         return false;
     }
 
     return bin_unpack_u32(bu, &event->conference_number)
+           && bin_unpack_bin_fixed(bu, event->conference_id, TOX_CONFERENCE_ID_SIZE)
            && bin_unpack_u32(bu, &event->peer_number)
+           && bin_unpack_bin_fixed(bu, event->peer_public_key, TOX_PUBLIC_KEY_SIZE)
            && tox_message_type_unpack(&event->type, bu)
            && bin_unpack_bin(bu, &event->message, &event->message_length);
 }
@@ -215,7 +245,9 @@ bool tox_event_conference_message_unpack(
 
 void tox_events_handle_conference_message(
     uint32_t conference_number,
+    const uint8_t *conference_id,
     uint32_t peer_number,
+    const uint8_t *peer_public_key,
     Tox_Message_Type type,
     const uint8_t *message, size_t length,
     Tox_Events_State *state)
@@ -228,7 +260,9 @@ void tox_events_handle_conference_message(
     }
 
     tox_event_conference_message_set_conference_number(conference_message, conference_number);
+    tox_event_conference_message_set_conference_id(conference_message, conference_id);
     tox_event_conference_message_set_peer_number(conference_message, peer_number);
+    tox_event_conference_message_set_peer_public_key(conference_message, peer_public_key);
     tox_event_conference_message_set_type(conference_message, type);
     if (!tox_event_conference_message_set_message(conference_message, state->mem, message, length)) {
         tox_event_conference_message_free(conference_message, state->mem);
