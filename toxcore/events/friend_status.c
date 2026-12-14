@@ -5,6 +5,7 @@
 #include "events_alloc.h"
 
 #include <assert.h>
+#include <string.h>
 
 #include "../attributes.h"
 #include "../bin_pack.h"
@@ -27,6 +28,7 @@
 
 struct Tox_Event_Friend_Status {
     uint32_t friend_number;
+    uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE];
     Tox_User_Status status;
 };
 
@@ -39,6 +41,18 @@ uint32_t tox_event_friend_status_get_friend_number(const Tox_Event_Friend_Status
 {
     assert(friend_status != nullptr);
     return friend_status->friend_number;
+}
+
+static bool tox_event_friend_status_set_friend_public_key(Tox_Event_Friend_Status *_Nonnull friend_status, const uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE])
+{
+    assert(friend_status != nullptr);
+    memcpy(friend_status->friend_public_key, friend_public_key, TOX_PUBLIC_KEY_SIZE);
+    return true;
+}
+const uint8_t *tox_event_friend_status_get_friend_public_key(const Tox_Event_Friend_Status *friend_status)
+{
+    assert(friend_status != nullptr);
+    return friend_status->friend_public_key;
 }
 
 static void tox_event_friend_status_set_status(Tox_Event_Friend_Status *_Nonnull friend_status, Tox_User_Status status)
@@ -66,19 +80,21 @@ static void tox_event_friend_status_destruct(Tox_Event_Friend_Status *_Nonnull f
 bool tox_event_friend_status_pack(
     const Tox_Event_Friend_Status *event, Bin_Pack *bp)
 {
-    return bin_pack_array(bp, 2)
+    return bin_pack_array(bp, 3)
            && bin_pack_u32(bp, event->friend_number)
+           && bin_pack_bin(bp, event->friend_public_key, TOX_PUBLIC_KEY_SIZE)
            && tox_user_status_pack(event->status, bp);
 }
 
 static bool tox_event_friend_status_unpack_into(Tox_Event_Friend_Status *_Nonnull event, Bin_Unpack *_Nonnull bu)
 {
     assert(event != nullptr);
-    if (!bin_unpack_array_fixed(bu, 2, nullptr)) {
+    if (!bin_unpack_array_fixed(bu, 3, nullptr)) {
         return false;
     }
 
     return bin_unpack_u32(bu, &event->friend_number)
+           && bin_unpack_bin_fixed(bu, event->friend_public_key, TOX_PUBLIC_KEY_SIZE)
            && tox_user_status_unpack(&event->status, bu);
 }
 
@@ -153,6 +169,7 @@ bool tox_event_friend_status_unpack(
 
 void tox_events_handle_friend_status(
     uint32_t friend_number,
+    const uint8_t *friend_public_key,
     Tox_User_Status status,
     Tox_Events_State *state)
 {
@@ -164,6 +181,7 @@ void tox_events_handle_friend_status(
     }
 
     tox_event_friend_status_set_friend_number(friend_status, friend_number);
+    tox_event_friend_status_set_friend_public_key(friend_status, friend_public_key);
     tox_event_friend_status_set_status(friend_status, status);
 
     tox_events_add_friend_status(tox_events_alloc(state), friend_status);

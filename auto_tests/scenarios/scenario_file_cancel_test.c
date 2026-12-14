@@ -4,6 +4,7 @@
 #include <string.h>
 
 typedef struct {
+    Tox_File_Serial file_serial;
     bool cancelled;
 } AliceState;
 
@@ -13,6 +14,8 @@ static void on_file_recv_control(const Tox_Event_File_Recv_Control *event, void 
     AliceState *state = (AliceState *)tox_node_get_script_ctx(self);
 
     if (tox_event_file_recv_control_get_control(event) == TOX_FILE_CONTROL_CANCEL) {
+        // At this point toxcore no longer knows the file. Check the serial the event recorded.
+        ck_assert(tox_event_file_recv_control_get_file_serial(event) == state->file_serial);
         state->cancelled = true;
         tox_node_log(self, "Bob cancelled the file transfer.");
     }
@@ -20,14 +23,16 @@ static void on_file_recv_control(const Tox_Event_File_Recv_Control *event, void 
 
 static void alice_script(ToxNode *self, void *ctx)
 {
-    const AliceState *state = (const AliceState *)ctx;
+    AliceState *state = (AliceState *)ctx;
     tox_events_callback_file_recv_control(tox_node_get_dispatch(self), on_file_recv_control);
 
     tox_node_wait_for_self_connected(self);
     tox_node_wait_for_friend_connected(self, 0);
 
     Tox *tox = tox_node_get_tox(self);
-    tox_file_send(tox, 0, TOX_FILE_KIND_DATA, 1000, nullptr, (const uint8_t *)"test.txt", 8, nullptr);
+    const uint32_t file_number = tox_file_send(tox, 0, TOX_FILE_KIND_DATA, 1000, nullptr, (const uint8_t *)"test.txt", 8, nullptr);
+    state->file_serial = tox_file_get_serial(tox, 0, file_number, nullptr);
+    ck_assert(state->file_serial != 0);
 
     WAIT_UNTIL(state->cancelled);
     tox_node_log(self, "File cancellation verified from Alice side.");
@@ -58,7 +63,7 @@ int main(int argc, char *argv[])
 {
     ToxScenario *s = tox_scenario_new(argc, argv, 60000);
 
-    AliceState alice_state = {false};
+    AliceState alice_state = {0, false};
 
     tox_scenario_add_node(s, "Alice", alice_script, &alice_state, sizeof(AliceState));
     tox_scenario_add_node(s, "Bob", bob_script, nullptr, 0);

@@ -26,7 +26,9 @@
 
 struct Tox_Event_File_Recv {
     uint32_t friend_number;
+    uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE];
     uint32_t file_number;
+    uint64_t file_serial;
     uint32_t kind;
     uint64_t file_size;
     uint8_t *_Nullable filename;
@@ -44,6 +46,18 @@ uint32_t tox_event_file_recv_get_friend_number(const Tox_Event_File_Recv *file_r
     return file_recv->friend_number;
 }
 
+static bool tox_event_file_recv_set_friend_public_key(Tox_Event_File_Recv *_Nonnull file_recv, const uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE])
+{
+    assert(file_recv != nullptr);
+    memcpy(file_recv->friend_public_key, friend_public_key, TOX_PUBLIC_KEY_SIZE);
+    return true;
+}
+const uint8_t *tox_event_file_recv_get_friend_public_key(const Tox_Event_File_Recv *file_recv)
+{
+    assert(file_recv != nullptr);
+    return file_recv->friend_public_key;
+}
+
 static void tox_event_file_recv_set_file_number(Tox_Event_File_Recv *_Nonnull file_recv, uint32_t file_number)
 {
     assert(file_recv != nullptr);
@@ -53,6 +67,17 @@ uint32_t tox_event_file_recv_get_file_number(const Tox_Event_File_Recv *file_rec
 {
     assert(file_recv != nullptr);
     return file_recv->file_number;
+}
+
+static void tox_event_file_recv_set_file_serial(Tox_Event_File_Recv *_Nonnull file_recv, uint64_t file_serial)
+{
+    assert(file_recv != nullptr);
+    file_recv->file_serial = file_serial;
+}
+uint64_t tox_event_file_recv_get_file_serial(const Tox_Event_File_Recv *file_recv)
+{
+    assert(file_recv != nullptr);
+    return file_recv->file_serial;
 }
 
 static void tox_event_file_recv_set_kind(Tox_Event_File_Recv *_Nonnull file_recv, uint32_t kind)
@@ -134,9 +159,11 @@ static void tox_event_file_recv_destruct(Tox_Event_File_Recv *_Nonnull file_recv
 bool tox_event_file_recv_pack(
     const Tox_Event_File_Recv *event, Bin_Pack *bp)
 {
-    return bin_pack_array(bp, 5)
+    return bin_pack_array(bp, 7)
            && bin_pack_u32(bp, event->friend_number)
+           && bin_pack_bin(bp, event->friend_public_key, TOX_PUBLIC_KEY_SIZE)
            && bin_pack_u32(bp, event->file_number)
+           && bin_pack_u64(bp, event->file_serial)
            && bin_pack_u32(bp, event->kind)
            && bin_pack_u64(bp, event->file_size)
            && bin_pack_bin(bp, event->filename, event->filename_length);
@@ -145,12 +172,14 @@ bool tox_event_file_recv_pack(
 static bool tox_event_file_recv_unpack_into(Tox_Event_File_Recv *_Nonnull event, Bin_Unpack *_Nonnull bu)
 {
     assert(event != nullptr);
-    if (!bin_unpack_array_fixed(bu, 5, nullptr)) {
+    if (!bin_unpack_array_fixed(bu, 7, nullptr)) {
         return false;
     }
 
     return bin_unpack_u32(bu, &event->friend_number)
+           && bin_unpack_bin_fixed(bu, event->friend_public_key, TOX_PUBLIC_KEY_SIZE)
            && bin_unpack_u32(bu, &event->file_number)
+           && bin_unpack_u64(bu, &event->file_serial)
            && bin_unpack_u32(bu, &event->kind)
            && bin_unpack_u64(bu, &event->file_size)
            && bin_unpack_bin(bu, &event->filename, &event->filename_length);
@@ -227,7 +256,9 @@ bool tox_event_file_recv_unpack(
 
 void tox_events_handle_file_recv(
     uint32_t friend_number,
+    const uint8_t *friend_public_key,
     uint32_t file_number,
+    uint64_t file_serial,
     uint32_t kind,
     uint64_t file_size,
     const uint8_t *filename, size_t filename_length,
@@ -241,7 +272,9 @@ void tox_events_handle_file_recv(
     }
 
     tox_event_file_recv_set_friend_number(file_recv, friend_number);
+    tox_event_file_recv_set_friend_public_key(file_recv, friend_public_key);
     tox_event_file_recv_set_file_number(file_recv, file_number);
+    tox_event_file_recv_set_file_serial(file_recv, file_serial);
     tox_event_file_recv_set_kind(file_recv, kind);
     tox_event_file_recv_set_file_size(file_recv, file_size);
     if (!tox_event_file_recv_set_filename(file_recv, state->mem, filename, filename_length)) {

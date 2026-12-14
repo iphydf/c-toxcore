@@ -5,6 +5,7 @@
 #include "events_alloc.h"
 
 #include <assert.h>
+#include <string.h>
 
 #include "../attributes.h"
 #include "../bin_pack.h"
@@ -25,6 +26,7 @@
 
 struct Tox_Event_Conference_Peer_List_Changed {
     uint32_t conference_number;
+    uint8_t conference_id[TOX_CONFERENCE_ID_SIZE];
 };
 
 static void tox_event_conference_peer_list_changed_set_conference_number(Tox_Event_Conference_Peer_List_Changed *_Nonnull conference_peer_list_changed, uint32_t conference_number)
@@ -36,6 +38,18 @@ uint32_t tox_event_conference_peer_list_changed_get_conference_number(const Tox_
 {
     assert(conference_peer_list_changed != nullptr);
     return conference_peer_list_changed->conference_number;
+}
+
+static bool tox_event_conference_peer_list_changed_set_conference_id(Tox_Event_Conference_Peer_List_Changed *_Nonnull conference_peer_list_changed, const uint8_t conference_id[TOX_CONFERENCE_ID_SIZE])
+{
+    assert(conference_peer_list_changed != nullptr);
+    memcpy(conference_peer_list_changed->conference_id, conference_id, TOX_CONFERENCE_ID_SIZE);
+    return true;
+}
+const uint8_t *tox_event_conference_peer_list_changed_get_conference_id(const Tox_Event_Conference_Peer_List_Changed *conference_peer_list_changed)
+{
+    assert(conference_peer_list_changed != nullptr);
+    return conference_peer_list_changed->conference_id;
 }
 
 static void tox_event_conference_peer_list_changed_construct(Tox_Event_Conference_Peer_List_Changed *_Nonnull conference_peer_list_changed)
@@ -52,13 +66,20 @@ static void tox_event_conference_peer_list_changed_destruct(Tox_Event_Conference
 bool tox_event_conference_peer_list_changed_pack(
     const Tox_Event_Conference_Peer_List_Changed *event, Bin_Pack *bp)
 {
-    return bin_pack_u32(bp, event->conference_number);
+    return bin_pack_array(bp, 2)
+           && bin_pack_u32(bp, event->conference_number)
+           && bin_pack_bin(bp, event->conference_id, TOX_CONFERENCE_ID_SIZE);
 }
 
 static bool tox_event_conference_peer_list_changed_unpack_into(Tox_Event_Conference_Peer_List_Changed *_Nonnull event, Bin_Unpack *_Nonnull bu)
 {
     assert(event != nullptr);
-    return bin_unpack_u32(bu, &event->conference_number);
+    if (!bin_unpack_array_fixed(bu, 2, nullptr)) {
+        return false;
+    }
+
+    return bin_unpack_u32(bu, &event->conference_number)
+           && bin_unpack_bin_fixed(bu, event->conference_id, TOX_CONFERENCE_ID_SIZE);
 }
 
 /*****************************************************
@@ -132,6 +153,7 @@ bool tox_event_conference_peer_list_changed_unpack(
 
 void tox_events_handle_conference_peer_list_changed(
     uint32_t conference_number,
+    const uint8_t *conference_id,
     Tox_Events_State *state)
 {
     Tox_Event_Conference_Peer_List_Changed *conference_peer_list_changed = tox_event_conference_peer_list_changed_new(state->mem);
@@ -142,6 +164,7 @@ void tox_events_handle_conference_peer_list_changed(
     }
 
     tox_event_conference_peer_list_changed_set_conference_number(conference_peer_list_changed, conference_number);
+    tox_event_conference_peer_list_changed_set_conference_id(conference_peer_list_changed, conference_id);
 
     tox_events_add_conference_peer_list_changed(tox_events_alloc(state), conference_peer_list_changed);
 }

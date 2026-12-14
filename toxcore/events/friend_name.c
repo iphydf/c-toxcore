@@ -26,6 +26,7 @@
 
 struct Tox_Event_Friend_Name {
     uint32_t friend_number;
+    uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE];
     uint8_t *_Nullable name;
     uint32_t name_length;
 };
@@ -39,6 +40,18 @@ uint32_t tox_event_friend_name_get_friend_number(const Tox_Event_Friend_Name *fr
 {
     assert(friend_name != nullptr);
     return friend_name->friend_number;
+}
+
+static bool tox_event_friend_name_set_friend_public_key(Tox_Event_Friend_Name *_Nonnull friend_name, const uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE])
+{
+    assert(friend_name != nullptr);
+    memcpy(friend_name->friend_public_key, friend_public_key, TOX_PUBLIC_KEY_SIZE);
+    return true;
+}
+const uint8_t *tox_event_friend_name_get_friend_public_key(const Tox_Event_Friend_Name *friend_name)
+{
+    assert(friend_name != nullptr);
+    return friend_name->friend_public_key;
 }
 
 static bool tox_event_friend_name_set_name(Tox_Event_Friend_Name *_Nonnull friend_name,
@@ -98,19 +111,21 @@ static void tox_event_friend_name_destruct(Tox_Event_Friend_Name *_Nonnull frien
 bool tox_event_friend_name_pack(
     const Tox_Event_Friend_Name *event, Bin_Pack *bp)
 {
-    return bin_pack_array(bp, 2)
+    return bin_pack_array(bp, 3)
            && bin_pack_u32(bp, event->friend_number)
+           && bin_pack_bin(bp, event->friend_public_key, TOX_PUBLIC_KEY_SIZE)
            && bin_pack_bin(bp, event->name, event->name_length);
 }
 
 static bool tox_event_friend_name_unpack_into(Tox_Event_Friend_Name *_Nonnull event, Bin_Unpack *_Nonnull bu)
 {
     assert(event != nullptr);
-    if (!bin_unpack_array_fixed(bu, 2, nullptr)) {
+    if (!bin_unpack_array_fixed(bu, 3, nullptr)) {
         return false;
     }
 
     return bin_unpack_u32(bu, &event->friend_number)
+           && bin_unpack_bin_fixed(bu, event->friend_public_key, TOX_PUBLIC_KEY_SIZE)
            && bin_unpack_bin(bu, &event->name, &event->name_length);
 }
 
@@ -185,6 +200,7 @@ bool tox_event_friend_name_unpack(
 
 void tox_events_handle_friend_name(
     uint32_t friend_number,
+    const uint8_t *friend_public_key,
     const uint8_t *name, size_t length,
     Tox_Events_State *state)
 {
@@ -196,6 +212,7 @@ void tox_events_handle_friend_name(
     }
 
     tox_event_friend_name_set_friend_number(friend_name, friend_number);
+    tox_event_friend_name_set_friend_public_key(friend_name, friend_public_key);
     if (!tox_event_friend_name_set_name(friend_name, state->mem, name, length)) {
         tox_event_friend_name_free(friend_name, state->mem);
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;

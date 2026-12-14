@@ -26,6 +26,7 @@
 
 struct Tox_Event_Group_Password {
     uint32_t group_number;
+    uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE];
     uint8_t *_Nullable password;
     uint32_t password_length;
 };
@@ -39,6 +40,18 @@ uint32_t tox_event_group_password_get_group_number(const Tox_Event_Group_Passwor
 {
     assert(group_password != nullptr);
     return group_password->group_number;
+}
+
+static bool tox_event_group_password_set_group_chat_id(Tox_Event_Group_Password *_Nonnull group_password, const uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE])
+{
+    assert(group_password != nullptr);
+    memcpy(group_password->group_chat_id, group_chat_id, TOX_GROUP_CHAT_ID_SIZE);
+    return true;
+}
+const uint8_t *tox_event_group_password_get_group_chat_id(const Tox_Event_Group_Password *group_password)
+{
+    assert(group_password != nullptr);
+    return group_password->group_chat_id;
 }
 
 static bool tox_event_group_password_set_password(Tox_Event_Group_Password *_Nonnull group_password,
@@ -98,19 +111,21 @@ static void tox_event_group_password_destruct(Tox_Event_Group_Password *_Nonnull
 bool tox_event_group_password_pack(
     const Tox_Event_Group_Password *event, Bin_Pack *bp)
 {
-    return bin_pack_array(bp, 2)
+    return bin_pack_array(bp, 3)
            && bin_pack_u32(bp, event->group_number)
+           && bin_pack_bin(bp, event->group_chat_id, TOX_GROUP_CHAT_ID_SIZE)
            && bin_pack_bin(bp, event->password, event->password_length);
 }
 
 static bool tox_event_group_password_unpack_into(Tox_Event_Group_Password *_Nonnull event, Bin_Unpack *_Nonnull bu)
 {
     assert(event != nullptr);
-    if (!bin_unpack_array_fixed(bu, 2, nullptr)) {
+    if (!bin_unpack_array_fixed(bu, 3, nullptr)) {
         return false;
     }
 
     return bin_unpack_u32(bu, &event->group_number)
+           && bin_unpack_bin_fixed(bu, event->group_chat_id, TOX_GROUP_CHAT_ID_SIZE)
            && bin_unpack_bin(bu, &event->password, &event->password_length);
 }
 
@@ -185,6 +200,7 @@ bool tox_event_group_password_unpack(
 
 void tox_events_handle_group_password(
     uint32_t group_number,
+    const uint8_t *group_chat_id,
     const uint8_t *password, size_t password_length,
     Tox_Events_State *state)
 {
@@ -196,6 +212,7 @@ void tox_events_handle_group_password(
     }
 
     tox_event_group_password_set_group_number(group_password, group_number);
+    tox_event_group_password_set_group_chat_id(group_password, group_chat_id);
     if (!tox_event_group_password_set_password(group_password, state->mem, password, password_length)) {
         tox_event_group_password_free(group_password, state->mem);
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
