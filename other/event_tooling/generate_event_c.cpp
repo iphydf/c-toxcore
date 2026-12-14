@@ -32,6 +32,7 @@ struct EventTypeTrivial {
     std::string type; // eg uint32_t
     std::string name; // eg friend_number
     std::string cb_type = "";
+    bool callback_arg = true; // false for the key of a number, which only the event has
 };
 
 struct EventTypeByteRange {
@@ -47,7 +48,19 @@ struct EventTypeByteRange {
 struct EventTypeByteArray {
     std::string name; // eg public_key
     std::string length_constant; // eg TOX_PUBLIC_KEY_SIZE;
+    bool callback_arg = true; // false for the key of a number, which only the event has
 };
+
+// The key for a friend, file, conference, group or peer number. We record it
+// with the event but don't pass it to callbacks.
+EventTypeByteArray event_key(const std::string& name, const std::string& length_constant) {
+    return EventTypeByteArray{name, length_constant, false};
+}
+
+// The key for a file number, which is the serial: a number too.
+EventTypeTrivial event_key_number(const std::string& type, const std::string& name) {
+    return EventTypeTrivial{type, name, "", false};
+}
 
 using EventType = std::variant<EventTypeTrivial, EventTypeByteRange, EventTypeByteArray>;
 
@@ -658,6 +671,12 @@ void generate_event_impl(const std::string& event_name, const std::vector<EventT
         f << "    callback(tox, ";
         bool first_arg = true;
         for (const auto& t : event_types) {
+            if (const auto *a = std::get_if<EventTypeByteArray>(&t); a != nullptr && !a->callback_arg) {
+                continue;
+            }
+            if (const auto *a = std::get_if<EventTypeTrivial>(&t); a != nullptr && !a->callback_arg) {
+                continue;
+            }
             if (!first_arg) f << ", ";
             std::visit(
                 overloaded{
@@ -745,12 +764,14 @@ int main(int argc, char** argv) {
             "Conference_Connected",
             {
                 EventTypeTrivial{"uint32_t", "conference_number"},
+                event_key("conference_id", "TOX_CONFERENCE_ID_SIZE"),
             }
         },
         {
             "Conference_Invite",
             {
                 EventTypeTrivial{"uint32_t", "friend_number"},
+                event_key("friend_public_key", "TOX_PUBLIC_KEY_SIZE"),
                 EventTypeTrivial{"Tox_Conference_Type", "type"},
                 EventTypeByteRange{"cookie", "cookie_length", "length"}, // the latter two are ideally the same
             }
@@ -759,7 +780,9 @@ int main(int argc, char** argv) {
             "Conference_Message",
             {
                 EventTypeTrivial{"uint32_t", "conference_number"},
+                event_key("conference_id", "TOX_CONFERENCE_ID_SIZE"),
                 EventTypeTrivial{"uint32_t", "peer_number"},
+                event_key("peer_public_key", "TOX_PUBLIC_KEY_SIZE"),
                 EventTypeTrivial{"Tox_Message_Type", "type"},
                 EventTypeByteRange{"message", "message_length", "length"}, // the latter two are ideally the same
             }
@@ -768,13 +791,16 @@ int main(int argc, char** argv) {
             "Conference_Peer_List_Changed",
             {
                 EventTypeTrivial{"uint32_t", "conference_number"},
+                event_key("conference_id", "TOX_CONFERENCE_ID_SIZE"),
             }
         },
         {
             "Conference_Peer_Name",
             {
                 EventTypeTrivial{"uint32_t", "conference_number"},
+                event_key("conference_id", "TOX_CONFERENCE_ID_SIZE"),
                 EventTypeTrivial{"uint32_t", "peer_number"},
+                event_key("peer_public_key", "TOX_PUBLIC_KEY_SIZE"),
                 EventTypeByteRange{"name", "name_length", "length"}, // the latter two are ideally the same
             }
         },
@@ -782,7 +808,9 @@ int main(int argc, char** argv) {
             "Conference_Title",
             {
                 EventTypeTrivial{"uint32_t", "conference_number"},
+                event_key("conference_id", "TOX_CONFERENCE_ID_SIZE"),
                 EventTypeTrivial{"uint32_t", "peer_number"},
+                event_key("peer_public_key", "TOX_PUBLIC_KEY_SIZE"),
                 EventTypeByteRange{"title", "title_length", "length"}, // the latter two are ideally the same
             }
         },
@@ -790,7 +818,9 @@ int main(int argc, char** argv) {
             "File_Chunk_Request",
             {
                 EventTypeTrivial{"uint32_t", "friend_number"},
+                event_key("friend_public_key", "TOX_PUBLIC_KEY_SIZE"),
                 EventTypeTrivial{"uint32_t", "file_number"},
+                event_key_number("uint64_t", "file_serial"),
                 EventTypeTrivial{"uint64_t", "position"},
                 EventTypeTrivial{"uint16_t", "length", "size_t"},
             }
@@ -799,7 +829,9 @@ int main(int argc, char** argv) {
             "File_Recv",
             {
                 EventTypeTrivial{"uint32_t", "friend_number"},
+                event_key("friend_public_key", "TOX_PUBLIC_KEY_SIZE"),
                 EventTypeTrivial{"uint32_t", "file_number"},
+                event_key_number("uint64_t", "file_serial"),
                 EventTypeTrivial{"uint32_t", "kind"},
                 EventTypeTrivial{"uint64_t", "file_size"},
                 EventTypeByteRange{"filename", "filename_length", "filename_length"},
@@ -809,7 +841,9 @@ int main(int argc, char** argv) {
             "File_Recv_Chunk",
             {
                 EventTypeTrivial{"uint32_t", "friend_number"},
+                event_key("friend_public_key", "TOX_PUBLIC_KEY_SIZE"),
                 EventTypeTrivial{"uint32_t", "file_number"},
+                event_key_number("uint64_t", "file_serial"),
                 EventTypeTrivial{"uint64_t", "position"},
                 EventTypeByteRange{"data", "data_length", "length"}, // the latter two are ideally the same
             }
@@ -818,7 +852,9 @@ int main(int argc, char** argv) {
             "File_Recv_Control",
             {
                 EventTypeTrivial{"uint32_t", "friend_number"},
+                event_key("friend_public_key", "TOX_PUBLIC_KEY_SIZE"),
                 EventTypeTrivial{"uint32_t", "file_number"},
+                event_key_number("uint64_t", "file_serial"),
                 EventTypeTrivial{"Tox_File_Control", "control"},
             }
         },
@@ -827,6 +863,7 @@ int main(int argc, char** argv) {
             "Friend_Connection_Status",
             {
                 EventTypeTrivial{"uint32_t", "friend_number"},
+                event_key("friend_public_key", "TOX_PUBLIC_KEY_SIZE"),
                 EventTypeTrivial{"Tox_Connection", "connection_status"},
             }
         },
@@ -834,6 +871,7 @@ int main(int argc, char** argv) {
             "Friend_Lossless_Packet",
             {
                 EventTypeTrivial{"uint32_t", "friend_number"},
+                event_key("friend_public_key", "TOX_PUBLIC_KEY_SIZE"),
                 EventTypeByteRange{"data", "data_length", "length"}, // the latter two are ideally the same
             }
         },
@@ -841,6 +879,7 @@ int main(int argc, char** argv) {
             "Friend_Lossy_Packet",
             {
                 EventTypeTrivial{"uint32_t", "friend_number"},
+                event_key("friend_public_key", "TOX_PUBLIC_KEY_SIZE"),
                 EventTypeByteRange{"data", "data_length", "length"}, // the latter two are ideally the same
             }
         },
@@ -848,6 +887,7 @@ int main(int argc, char** argv) {
             "Friend_Message",
             {
                 EventTypeTrivial{"uint32_t", "friend_number"},
+                event_key("friend_public_key", "TOX_PUBLIC_KEY_SIZE"),
                 EventTypeTrivial{"Tox_Message_Type", "type"},
                 EventTypeByteRange{"message", "message_length", "length"}, // the latter two are ideally the same
             }
@@ -856,6 +896,7 @@ int main(int argc, char** argv) {
             "Friend_Name",
             {
                 EventTypeTrivial{"uint32_t", "friend_number"},
+                event_key("friend_public_key", "TOX_PUBLIC_KEY_SIZE"),
                 EventTypeByteRange{"name", "name_length", "length"}, // the latter two are ideally the same
             }
         },
@@ -863,6 +904,7 @@ int main(int argc, char** argv) {
             "Friend_Read_Receipt",
             {
                 EventTypeTrivial{"uint32_t", "friend_number"},
+                event_key("friend_public_key", "TOX_PUBLIC_KEY_SIZE"),
                 EventTypeTrivial{"uint32_t", "message_id"},
             }
         },
@@ -877,6 +919,7 @@ int main(int argc, char** argv) {
             "Friend_Status",
             {
                 EventTypeTrivial{"uint32_t", "friend_number"},
+                event_key("friend_public_key", "TOX_PUBLIC_KEY_SIZE"),
                 EventTypeTrivial{"Tox_User_Status", "status"},
             }
         },
@@ -884,6 +927,7 @@ int main(int argc, char** argv) {
             "Friend_Status_Message",
             {
                 EventTypeTrivial{"uint32_t", "friend_number"},
+                event_key("friend_public_key", "TOX_PUBLIC_KEY_SIZE"),
                 EventTypeByteRange{"message", "message_length", "length"}, // the latter two are ideally the same
             }
         },
@@ -891,6 +935,7 @@ int main(int argc, char** argv) {
             "Friend_Typing",
             {
                 EventTypeTrivial{"uint32_t", "friend_number"},
+                event_key("friend_public_key", "TOX_PUBLIC_KEY_SIZE"),
                 EventTypeTrivial{"bool", "typing"},
             }
         },
@@ -906,7 +951,9 @@ int main(int argc, char** argv) {
             "Group_Peer_Name",
             {
                 EventTypeTrivial{"uint32_t", "group_number"},
+                event_key("group_chat_id", "TOX_GROUP_CHAT_ID_SIZE"),
                 EventTypeTrivial{"uint32_t", "peer_id"},
+                event_key("peer_public_key", "TOX_PUBLIC_KEY_SIZE"),
                 EventTypeByteRange{"name", "name_length", "name_length"},
             }
         },
@@ -914,7 +961,9 @@ int main(int argc, char** argv) {
             "Group_Peer_Status",
             {
                 EventTypeTrivial{"uint32_t", "group_number"},
+                event_key("group_chat_id", "TOX_GROUP_CHAT_ID_SIZE"),
                 EventTypeTrivial{"uint32_t", "peer_id"},
+                event_key("peer_public_key", "TOX_PUBLIC_KEY_SIZE"),
                 EventTypeTrivial{"Tox_User_Status", "status"},
             }
         },
@@ -922,7 +971,9 @@ int main(int argc, char** argv) {
             "Group_Topic",
             {
                 EventTypeTrivial{"uint32_t", "group_number"},
+                event_key("group_chat_id", "TOX_GROUP_CHAT_ID_SIZE"),
                 EventTypeTrivial{"uint32_t", "peer_id"},
+                event_key("peer_public_key", "TOX_PUBLIC_KEY_SIZE"),
                 EventTypeByteRange{"topic", "topic_length", "topic_length"},
             }
         },
@@ -930,6 +981,7 @@ int main(int argc, char** argv) {
             "Group_Privacy_State",
             {
                 EventTypeTrivial{"uint32_t", "group_number"},
+                event_key("group_chat_id", "TOX_GROUP_CHAT_ID_SIZE"),
                 EventTypeTrivial{"Tox_Group_Privacy_State", "privacy_state"},
             }
         },
@@ -937,6 +989,7 @@ int main(int argc, char** argv) {
             "Group_Voice_State",
             {
                 EventTypeTrivial{"uint32_t", "group_number"},
+                event_key("group_chat_id", "TOX_GROUP_CHAT_ID_SIZE"),
                 EventTypeTrivial{"Tox_Group_Voice_State", "voice_state"},
             }
         },
@@ -944,6 +997,7 @@ int main(int argc, char** argv) {
             "Group_Topic_Lock",
             {
                 EventTypeTrivial{"uint32_t", "group_number"},
+                event_key("group_chat_id", "TOX_GROUP_CHAT_ID_SIZE"),
                 EventTypeTrivial{"Tox_Group_Topic_Lock", "topic_lock"},
             }
         },
@@ -951,6 +1005,7 @@ int main(int argc, char** argv) {
             "Group_Peer_Limit",
             {
                 EventTypeTrivial{"uint32_t", "group_number"},
+                event_key("group_chat_id", "TOX_GROUP_CHAT_ID_SIZE"),
                 EventTypeTrivial{"uint32_t", "peer_limit"},
             }
         },
@@ -958,6 +1013,7 @@ int main(int argc, char** argv) {
             "Group_Password",
             {
                 EventTypeTrivial{"uint32_t", "group_number"},
+                event_key("group_chat_id", "TOX_GROUP_CHAT_ID_SIZE"),
                 EventTypeByteRange{"password", "password_length", "password_length"},
             }
         },
@@ -965,7 +1021,9 @@ int main(int argc, char** argv) {
             "Group_Message",
             {
                 EventTypeTrivial{"uint32_t", "group_number"},
+                event_key("group_chat_id", "TOX_GROUP_CHAT_ID_SIZE"),
                 EventTypeTrivial{"uint32_t", "peer_id"},
+                event_key("peer_public_key", "TOX_PUBLIC_KEY_SIZE"),
                 EventTypeTrivial{"Tox_Message_Type", "message_type"},
                 EventTypeByteRange{"message", "message_length", "message_length"},
                 EventTypeTrivial{"uint32_t", "message_id"},
@@ -975,7 +1033,9 @@ int main(int argc, char** argv) {
             "Group_Private_Message",
             {
                 EventTypeTrivial{"uint32_t", "group_number"},
+                event_key("group_chat_id", "TOX_GROUP_CHAT_ID_SIZE"),
                 EventTypeTrivial{"uint32_t", "peer_id"},
+                event_key("peer_public_key", "TOX_PUBLIC_KEY_SIZE"),
                 EventTypeTrivial{"Tox_Message_Type", "message_type"},
                 EventTypeByteRange{"message", "message_length", "message_length"},
                 EventTypeTrivial{"uint32_t", "message_id"},
@@ -985,7 +1045,9 @@ int main(int argc, char** argv) {
             "Group_Custom_Packet",
             {
                 EventTypeTrivial{"uint32_t", "group_number"},
+                event_key("group_chat_id", "TOX_GROUP_CHAT_ID_SIZE"),
                 EventTypeTrivial{"uint32_t", "peer_id"},
+                event_key("peer_public_key", "TOX_PUBLIC_KEY_SIZE"),
                 EventTypeByteRange{"data", "data_length", "data_length"},
             }
         },
@@ -993,7 +1055,9 @@ int main(int argc, char** argv) {
             "Group_Custom_Private_Packet",
             {
                 EventTypeTrivial{"uint32_t", "group_number"},
+                event_key("group_chat_id", "TOX_GROUP_CHAT_ID_SIZE"),
                 EventTypeTrivial{"uint32_t", "peer_id"},
+                event_key("peer_public_key", "TOX_PUBLIC_KEY_SIZE"),
                 EventTypeByteRange{"data", "data_length", "data_length"},
             }
         },
@@ -1001,6 +1065,7 @@ int main(int argc, char** argv) {
             "Group_Invite",
             {
                 EventTypeTrivial{"uint32_t", "friend_number"},
+                event_key("friend_public_key", "TOX_PUBLIC_KEY_SIZE"),
                 EventTypeByteRange{"invite_data", "invite_data_length", "invite_data_length"},
                 EventTypeByteRange{"group_name", "group_name_length", "group_name_length"},
             }
@@ -1009,14 +1074,18 @@ int main(int argc, char** argv) {
             "Group_Peer_Join",
             {
                 EventTypeTrivial{"uint32_t", "group_number"},
+                event_key("group_chat_id", "TOX_GROUP_CHAT_ID_SIZE"),
                 EventTypeTrivial{"uint32_t", "peer_id"},
+                event_key("peer_public_key", "TOX_PUBLIC_KEY_SIZE"),
             }
         },
         {
             "Group_Peer_Exit",
             {
                 EventTypeTrivial{"uint32_t", "group_number"},
+                event_key("group_chat_id", "TOX_GROUP_CHAT_ID_SIZE"),
                 EventTypeTrivial{"uint32_t", "peer_id"},
+                event_key("peer_public_key", "TOX_PUBLIC_KEY_SIZE"),
                 EventTypeTrivial{"Tox_Group_Exit_Type", "exit_type"},
                 EventTypeByteRange{"name", "name_length", "name_length"},
                 EventTypeByteRange{"part_message", "part_message_length", "part_message_length"},
@@ -1026,12 +1095,14 @@ int main(int argc, char** argv) {
             "Group_Self_Join",
             {
                 EventTypeTrivial{"uint32_t", "group_number"},
+                event_key("group_chat_id", "TOX_GROUP_CHAT_ID_SIZE"),
             }
         },
         {
             "Group_Join_Fail",
             {
                 EventTypeTrivial{"uint32_t", "group_number"},
+                event_key("group_chat_id", "TOX_GROUP_CHAT_ID_SIZE"),
                 EventTypeTrivial{"Tox_Group_Join_Fail", "fail_type"},
             }
         },
@@ -1039,8 +1110,11 @@ int main(int argc, char** argv) {
             "Group_Moderation",
             {
                 EventTypeTrivial{"uint32_t", "group_number"},
+                event_key("group_chat_id", "TOX_GROUP_CHAT_ID_SIZE"),
                 EventTypeTrivial{"uint32_t", "source_peer_id"},
+                event_key("source_peer_public_key", "TOX_PUBLIC_KEY_SIZE"),
                 EventTypeTrivial{"uint32_t", "target_peer_id"},
+                event_key("target_peer_public_key", "TOX_PUBLIC_KEY_SIZE"),
                 EventTypeTrivial{"Tox_Group_Mod_Event", "mod_type"},
             }
         },

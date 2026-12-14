@@ -8,7 +8,9 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <cstring>
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -756,6 +758,257 @@ TEST(Tox, OptionsCanBeSetToWhatTheyOwn)
     EXPECT_EQ(tox_options_get_savedata_data(options)[1], 7);
 
     tox_options_free(options);
+}
+
+TEST(Tox, GroupTopicEventHasZeroPublicKeyWhenSetterIsNotInPeerList)
+{
+    tox::test::Simulation sim{1};
+    const auto alice_node = sim.create_node();
+    const auto bob_node = sim.create_node();
+    const auto carol_node = sim.create_node();
+    const auto alice = alice_node->create_tox();
+    const auto bob = bob_node->create_tox();
+    const auto carol = carol_node->create_tox();
+
+    std::uint8_t alice_pk[TOX_PUBLIC_KEY_SIZE];
+    std::uint8_t bob_pk[TOX_PUBLIC_KEY_SIZE];
+    std::uint8_t carol_pk[TOX_PUBLIC_KEY_SIZE];
+    tox_self_get_public_key(alice.get(), alice_pk);
+    tox_self_get_public_key(bob.get(), bob_pk);
+    tox_self_get_public_key(carol.get(), carol_pk);
+
+    const std::uint32_t carol_friend_num
+        = tox_friend_add_norequest(alice.get(), carol_pk, nullptr);
+    const std::uint32_t bob_friend_num
+        = tox_friend_add_norequest(alice.get(), bob_pk, nullptr);
+    ASSERT_NE(carol_friend_num, UINT32_MAX);
+    ASSERT_NE(bob_friend_num, UINT32_MAX);
+    ASSERT_NE(tox_friend_add_norequest(carol.get(), alice_pk, nullptr), UINT32_MAX);
+    ASSERT_NE(tox_friend_add_norequest(bob.get(), alice_pk, nullptr), UINT32_MAX);
+
+    ASSERT_TRUE(tox::test::bootstrap(alice.get(), *carol_node, carol.get()));
+    ASSERT_TRUE(tox::test::bootstrap(carol.get(), *alice_node, alice.get()));
+    ASSERT_TRUE(tox::test::bootstrap(bob.get(), *alice_node, alice.get()));
+
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), nullptr);
+            tox_iterate(bob.get(), nullptr);
+            tox_iterate(carol.get(), nullptr);
+            return tox_friend_get_connection_status(alice.get(), carol_friend_num, nullptr)
+                != TOX_CONNECTION_NONE
+                && tox_friend_get_connection_status(carol.get(), 0, nullptr) != TOX_CONNECTION_NONE
+                && tox_friend_get_connection_status(alice.get(), bob_friend_num, nullptr)
+                != TOX_CONNECTION_NONE
+                && tox_friend_get_connection_status(bob.get(), 0, nullptr) != TOX_CONNECTION_NONE;
+        },
+        60000);
+    ASSERT_NE(tox_friend_get_connection_status(alice.get(), carol_friend_num, nullptr),
+        TOX_CONNECTION_NONE);
+    ASSERT_NE(
+        tox_friend_get_connection_status(alice.get(), bob_friend_num, nullptr), TOX_CONNECTION_NONE);
+
+    auto partition_carol = std::make_shared<bool>(false);
+    sim.net().add_filter([partition_carol, carol_ip = carol_node->ip](tox::test::Packet &p) {
+        if (*partition_carol && (ip_equal(&p.from.ip, &carol_ip) || ip_equal(&p.to.ip, &carol_ip))) {
+            return false;
+        }
+        return true;
+    });
+
+    const std::uint8_t group_name[] = "room";
+    const std::uint8_t alice_name[] = "alice";
+    const std::uint8_t carol_name[] = "carol";
+
+    Tox_Err_Group_New err_new;
+    const std::uint32_t alice_group = tox_group_new(alice.get(), TOX_GROUP_PRIVACY_STATE_PRIVATE,
+        group_name, sizeof(group_name) - 1, alice_name, sizeof(alice_name) - 1, &err_new);
+    ASSERT_EQ(err_new, TOX_ERR_GROUP_NEW_OK);
+    ASSERT_TRUE(
+        tox_group_set_topic_lock(alice.get(), alice_group, TOX_GROUP_TOPIC_LOCK_DISABLED, nullptr));
+
+    struct AliceState {
+        int joins = 0;
+        int exits = 0;
+        std::string topic;
+    } alice_state;
+    tox_callback_group_peer_join(alice.get(), [](Tox *, std::uint32_t, std::uint32_t, void *ud) {
+        ++static_cast<AliceState *>(ud)->joins;
+    });
+    tox_callback_group_peer_exit(alice.get(),
+        [](Tox *, std::uint32_t, std::uint32_t, Tox_Group_Exit_Type, const std::uint8_t *,
+            std::size_t, const std::uint8_t *, std::size_t,
+            void *ud) { ++static_cast<AliceState *>(ud)->exits; });
+    tox_callback_group_topic(alice.get(),
+        [](Tox *, std::uint32_t, std::uint32_t, const std::uint8_t *topic, std::size_t length,
+            void *ud) {
+            static_cast<AliceState *>(ud)->topic.assign(
+                reinterpret_cast<const char *>(topic), length);
+        });
+
+    // Carol uses the events API so we can inspect Tox_Event_Group_Topic's peer public key directly.
+    tox_events_init(carol.get());
+
+    std::uint32_t carol_group = UINT32_MAX;
+    bool carol_joined = false;
+    int carol_peer_exits = 0;
+    std::string last_topic;
+    std::array<std::uint8_t, TOX_PUBLIC_KEY_SIZE> last_topic_pk{};
+    int topic_events = 0;
+
+    const auto pump_carol = [&]() {
+        Tox_Events *events = tox_events_iterate(carol.get(), nullptr, nullptr);
+        if (events == nullptr) {
+            return;
+        }
+        const std::uint32_t count = tox_events_get_size(events);
+        for (std::uint32_t i = 0; i < count; ++i) {
+            const Tox_Event *ev = tox_events_get(events, i);
+            if (const Tox_Event_Group_Invite *inv = tox_event_get_group_invite(ev)) {
+                Tox_Err_Group_Invite_Accept err;
+                carol_group = tox_group_invite_accept(carol.get(),
+                    tox_event_group_invite_get_friend_number(inv),
+                    tox_event_group_invite_get_invite_data(inv),
+                    tox_event_group_invite_get_invite_data_length(inv), carol_name,
+                    sizeof(carol_name) - 1, nullptr, 0, &err);
+                EXPECT_EQ(err, TOX_ERR_GROUP_INVITE_ACCEPT_OK);
+            } else if (tox_event_get_group_self_join(ev) != nullptr) {
+                carol_joined = true;
+            } else if (tox_event_get_group_peer_exit(ev) != nullptr) {
+                ++carol_peer_exits;
+            } else if (const Tox_Event_Group_Topic *t = tox_event_get_group_topic(ev)) {
+                ++topic_events;
+                const std::uint8_t *bytes = tox_event_group_topic_get_topic(t);
+                const std::uint32_t len = tox_event_group_topic_get_topic_length(t);
+                last_topic.assign(reinterpret_cast<const char *>(bytes), len);
+                std::memcpy(last_topic_pk.data(), tox_event_group_topic_get_peer_public_key(t),
+                    last_topic_pk.size());
+            }
+        }
+        tox_events_free(events);
+    };
+
+    // Carol joins Alice first while there is no topic, so Carol enters CS_CONNECTED.
+    ASSERT_TRUE(tox_group_invite_friend(alice.get(), alice_group, carol_friend_num, nullptr));
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), &alice_state);
+            tox_iterate(bob.get(), nullptr);
+            pump_carol();
+            return alice_state.joins >= 1 && carol_joined;
+        },
+        30000);
+    ASSERT_GE(alice_state.joins, 1);
+    ASSERT_TRUE(carol_joined);
+    ASSERT_NE(carol_group, UINT32_MAX);
+
+    // Partition Carol until Alice and Carol drop each other from their peer lists.
+    *partition_carol = true;
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), &alice_state);
+            tox_iterate(bob.get(), nullptr);
+            pump_carol();
+            return alice_state.exits >= 1 && carol_peer_exits >= 1;
+        },
+        120000);
+    ASSERT_GE(alice_state.exits, 1);
+    ASSERT_GE(carol_peer_exits, 1);
+
+    // While Carol is partitioned, Bob joins Alice, sets the topic, and leaves.
+
+    struct BobState {
+        std::uint32_t group = UINT32_MAX;
+        bool joined = false;
+    } bob_state;
+    tox_callback_group_invite(bob.get(),
+        [](Tox *tox, std::uint32_t friend_number, const std::uint8_t *invite_data,
+            std::size_t length, const std::uint8_t *, std::size_t, void *ud) {
+            const std::uint8_t name[] = "bob";
+            Tox_Err_Group_Invite_Accept err;
+            static_cast<BobState *>(ud)->group = tox_group_invite_accept(
+                tox, friend_number, invite_data, length, name, sizeof(name) - 1, nullptr, 0, &err);
+            EXPECT_EQ(err, TOX_ERR_GROUP_INVITE_ACCEPT_OK);
+        });
+    tox_callback_group_self_join(bob.get(),
+        [](Tox *, std::uint32_t, void *ud) { static_cast<BobState *>(ud)->joined = true; });
+
+    ASSERT_TRUE(tox_group_invite_friend(alice.get(), alice_group, bob_friend_num, nullptr));
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), &alice_state);
+            tox_iterate(bob.get(), &bob_state);
+            return alice_state.joins >= 2 && bob_state.joined;
+        },
+        30000);
+    ASSERT_GE(alice_state.joins, 2);
+    ASSERT_TRUE(bob_state.joined);
+
+    const std::uint8_t bob_topic[] = "set by bob";
+    Tox_Err_Group_Topic_Set err_topic;
+    ASSERT_TRUE(tox_group_set_topic(
+        bob.get(), bob_state.group, bob_topic, sizeof(bob_topic) - 1, &err_topic));
+    ASSERT_EQ(err_topic, TOX_ERR_GROUP_TOPIC_SET_OK);
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), &alice_state);
+            tox_iterate(bob.get(), &bob_state);
+            return alice_state.topic == "set by bob";
+        },
+        30000);
+    ASSERT_EQ(alice_state.topic, "set by bob");
+
+    ASSERT_TRUE(tox_group_leave(bob.get(), bob_state.group, nullptr, 0, nullptr));
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), &alice_state);
+            tox_iterate(bob.get(), &bob_state);
+            return alice_state.exits >= 2;
+        },
+        30000);
+    ASSERT_GE(alice_state.exits, 2);
+
+    // Heal the partition: Carol reconnects to Alice and receives Bob's topic even though Bob
+    // is not in Carol's peer list. The event must report an all-zero key, not Carol's own key.
+    *partition_carol = false;
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), &alice_state);
+            pump_carol();
+            return topic_events >= 1;
+        },
+        120000);
+    ASSERT_EQ(topic_events, 1);
+    EXPECT_EQ(last_topic, "set by bob");
+
+    std::array<std::uint8_t, TOX_PUBLIC_KEY_SIZE> carol_group_pk{};
+    ASSERT_TRUE(
+        tox_group_self_get_public_key(carol.get(), carol_group, carol_group_pk.data(), nullptr));
+    const std::array<std::uint8_t, TOX_PUBLIC_KEY_SIZE> zero_pk{};
+    ASSERT_NE(carol_group_pk, zero_pk);
+    EXPECT_NE(last_topic_pk, carol_group_pk);
+    EXPECT_EQ(last_topic_pk, zero_pk);
+
+    // When a peer in Carol's peer list (Alice) changes the topic, the event carries Alice's key.
+    const std::uint8_t alice_topic[] = "set by alice";
+    ASSERT_TRUE(tox_group_set_topic(
+        alice.get(), alice_group, alice_topic, sizeof(alice_topic) - 1, &err_topic));
+    ASSERT_EQ(err_topic, TOX_ERR_GROUP_TOPIC_SET_OK);
+
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), &alice_state);
+            pump_carol();
+            return topic_events >= 2;
+        },
+        30000);
+    ASSERT_EQ(topic_events, 2);
+    EXPECT_EQ(last_topic, "set by alice");
+
+    std::array<std::uint8_t, TOX_PUBLIC_KEY_SIZE> alice_group_pk{};
+    ASSERT_TRUE(
+        tox_group_self_get_public_key(alice.get(), alice_group, alice_group_pk.data(), nullptr));
+    EXPECT_EQ(last_topic_pk, alice_group_pk);
 }
 
 }  // namespace

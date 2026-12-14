@@ -4766,8 +4766,17 @@ static int handle_gc_topic(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat,
         if (c->topic_change != nullptr) {
             const int setter_peer_number = get_peer_number_of_sig_pk(chat, topic_info.public_sig_key);
             const GC_Peer_Id peer_id = setter_peer_number >= 0 ? chat->group[setter_peer_number].peer_id : gc_unknown_peer_id();
+            uint8_t public_key[ENC_PUBLIC_KEY_SIZE] = {0};
 
-            c->topic_change(c->messenger, chat->group_number, peer_id, topic_info.topic, topic_info.length, userdata);
+            if (setter_peer_number >= 0) {
+                const GC_Connection *setter_gconn = get_gc_connection(chat, setter_peer_number);
+
+                if (setter_gconn != nullptr) {
+                    memcpy(public_key, setter_gconn->addr.public_key.enc, ENC_PUBLIC_KEY_SIZE);
+                }
+            }
+
+            c->topic_change(c->messenger, chat->group_number, peer_id, public_key, topic_info.topic, topic_info.length, userdata);
         }
     }
 
@@ -7637,6 +7646,8 @@ static bool peer_delete(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat, ui
     // We need to save some peer info for the callback before deleting it
     const bool peer_confirmed = gconn->confirmed;
     const GC_Peer_Id peer_id = peer->peer_id;
+    uint8_t public_key[ENC_PUBLIC_KEY_SIZE];
+    memcpy(public_key, gconn->addr.public_key.enc, ENC_PUBLIC_KEY_SIZE);
     uint8_t nick[MAX_GC_NICK_SIZE];
     const uint16_t nick_length = peer->nick_length;
     const GC_Exit_Info exit_info = gconn->exit_info;
@@ -7673,7 +7684,7 @@ static bool peer_delete(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat, ui
     }
 
     if (exit_info.exit_type != GC_EXIT_TYPE_NO_CALLBACK && c->peer_exit != nullptr && peer_confirmed) {
-        c->peer_exit(c->messenger, chat->group_number, peer_id, exit_info.exit_type, nick,
+        c->peer_exit(c->messenger, chat->group_number, peer_id, public_key, exit_info.exit_type, nick,
                      nick_length, exit_info.part_message, exit_info.length, userdata);
     }
 

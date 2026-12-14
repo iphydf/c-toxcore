@@ -431,7 +431,8 @@ typedef void gc_nick_change_cb(const Messenger *_Nonnull m, uint32_t group_numbe
                                size_t length, void *_Nullable user_data);
 typedef void gc_status_change_cb(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id peer_id, unsigned int status,
                                  void *_Nullable user_data);
-typedef void gc_topic_change_cb(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id peer_id, const uint8_t *_Nullable topic,
+typedef void gc_topic_change_cb(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id peer_id,
+                                const uint8_t public_key[_Nonnull ENC_PUBLIC_KEY_SIZE], const uint8_t *_Nullable topic,
                                 size_t length, void *_Nullable user_data);
 typedef void gc_topic_lock_cb(const Messenger *_Nonnull m, uint32_t group_number, unsigned int topic_lock, void *_Nullable user_data);
 typedef void gc_voice_state_cb(const Messenger *_Nonnull m, uint32_t group_number, unsigned int voice_state, void *_Nullable user_data);
@@ -440,7 +441,8 @@ typedef void gc_privacy_state_cb(const Messenger *_Nonnull m, uint32_t group_num
 typedef void gc_password_cb(const Messenger *_Nonnull m, uint32_t group_number, const uint8_t *_Nullable password, size_t length,
                             void *_Nullable user_data);
 typedef void gc_peer_join_cb(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id peer_id, void *_Nullable user_data);
-typedef void gc_peer_exit_cb(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id peer_id, unsigned int exit_type,
+typedef void gc_peer_exit_cb(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id peer_id,
+                             const uint8_t public_key[_Nonnull ENC_PUBLIC_KEY_SIZE], unsigned int exit_type,
                              const uint8_t *_Nullable name, size_t name_length, const uint8_t *_Nullable part_message, size_t length,
                              void *_Nullable user_data);
 typedef void gc_self_join_cb(const Messenger *_Nonnull m, uint32_t group_number, void *_Nullable user_data);
