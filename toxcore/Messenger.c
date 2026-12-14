@@ -1141,13 +1141,14 @@ void callback_file_reqchunk(Messenger *m, m_file_chunk_request_cb *function)
 
 #define MAX_FILENAME_LENGTH 255
 
-/** @brief Copy the file transfer file id to file_id
+/** @brief Find the file transfer of a file number.
  *
  * @retval 0 on success.
  * @retval -1 if friend not valid.
- * @retval -2 if filenumber not valid
+ * @retval -2 if filenumber not valid.
  */
-int file_get_id(const Messenger *m, int32_t friendnumber, uint32_t filenumber, uint8_t *file_id)
+static int find_file_transfer(const Messenger *_Nonnull m, int32_t friendnumber, uint32_t filenumber,
+                              const struct File_Transfers *_Nullable *_Nonnull ft)
 {
     if (!m_friend_exists(m, friendnumber)) {
         return -1;
@@ -1175,15 +1176,47 @@ int file_get_id(const Messenger *m, int32_t friendnumber, uint32_t filenumber, u
 
     file_number = temp_filenum;
 
-    const struct File_Transfers *const ft = inbound
-                                                ? &m->friendlist[friendnumber].file_receiving[file_number]
-                                                : &m->friendlist[friendnumber].file_sending[file_number];
+    const struct File_Transfers *const found = inbound
+                                                   ? &m->friendlist[friendnumber].file_receiving[file_number]
+                                                   : &m->friendlist[friendnumber].file_sending[file_number];
 
-    if (ft->status == FILESTATUS_NONE) {
+    if (found->status == FILESTATUS_NONE) {
         return -2;
     }
 
+    *ft = found;
+    return 0;
+}
+
+/** @brief Copy the file transfer file id to file_id
+ *
+ * @retval 0 on success.
+ * @retval -1 if friend not valid.
+ * @retval -2 if filenumber not valid
+ */
+int file_get_id(const Messenger *m, int32_t friendnumber, uint32_t filenumber, uint8_t *file_id)
+{
+    const struct File_Transfers *ft = nullptr;
+    const int ret = find_file_transfer(m, friendnumber, filenumber, &ft);
+
+    if (ret != 0) {
+        return ret;
+    }
+
     memcpy(file_id, ft->id, FILE_ID_LENGTH);
+    return 0;
+}
+
+int file_get_serial(const Messenger *m, int32_t friendnumber, uint32_t filenumber, uint64_t *serial)
+{
+    const struct File_Transfers *ft = nullptr;
+    const int ret = find_file_transfer(m, friendnumber, filenumber, &ft);
+
+    if (ret != 0) {
+        return ret;
+    }
+
+    *serial = ft->serial;
     return 0;
 }
 
@@ -1251,7 +1284,7 @@ static bool file_sendrequest(const Messenger *_Nonnull m, int32_t friendnumber, 
  * @retval -3 if no more file sending slots left.
  * @retval -4 if could not send packet (friend offline).
  */
-long int new_filesender(const Messenger *m, int32_t friendnumber, uint32_t file_type, uint64_t filesize,
+long int new_filesender(Messenger *m, int32_t friendnumber, uint32_t file_type, uint64_t filesize,
                         const uint8_t *file_id, const uint8_t *filename, uint16_t filename_length)
 {
     if (!m_friend_exists(m, friendnumber)) {
@@ -1281,6 +1314,9 @@ long int new_filesender(const Messenger *m, int32_t friendnumber, uint32_t file_
     struct File_Transfers *ft = &m->friendlist[friendnumber].file_sending[i];
 
     ft->status = FILESTATUS_NOT_ACCEPTED;
+
+    ++m->file_serial;
+    ft->serial = m->file_serial;
 
     ft->size = filesize;
 
@@ -2166,6 +2202,8 @@ static int m_handle_packet_file_sendrequest(Messenger *_Nonnull m, const int fri
     }
 
     ft->status = FILESTATUS_NOT_ACCEPTED;
+    ++m->file_serial;
+    ft->serial = m->file_serial;
     ft->size = filesize;
     ft->transferred = 0;
     ft->paused = FILE_PAUSE_NOT;

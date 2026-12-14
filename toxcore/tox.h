@@ -1530,6 +1530,15 @@ void tox_callback_friend_message(Tox *_Nonnull tox, tox_friend_message_cb *_Null
 typedef uint32_t Tox_File_Number;
 
 /**
+ * @brief A number toxcore gives a file transfer and never gives another.
+ *
+ * A later transfer can get the file number of one that ended, and a friend
+ * sending the same file again sends the same file id. The serial tells the
+ * transfers apart.
+ */
+typedef uint64_t Tox_File_Serial;
+
+/**
  * @brief Generates a cryptographic hash of the given data.
  *
  * This function may be used by clients for any purpose, but is provided
@@ -1812,6 +1821,20 @@ const char *_Nonnull tox_err_file_get_to_string(Tox_Err_File_Get value);
 bool tox_file_get_file_id(
     const Tox *_Nonnull tox, Tox_Friend_Number friend_number, Tox_File_Number file_number,
     Tox_File_Id _Nullable file_id,
+    Tox_Err_File_Get *_Nullable error);
+
+/**
+ * @brief Get the serial of a file transfer.
+ *
+ * @param friend_number The friend number of the friend the file is being
+ *   transferred to or received from.
+ * @param file_number The friend-specific identifier for the file transfer.
+ *
+ * @return the serial on success, or 0 if there's no such transfer. No
+ *   transfer has serial 0.
+ */
+Tox_File_Serial tox_file_get_serial(
+    const Tox *_Nonnull tox, Tox_Friend_Number friend_number, Tox_File_Number file_number,
     Tox_Err_File_Get *_Nullable error);
 
 typedef enum Tox_Err_File_By_Id {

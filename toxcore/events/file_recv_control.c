@@ -5,6 +5,7 @@
 #include "events_alloc.h"
 
 #include <assert.h>
+#include <string.h>
 
 #include "../attributes.h"
 #include "../bin_pack.h"
@@ -27,7 +28,9 @@
 
 struct Tox_Event_File_Recv_Control {
     uint32_t friend_number;
+    uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE];
     uint32_t file_number;
+    uint64_t file_serial;
     Tox_File_Control control;
 };
 
@@ -42,6 +45,18 @@ uint32_t tox_event_file_recv_control_get_friend_number(const Tox_Event_File_Recv
     return file_recv_control->friend_number;
 }
 
+static bool tox_event_file_recv_control_set_friend_public_key(Tox_Event_File_Recv_Control *_Nonnull file_recv_control, const uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE])
+{
+    assert(file_recv_control != nullptr);
+    memcpy(file_recv_control->friend_public_key, friend_public_key, TOX_PUBLIC_KEY_SIZE);
+    return true;
+}
+const uint8_t *tox_event_file_recv_control_get_friend_public_key(const Tox_Event_File_Recv_Control *file_recv_control)
+{
+    assert(file_recv_control != nullptr);
+    return file_recv_control->friend_public_key;
+}
+
 static void tox_event_file_recv_control_set_file_number(Tox_Event_File_Recv_Control *_Nonnull file_recv_control, uint32_t file_number)
 {
     assert(file_recv_control != nullptr);
@@ -51,6 +66,17 @@ uint32_t tox_event_file_recv_control_get_file_number(const Tox_Event_File_Recv_C
 {
     assert(file_recv_control != nullptr);
     return file_recv_control->file_number;
+}
+
+static void tox_event_file_recv_control_set_file_serial(Tox_Event_File_Recv_Control *_Nonnull file_recv_control, uint64_t file_serial)
+{
+    assert(file_recv_control != nullptr);
+    file_recv_control->file_serial = file_serial;
+}
+uint64_t tox_event_file_recv_control_get_file_serial(const Tox_Event_File_Recv_Control *file_recv_control)
+{
+    assert(file_recv_control != nullptr);
+    return file_recv_control->file_serial;
 }
 
 static void tox_event_file_recv_control_set_control(Tox_Event_File_Recv_Control *_Nonnull file_recv_control, Tox_File_Control control)
@@ -78,21 +104,25 @@ static void tox_event_file_recv_control_destruct(Tox_Event_File_Recv_Control *_N
 bool tox_event_file_recv_control_pack(
     const Tox_Event_File_Recv_Control *event, Bin_Pack *bp)
 {
-    return bin_pack_array(bp, 3)
+    return bin_pack_array(bp, 5)
            && bin_pack_u32(bp, event->friend_number)
+           && bin_pack_bin(bp, event->friend_public_key, TOX_PUBLIC_KEY_SIZE)
            && bin_pack_u32(bp, event->file_number)
+           && bin_pack_u64(bp, event->file_serial)
            && tox_file_control_pack(event->control, bp);
 }
 
 static bool tox_event_file_recv_control_unpack_into(Tox_Event_File_Recv_Control *_Nonnull event, Bin_Unpack *_Nonnull bu)
 {
     assert(event != nullptr);
-    if (!bin_unpack_array_fixed(bu, 3, nullptr)) {
+    if (!bin_unpack_array_fixed(bu, 5, nullptr)) {
         return false;
     }
 
     return bin_unpack_u32(bu, &event->friend_number)
+           && bin_unpack_bin_fixed(bu, event->friend_public_key, TOX_PUBLIC_KEY_SIZE)
            && bin_unpack_u32(bu, &event->file_number)
+           && bin_unpack_u64(bu, &event->file_serial)
            && tox_file_control_unpack(&event->control, bu);
 }
 
@@ -167,7 +197,9 @@ bool tox_event_file_recv_control_unpack(
 
 void tox_events_handle_file_recv_control(
     uint32_t friend_number,
+    const uint8_t *friend_public_key,
     uint32_t file_number,
+    uint64_t file_serial,
     Tox_File_Control control,
     Tox_Events_State *state)
 {
@@ -179,7 +211,9 @@ void tox_events_handle_file_recv_control(
     }
 
     tox_event_file_recv_control_set_friend_number(file_recv_control, friend_number);
+    tox_event_file_recv_control_set_friend_public_key(file_recv_control, friend_public_key);
     tox_event_file_recv_control_set_file_number(file_recv_control, file_number);
+    tox_event_file_recv_control_set_file_serial(file_recv_control, file_serial);
     tox_event_file_recv_control_set_control(file_recv_control, control);
 
     tox_events_add_file_recv_control(tox_events_alloc(state), file_recv_control);

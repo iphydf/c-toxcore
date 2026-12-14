@@ -28,7 +28,9 @@
 
 struct Tox_Event_Group_Peer_Exit {
     uint32_t group_number;
+    uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE];
     uint32_t peer_id;
+    uint8_t peer_public_key[TOX_PUBLIC_KEY_SIZE];
     Tox_Group_Exit_Type exit_type;
     uint8_t *_Nullable name;
     uint32_t name_length;
@@ -47,6 +49,18 @@ uint32_t tox_event_group_peer_exit_get_group_number(const Tox_Event_Group_Peer_E
     return group_peer_exit->group_number;
 }
 
+static bool tox_event_group_peer_exit_set_group_chat_id(Tox_Event_Group_Peer_Exit *_Nonnull group_peer_exit, const uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE])
+{
+    assert(group_peer_exit != nullptr);
+    memcpy(group_peer_exit->group_chat_id, group_chat_id, TOX_GROUP_CHAT_ID_SIZE);
+    return true;
+}
+const uint8_t *tox_event_group_peer_exit_get_group_chat_id(const Tox_Event_Group_Peer_Exit *group_peer_exit)
+{
+    assert(group_peer_exit != nullptr);
+    return group_peer_exit->group_chat_id;
+}
+
 static void tox_event_group_peer_exit_set_peer_id(Tox_Event_Group_Peer_Exit *_Nonnull group_peer_exit, uint32_t peer_id)
 {
     assert(group_peer_exit != nullptr);
@@ -56,6 +70,18 @@ uint32_t tox_event_group_peer_exit_get_peer_id(const Tox_Event_Group_Peer_Exit *
 {
     assert(group_peer_exit != nullptr);
     return group_peer_exit->peer_id;
+}
+
+static bool tox_event_group_peer_exit_set_peer_public_key(Tox_Event_Group_Peer_Exit *_Nonnull group_peer_exit, const uint8_t peer_public_key[TOX_PUBLIC_KEY_SIZE])
+{
+    assert(group_peer_exit != nullptr);
+    memcpy(group_peer_exit->peer_public_key, peer_public_key, TOX_PUBLIC_KEY_SIZE);
+    return true;
+}
+const uint8_t *tox_event_group_peer_exit_get_peer_public_key(const Tox_Event_Group_Peer_Exit *group_peer_exit)
+{
+    assert(group_peer_exit != nullptr);
+    return group_peer_exit->peer_public_key;
 }
 
 static void tox_event_group_peer_exit_set_exit_type(Tox_Event_Group_Peer_Exit *_Nonnull group_peer_exit, Tox_Group_Exit_Type exit_type)
@@ -170,9 +196,11 @@ static void tox_event_group_peer_exit_destruct(Tox_Event_Group_Peer_Exit *_Nonnu
 bool tox_event_group_peer_exit_pack(
     const Tox_Event_Group_Peer_Exit *event, Bin_Pack *bp)
 {
-    return bin_pack_array(bp, 5)
+    return bin_pack_array(bp, 7)
            && bin_pack_u32(bp, event->group_number)
+           && bin_pack_bin(bp, event->group_chat_id, TOX_GROUP_CHAT_ID_SIZE)
            && bin_pack_u32(bp, event->peer_id)
+           && bin_pack_bin(bp, event->peer_public_key, TOX_PUBLIC_KEY_SIZE)
            && tox_group_exit_type_pack(event->exit_type, bp)
            && bin_pack_bin(bp, event->name, event->name_length)
            && bin_pack_bin(bp, event->part_message, event->part_message_length);
@@ -181,12 +209,14 @@ bool tox_event_group_peer_exit_pack(
 static bool tox_event_group_peer_exit_unpack_into(Tox_Event_Group_Peer_Exit *_Nonnull event, Bin_Unpack *_Nonnull bu)
 {
     assert(event != nullptr);
-    if (!bin_unpack_array_fixed(bu, 5, nullptr)) {
+    if (!bin_unpack_array_fixed(bu, 7, nullptr)) {
         return false;
     }
 
     return bin_unpack_u32(bu, &event->group_number)
+           && bin_unpack_bin_fixed(bu, event->group_chat_id, TOX_GROUP_CHAT_ID_SIZE)
            && bin_unpack_u32(bu, &event->peer_id)
+           && bin_unpack_bin_fixed(bu, event->peer_public_key, TOX_PUBLIC_KEY_SIZE)
            && tox_group_exit_type_unpack(&event->exit_type, bu)
            && bin_unpack_bin(bu, &event->name, &event->name_length)
            && bin_unpack_bin(bu, &event->part_message, &event->part_message_length);
@@ -263,7 +293,9 @@ bool tox_event_group_peer_exit_unpack(
 
 void tox_events_handle_group_peer_exit(
     uint32_t group_number,
+    const uint8_t *group_chat_id,
     uint32_t peer_id,
+    const uint8_t *peer_public_key,
     Tox_Group_Exit_Type exit_type,
     const uint8_t *name, size_t name_length,
     const uint8_t *part_message, size_t part_message_length,
@@ -277,7 +309,9 @@ void tox_events_handle_group_peer_exit(
     }
 
     tox_event_group_peer_exit_set_group_number(group_peer_exit, group_number);
+    tox_event_group_peer_exit_set_group_chat_id(group_peer_exit, group_chat_id);
     tox_event_group_peer_exit_set_peer_id(group_peer_exit, peer_id);
+    tox_event_group_peer_exit_set_peer_public_key(group_peer_exit, peer_public_key);
     tox_event_group_peer_exit_set_exit_type(group_peer_exit, exit_type);
     if (!tox_event_group_peer_exit_set_name(group_peer_exit, state->mem, name, name_length)) {
         tox_event_group_peer_exit_free(group_peer_exit, state->mem);

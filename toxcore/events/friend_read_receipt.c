@@ -5,6 +5,7 @@
 #include "events_alloc.h"
 
 #include <assert.h>
+#include <string.h>
 
 #include "../attributes.h"
 #include "../bin_pack.h"
@@ -25,6 +26,7 @@
 
 struct Tox_Event_Friend_Read_Receipt {
     uint32_t friend_number;
+    uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE];
     uint32_t message_id;
 };
 
@@ -37,6 +39,18 @@ uint32_t tox_event_friend_read_receipt_get_friend_number(const Tox_Event_Friend_
 {
     assert(friend_read_receipt != nullptr);
     return friend_read_receipt->friend_number;
+}
+
+static bool tox_event_friend_read_receipt_set_friend_public_key(Tox_Event_Friend_Read_Receipt *_Nonnull friend_read_receipt, const uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE])
+{
+    assert(friend_read_receipt != nullptr);
+    memcpy(friend_read_receipt->friend_public_key, friend_public_key, TOX_PUBLIC_KEY_SIZE);
+    return true;
+}
+const uint8_t *tox_event_friend_read_receipt_get_friend_public_key(const Tox_Event_Friend_Read_Receipt *friend_read_receipt)
+{
+    assert(friend_read_receipt != nullptr);
+    return friend_read_receipt->friend_public_key;
 }
 
 static void tox_event_friend_read_receipt_set_message_id(Tox_Event_Friend_Read_Receipt *_Nonnull friend_read_receipt, uint32_t message_id)
@@ -64,19 +78,21 @@ static void tox_event_friend_read_receipt_destruct(Tox_Event_Friend_Read_Receipt
 bool tox_event_friend_read_receipt_pack(
     const Tox_Event_Friend_Read_Receipt *event, Bin_Pack *bp)
 {
-    return bin_pack_array(bp, 2)
+    return bin_pack_array(bp, 3)
            && bin_pack_u32(bp, event->friend_number)
+           && bin_pack_bin(bp, event->friend_public_key, TOX_PUBLIC_KEY_SIZE)
            && bin_pack_u32(bp, event->message_id);
 }
 
 static bool tox_event_friend_read_receipt_unpack_into(Tox_Event_Friend_Read_Receipt *_Nonnull event, Bin_Unpack *_Nonnull bu)
 {
     assert(event != nullptr);
-    if (!bin_unpack_array_fixed(bu, 2, nullptr)) {
+    if (!bin_unpack_array_fixed(bu, 3, nullptr)) {
         return false;
     }
 
     return bin_unpack_u32(bu, &event->friend_number)
+           && bin_unpack_bin_fixed(bu, event->friend_public_key, TOX_PUBLIC_KEY_SIZE)
            && bin_unpack_u32(bu, &event->message_id);
 }
 
@@ -151,6 +167,7 @@ bool tox_event_friend_read_receipt_unpack(
 
 void tox_events_handle_friend_read_receipt(
     uint32_t friend_number,
+    const uint8_t *friend_public_key,
     uint32_t message_id,
     Tox_Events_State *state)
 {
@@ -162,6 +179,7 @@ void tox_events_handle_friend_read_receipt(
     }
 
     tox_event_friend_read_receipt_set_friend_number(friend_read_receipt, friend_number);
+    tox_event_friend_read_receipt_set_friend_public_key(friend_read_receipt, friend_public_key);
     tox_event_friend_read_receipt_set_message_id(friend_read_receipt, message_id);
 
     tox_events_add_friend_read_receipt(tox_events_alloc(state), friend_read_receipt);

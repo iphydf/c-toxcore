@@ -26,6 +26,7 @@
 
 struct Tox_Event_Group_Invite {
     uint32_t friend_number;
+    uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE];
     uint8_t *_Nullable invite_data;
     uint32_t invite_data_length;
     uint8_t *_Nullable group_name;
@@ -41,6 +42,18 @@ uint32_t tox_event_group_invite_get_friend_number(const Tox_Event_Group_Invite *
 {
     assert(group_invite != nullptr);
     return group_invite->friend_number;
+}
+
+static bool tox_event_group_invite_set_friend_public_key(Tox_Event_Group_Invite *_Nonnull group_invite, const uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE])
+{
+    assert(group_invite != nullptr);
+    memcpy(group_invite->friend_public_key, friend_public_key, TOX_PUBLIC_KEY_SIZE);
+    return true;
+}
+const uint8_t *tox_event_group_invite_get_friend_public_key(const Tox_Event_Group_Invite *group_invite)
+{
+    assert(group_invite != nullptr);
+    return group_invite->friend_public_key;
 }
 
 static bool tox_event_group_invite_set_invite_data(Tox_Event_Group_Invite *_Nonnull group_invite,
@@ -144,8 +157,9 @@ static void tox_event_group_invite_destruct(Tox_Event_Group_Invite *_Nonnull gro
 bool tox_event_group_invite_pack(
     const Tox_Event_Group_Invite *event, Bin_Pack *bp)
 {
-    return bin_pack_array(bp, 3)
+    return bin_pack_array(bp, 4)
            && bin_pack_u32(bp, event->friend_number)
+           && bin_pack_bin(bp, event->friend_public_key, TOX_PUBLIC_KEY_SIZE)
            && bin_pack_bin(bp, event->invite_data, event->invite_data_length)
            && bin_pack_bin(bp, event->group_name, event->group_name_length);
 }
@@ -153,11 +167,12 @@ bool tox_event_group_invite_pack(
 static bool tox_event_group_invite_unpack_into(Tox_Event_Group_Invite *_Nonnull event, Bin_Unpack *_Nonnull bu)
 {
     assert(event != nullptr);
-    if (!bin_unpack_array_fixed(bu, 3, nullptr)) {
+    if (!bin_unpack_array_fixed(bu, 4, nullptr)) {
         return false;
     }
 
     return bin_unpack_u32(bu, &event->friend_number)
+           && bin_unpack_bin_fixed(bu, event->friend_public_key, TOX_PUBLIC_KEY_SIZE)
            && bin_unpack_bin(bu, &event->invite_data, &event->invite_data_length)
            && bin_unpack_bin(bu, &event->group_name, &event->group_name_length);
 }
@@ -233,6 +248,7 @@ bool tox_event_group_invite_unpack(
 
 void tox_events_handle_group_invite(
     uint32_t friend_number,
+    const uint8_t *friend_public_key,
     const uint8_t *invite_data, size_t invite_data_length,
     const uint8_t *group_name, size_t group_name_length,
     Tox_Events_State *state)
@@ -245,6 +261,7 @@ void tox_events_handle_group_invite(
     }
 
     tox_event_group_invite_set_friend_number(group_invite, friend_number);
+    tox_event_group_invite_set_friend_public_key(group_invite, friend_public_key);
     if (!tox_event_group_invite_set_invite_data(group_invite, state->mem, invite_data, invite_data_length)) {
         tox_event_group_invite_free(group_invite, state->mem);
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
