@@ -6739,6 +6739,8 @@ static bool peer_delete(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat, ui
     // We need to save some peer info for the callback before deleting it
     const bool peer_confirmed = gconn->confirmed;
     const GC_Peer_Id peer_id = peer->peer_id;
+    uint8_t public_key[ENC_PUBLIC_KEY_SIZE];
+    memcpy(public_key, gconn->addr.public_key.enc, ENC_PUBLIC_KEY_SIZE);
     uint8_t nick[MAX_GC_NICK_SIZE];
     const uint16_t nick_length = peer->nick_length;
     const GC_Exit_Info exit_info = gconn->exit_info;
@@ -6775,7 +6777,7 @@ static bool peer_delete(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat, ui
     }
 
     if (exit_info.exit_type != GC_EXIT_TYPE_NO_CALLBACK && c->peer_exit != nullptr && peer_confirmed) {
-        c->peer_exit(c->messenger, chat->group_number, peer_id, exit_info.exit_type, nick,
+        c->peer_exit(c->messenger, chat->group_number, peer_id, public_key, exit_info.exit_type, nick,
                      nick_length, exit_info.part_message, exit_info.length, userdata);
     }
 

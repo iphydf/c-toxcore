@@ -5,6 +5,7 @@
 #include "events_alloc.h"
 
 #include <assert.h>
+#include <string.h>
 
 #include "../attributes.h"
 #include "../bin_pack.h"
@@ -25,7 +26,9 @@
 
 struct Tox_Event_File_Chunk_Request {
     uint32_t friend_number;
+    uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE];
     uint32_t file_number;
+    uint64_t file_serial;
     uint64_t position;
     uint16_t length;
 };
@@ -41,6 +44,18 @@ uint32_t tox_event_file_chunk_request_get_friend_number(const Tox_Event_File_Chu
     return file_chunk_request->friend_number;
 }
 
+static bool tox_event_file_chunk_request_set_friend_public_key(Tox_Event_File_Chunk_Request *_Nonnull file_chunk_request, const uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE])
+{
+    assert(file_chunk_request != nullptr);
+    memcpy(file_chunk_request->friend_public_key, friend_public_key, TOX_PUBLIC_KEY_SIZE);
+    return true;
+}
+const uint8_t *tox_event_file_chunk_request_get_friend_public_key(const Tox_Event_File_Chunk_Request *file_chunk_request)
+{
+    assert(file_chunk_request != nullptr);
+    return file_chunk_request->friend_public_key;
+}
+
 static void tox_event_file_chunk_request_set_file_number(Tox_Event_File_Chunk_Request *_Nonnull file_chunk_request, uint32_t file_number)
 {
     assert(file_chunk_request != nullptr);
@@ -50,6 +65,17 @@ uint32_t tox_event_file_chunk_request_get_file_number(const Tox_Event_File_Chunk
 {
     assert(file_chunk_request != nullptr);
     return file_chunk_request->file_number;
+}
+
+static void tox_event_file_chunk_request_set_file_serial(Tox_Event_File_Chunk_Request *_Nonnull file_chunk_request, uint64_t file_serial)
+{
+    assert(file_chunk_request != nullptr);
+    file_chunk_request->file_serial = file_serial;
+}
+uint64_t tox_event_file_chunk_request_get_file_serial(const Tox_Event_File_Chunk_Request *file_chunk_request)
+{
+    assert(file_chunk_request != nullptr);
+    return file_chunk_request->file_serial;
 }
 
 static void tox_event_file_chunk_request_set_position(Tox_Event_File_Chunk_Request *_Nonnull file_chunk_request, uint64_t position)
@@ -88,9 +114,11 @@ static void tox_event_file_chunk_request_destruct(Tox_Event_File_Chunk_Request *
 bool tox_event_file_chunk_request_pack(
     const Tox_Event_File_Chunk_Request *event, Bin_Pack *bp)
 {
-    return bin_pack_array(bp, 4)
+    return bin_pack_array(bp, 6)
            && bin_pack_u32(bp, event->friend_number)
+           && bin_pack_bin(bp, event->friend_public_key, TOX_PUBLIC_KEY_SIZE)
            && bin_pack_u32(bp, event->file_number)
+           && bin_pack_u64(bp, event->file_serial)
            && bin_pack_u64(bp, event->position)
            && bin_pack_u16(bp, event->length);
 }
@@ -98,12 +126,14 @@ bool tox_event_file_chunk_request_pack(
 static bool tox_event_file_chunk_request_unpack_into(Tox_Event_File_Chunk_Request *_Nonnull event, Bin_Unpack *_Nonnull bu)
 {
     assert(event != nullptr);
-    if (!bin_unpack_array_fixed(bu, 4, nullptr)) {
+    if (!bin_unpack_array_fixed(bu, 6, nullptr)) {
         return false;
     }
 
     return bin_unpack_u32(bu, &event->friend_number)
+           && bin_unpack_bin_fixed(bu, event->friend_public_key, TOX_PUBLIC_KEY_SIZE)
            && bin_unpack_u32(bu, &event->file_number)
+           && bin_unpack_u64(bu, &event->file_serial)
            && bin_unpack_u64(bu, &event->position)
            && bin_unpack_u16(bu, &event->length);
 }
@@ -179,7 +209,9 @@ bool tox_event_file_chunk_request_unpack(
 
 void tox_events_handle_file_chunk_request(
     uint32_t friend_number,
+    const uint8_t *friend_public_key,
     uint32_t file_number,
+    uint64_t file_serial,
     uint64_t position,
     size_t length,
     Tox_Events_State *state)
@@ -192,7 +224,9 @@ void tox_events_handle_file_chunk_request(
     }
 
     tox_event_file_chunk_request_set_friend_number(file_chunk_request, friend_number);
+    tox_event_file_chunk_request_set_friend_public_key(file_chunk_request, friend_public_key);
     tox_event_file_chunk_request_set_file_number(file_chunk_request, file_number);
+    tox_event_file_chunk_request_set_file_serial(file_chunk_request, file_serial);
     tox_event_file_chunk_request_set_position(file_chunk_request, position);
     tox_event_file_chunk_request_set_length(file_chunk_request, length);
 

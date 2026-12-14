@@ -5,6 +5,7 @@
 #include "events_alloc.h"
 
 #include <assert.h>
+#include <string.h>
 
 #include "../attributes.h"
 #include "../bin_pack.h"
@@ -25,6 +26,7 @@
 
 struct Tox_Event_Group_Peer_Limit {
     uint32_t group_number;
+    uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE];
     uint32_t peer_limit;
 };
 
@@ -37,6 +39,18 @@ uint32_t tox_event_group_peer_limit_get_group_number(const Tox_Event_Group_Peer_
 {
     assert(group_peer_limit != nullptr);
     return group_peer_limit->group_number;
+}
+
+static bool tox_event_group_peer_limit_set_group_chat_id(Tox_Event_Group_Peer_Limit *_Nonnull group_peer_limit, const uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE])
+{
+    assert(group_peer_limit != nullptr);
+    memcpy(group_peer_limit->group_chat_id, group_chat_id, TOX_GROUP_CHAT_ID_SIZE);
+    return true;
+}
+const uint8_t *tox_event_group_peer_limit_get_group_chat_id(const Tox_Event_Group_Peer_Limit *group_peer_limit)
+{
+    assert(group_peer_limit != nullptr);
+    return group_peer_limit->group_chat_id;
 }
 
 static void tox_event_group_peer_limit_set_peer_limit(Tox_Event_Group_Peer_Limit *_Nonnull group_peer_limit, uint32_t peer_limit)
@@ -64,19 +78,21 @@ static void tox_event_group_peer_limit_destruct(Tox_Event_Group_Peer_Limit *_Non
 bool tox_event_group_peer_limit_pack(
     const Tox_Event_Group_Peer_Limit *event, Bin_Pack *bp)
 {
-    return bin_pack_array(bp, 2)
+    return bin_pack_array(bp, 3)
            && bin_pack_u32(bp, event->group_number)
+           && bin_pack_bin(bp, event->group_chat_id, TOX_GROUP_CHAT_ID_SIZE)
            && bin_pack_u32(bp, event->peer_limit);
 }
 
 static bool tox_event_group_peer_limit_unpack_into(Tox_Event_Group_Peer_Limit *_Nonnull event, Bin_Unpack *_Nonnull bu)
 {
     assert(event != nullptr);
-    if (!bin_unpack_array_fixed(bu, 2, nullptr)) {
+    if (!bin_unpack_array_fixed(bu, 3, nullptr)) {
         return false;
     }
 
     return bin_unpack_u32(bu, &event->group_number)
+           && bin_unpack_bin_fixed(bu, event->group_chat_id, TOX_GROUP_CHAT_ID_SIZE)
            && bin_unpack_u32(bu, &event->peer_limit);
 }
 
@@ -151,6 +167,7 @@ bool tox_event_group_peer_limit_unpack(
 
 void tox_events_handle_group_peer_limit(
     uint32_t group_number,
+    const uint8_t *group_chat_id,
     uint32_t peer_limit,
     Tox_Events_State *state)
 {
@@ -162,6 +179,7 @@ void tox_events_handle_group_peer_limit(
     }
 
     tox_event_group_peer_limit_set_group_number(group_peer_limit, group_number);
+    tox_event_group_peer_limit_set_group_chat_id(group_peer_limit, group_chat_id);
     tox_event_group_peer_limit_set_peer_limit(group_peer_limit, peer_limit);
 
     tox_events_add_group_peer_limit(tox_events_alloc(state), group_peer_limit);

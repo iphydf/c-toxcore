@@ -154,6 +154,7 @@ struct File_Transfers {
     uint32_t last_packet_number; /* number of the last packet sent. */
     uint64_t requested; /* total data requested by the request chunk callback */
     uint8_t id[FILE_ID_LENGTH];
+    uint64_t serial; /* never given to another transfer, unlike the slot and the id */
 };
 typedef enum Filestatus {
     FILESTATUS_NONE,
@@ -283,6 +284,9 @@ struct Messenger {
 
     uint64_t lastdump;
     uint8_t is_receiving_file;
+
+    /* The serial of the last file transfer. */
+    uint64_t file_serial;
 
     GC_Session *_Nonnull group_handler;
     GC_Announces_List *_Nonnull group_announce;
@@ -632,6 +636,15 @@ void callback_file_reqchunk(Messenger *_Nonnull m, m_file_chunk_request_cb *_Non
  * @retval -2 if filenumber not valid
  */
 int file_get_id(const Messenger *_Nonnull m, int32_t friendnumber, uint32_t filenumber, uint8_t *_Nonnull file_id);
+
+/** @brief Copy the serial of a file transfer to `serial`.
+ *
+ * @retval 0 on success.
+ * @retval -1 if friendnumber not valid.
+ * @retval -2 if filenumber not valid.
+ */
+int file_get_serial(const Messenger *_Nonnull m, int32_t friendnumber, uint32_t filenumber, uint64_t *_Nonnull serial);
+
 int32_t file_by_id(const Messenger *_Nonnull m, uint32_t friendnumber, const uint8_t *_Nonnull file_id);
 
 /** @brief Send a file send request.
@@ -644,7 +657,7 @@ int32_t file_by_id(const Messenger *_Nonnull m, uint32_t friendnumber, const uin
  * @retval -3 if no more file sending slots left.
  * @retval -4 if could not send packet (friend offline).
  */
-long int new_filesender(const Messenger *_Nonnull m, int32_t friendnumber, uint32_t file_type, uint64_t filesize, const uint8_t *_Nonnull file_id, const uint8_t *_Nullable filename,
+long int new_filesender(Messenger *_Nonnull m, int32_t friendnumber, uint32_t file_type, uint64_t filesize, const uint8_t *_Nonnull file_id, const uint8_t *_Nullable filename,
                         uint16_t filename_length);
 
 /** @brief Send a file control request.

@@ -5,6 +5,7 @@
 #include "events_alloc.h"
 
 #include <assert.h>
+#include <string.h>
 
 #include "../attributes.h"
 #include "../bin_pack.h"
@@ -25,7 +26,9 @@
 
 struct Tox_Event_Group_Peer_Join {
     uint32_t group_number;
+    uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE];
     uint32_t peer_id;
+    uint8_t peer_public_key[TOX_PUBLIC_KEY_SIZE];
 };
 
 static void tox_event_group_peer_join_set_group_number(Tox_Event_Group_Peer_Join *_Nonnull group_peer_join, uint32_t group_number)
@@ -39,6 +42,18 @@ uint32_t tox_event_group_peer_join_get_group_number(const Tox_Event_Group_Peer_J
     return group_peer_join->group_number;
 }
 
+static bool tox_event_group_peer_join_set_group_chat_id(Tox_Event_Group_Peer_Join *_Nonnull group_peer_join, const uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE])
+{
+    assert(group_peer_join != nullptr);
+    memcpy(group_peer_join->group_chat_id, group_chat_id, TOX_GROUP_CHAT_ID_SIZE);
+    return true;
+}
+const uint8_t *tox_event_group_peer_join_get_group_chat_id(const Tox_Event_Group_Peer_Join *group_peer_join)
+{
+    assert(group_peer_join != nullptr);
+    return group_peer_join->group_chat_id;
+}
+
 static void tox_event_group_peer_join_set_peer_id(Tox_Event_Group_Peer_Join *_Nonnull group_peer_join, uint32_t peer_id)
 {
     assert(group_peer_join != nullptr);
@@ -48,6 +63,18 @@ uint32_t tox_event_group_peer_join_get_peer_id(const Tox_Event_Group_Peer_Join *
 {
     assert(group_peer_join != nullptr);
     return group_peer_join->peer_id;
+}
+
+static bool tox_event_group_peer_join_set_peer_public_key(Tox_Event_Group_Peer_Join *_Nonnull group_peer_join, const uint8_t peer_public_key[TOX_PUBLIC_KEY_SIZE])
+{
+    assert(group_peer_join != nullptr);
+    memcpy(group_peer_join->peer_public_key, peer_public_key, TOX_PUBLIC_KEY_SIZE);
+    return true;
+}
+const uint8_t *tox_event_group_peer_join_get_peer_public_key(const Tox_Event_Group_Peer_Join *group_peer_join)
+{
+    assert(group_peer_join != nullptr);
+    return group_peer_join->peer_public_key;
 }
 
 static void tox_event_group_peer_join_construct(Tox_Event_Group_Peer_Join *_Nonnull group_peer_join)
@@ -64,20 +91,24 @@ static void tox_event_group_peer_join_destruct(Tox_Event_Group_Peer_Join *_Nonnu
 bool tox_event_group_peer_join_pack(
     const Tox_Event_Group_Peer_Join *event, Bin_Pack *bp)
 {
-    return bin_pack_array(bp, 2)
+    return bin_pack_array(bp, 4)
            && bin_pack_u32(bp, event->group_number)
-           && bin_pack_u32(bp, event->peer_id);
+           && bin_pack_bin(bp, event->group_chat_id, TOX_GROUP_CHAT_ID_SIZE)
+           && bin_pack_u32(bp, event->peer_id)
+           && bin_pack_bin(bp, event->peer_public_key, TOX_PUBLIC_KEY_SIZE);
 }
 
 static bool tox_event_group_peer_join_unpack_into(Tox_Event_Group_Peer_Join *_Nonnull event, Bin_Unpack *_Nonnull bu)
 {
     assert(event != nullptr);
-    if (!bin_unpack_array_fixed(bu, 2, nullptr)) {
+    if (!bin_unpack_array_fixed(bu, 4, nullptr)) {
         return false;
     }
 
     return bin_unpack_u32(bu, &event->group_number)
-           && bin_unpack_u32(bu, &event->peer_id);
+           && bin_unpack_bin_fixed(bu, event->group_chat_id, TOX_GROUP_CHAT_ID_SIZE)
+           && bin_unpack_u32(bu, &event->peer_id)
+           && bin_unpack_bin_fixed(bu, event->peer_public_key, TOX_PUBLIC_KEY_SIZE);
 }
 
 /*****************************************************
@@ -151,7 +182,9 @@ bool tox_event_group_peer_join_unpack(
 
 void tox_events_handle_group_peer_join(
     uint32_t group_number,
+    const uint8_t *group_chat_id,
     uint32_t peer_id,
+    const uint8_t *peer_public_key,
     Tox_Events_State *state)
 {
     Tox_Event_Group_Peer_Join *group_peer_join = tox_event_group_peer_join_new(state->mem);
@@ -162,7 +195,9 @@ void tox_events_handle_group_peer_join(
     }
 
     tox_event_group_peer_join_set_group_number(group_peer_join, group_number);
+    tox_event_group_peer_join_set_group_chat_id(group_peer_join, group_chat_id);
     tox_event_group_peer_join_set_peer_id(group_peer_join, peer_id);
+    tox_event_group_peer_join_set_peer_public_key(group_peer_join, peer_public_key);
 
     tox_events_add_group_peer_join(tox_events_alloc(state), group_peer_join);
 }

@@ -28,6 +28,7 @@
 
 struct Tox_Event_Conference_Invite {
     uint32_t friend_number;
+    uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE];
     Tox_Conference_Type type;
     uint8_t *_Nullable cookie;
     uint32_t cookie_length;
@@ -42,6 +43,18 @@ uint32_t tox_event_conference_invite_get_friend_number(const Tox_Event_Conferenc
 {
     assert(conference_invite != nullptr);
     return conference_invite->friend_number;
+}
+
+static bool tox_event_conference_invite_set_friend_public_key(Tox_Event_Conference_Invite *_Nonnull conference_invite, const uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE])
+{
+    assert(conference_invite != nullptr);
+    memcpy(conference_invite->friend_public_key, friend_public_key, TOX_PUBLIC_KEY_SIZE);
+    return true;
+}
+const uint8_t *tox_event_conference_invite_get_friend_public_key(const Tox_Event_Conference_Invite *conference_invite)
+{
+    assert(conference_invite != nullptr);
+    return conference_invite->friend_public_key;
 }
 
 static void tox_event_conference_invite_set_type(Tox_Event_Conference_Invite *_Nonnull conference_invite, Tox_Conference_Type type)
@@ -112,8 +125,9 @@ static void tox_event_conference_invite_destruct(Tox_Event_Conference_Invite *_N
 bool tox_event_conference_invite_pack(
     const Tox_Event_Conference_Invite *event, Bin_Pack *bp)
 {
-    return bin_pack_array(bp, 3)
+    return bin_pack_array(bp, 4)
            && bin_pack_u32(bp, event->friend_number)
+           && bin_pack_bin(bp, event->friend_public_key, TOX_PUBLIC_KEY_SIZE)
            && tox_conference_type_pack(event->type, bp)
            && bin_pack_bin(bp, event->cookie, event->cookie_length);
 }
@@ -121,11 +135,12 @@ bool tox_event_conference_invite_pack(
 static bool tox_event_conference_invite_unpack_into(Tox_Event_Conference_Invite *_Nonnull event, Bin_Unpack *_Nonnull bu)
 {
     assert(event != nullptr);
-    if (!bin_unpack_array_fixed(bu, 3, nullptr)) {
+    if (!bin_unpack_array_fixed(bu, 4, nullptr)) {
         return false;
     }
 
     return bin_unpack_u32(bu, &event->friend_number)
+           && bin_unpack_bin_fixed(bu, event->friend_public_key, TOX_PUBLIC_KEY_SIZE)
            && tox_conference_type_unpack(&event->type, bu)
            && bin_unpack_bin(bu, &event->cookie, &event->cookie_length);
 }
@@ -201,6 +216,7 @@ bool tox_event_conference_invite_unpack(
 
 void tox_events_handle_conference_invite(
     uint32_t friend_number,
+    const uint8_t *friend_public_key,
     Tox_Conference_Type type,
     const uint8_t *cookie, size_t length,
     Tox_Events_State *state)
@@ -213,6 +229,7 @@ void tox_events_handle_conference_invite(
     }
 
     tox_event_conference_invite_set_friend_number(conference_invite, friend_number);
+    tox_event_conference_invite_set_friend_public_key(conference_invite, friend_public_key);
     tox_event_conference_invite_set_type(conference_invite, type);
     if (!tox_event_conference_invite_set_cookie(conference_invite, state->mem, cookie, length)) {
         tox_event_conference_invite_free(conference_invite, state->mem);

@@ -5,6 +5,7 @@
 #include "events_alloc.h"
 
 #include <assert.h>
+#include <string.h>
 
 #include "../attributes.h"
 #include "../bin_pack.h"
@@ -25,6 +26,7 @@
 
 struct Tox_Event_Friend_Typing {
     uint32_t friend_number;
+    uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE];
     bool typing;
 };
 
@@ -37,6 +39,18 @@ uint32_t tox_event_friend_typing_get_friend_number(const Tox_Event_Friend_Typing
 {
     assert(friend_typing != nullptr);
     return friend_typing->friend_number;
+}
+
+static bool tox_event_friend_typing_set_friend_public_key(Tox_Event_Friend_Typing *_Nonnull friend_typing, const uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE])
+{
+    assert(friend_typing != nullptr);
+    memcpy(friend_typing->friend_public_key, friend_public_key, TOX_PUBLIC_KEY_SIZE);
+    return true;
+}
+const uint8_t *tox_event_friend_typing_get_friend_public_key(const Tox_Event_Friend_Typing *friend_typing)
+{
+    assert(friend_typing != nullptr);
+    return friend_typing->friend_public_key;
 }
 
 static void tox_event_friend_typing_set_typing(Tox_Event_Friend_Typing *_Nonnull friend_typing, bool typing)
@@ -64,19 +78,21 @@ static void tox_event_friend_typing_destruct(Tox_Event_Friend_Typing *_Nonnull f
 bool tox_event_friend_typing_pack(
     const Tox_Event_Friend_Typing *event, Bin_Pack *bp)
 {
-    return bin_pack_array(bp, 2)
+    return bin_pack_array(bp, 3)
            && bin_pack_u32(bp, event->friend_number)
+           && bin_pack_bin(bp, event->friend_public_key, TOX_PUBLIC_KEY_SIZE)
            && bin_pack_bool(bp, event->typing);
 }
 
 static bool tox_event_friend_typing_unpack_into(Tox_Event_Friend_Typing *_Nonnull event, Bin_Unpack *_Nonnull bu)
 {
     assert(event != nullptr);
-    if (!bin_unpack_array_fixed(bu, 2, nullptr)) {
+    if (!bin_unpack_array_fixed(bu, 3, nullptr)) {
         return false;
     }
 
     return bin_unpack_u32(bu, &event->friend_number)
+           && bin_unpack_bin_fixed(bu, event->friend_public_key, TOX_PUBLIC_KEY_SIZE)
            && bin_unpack_bool(bu, &event->typing);
 }
 
@@ -151,6 +167,7 @@ bool tox_event_friend_typing_unpack(
 
 void tox_events_handle_friend_typing(
     uint32_t friend_number,
+    const uint8_t *friend_public_key,
     bool typing,
     Tox_Events_State *state)
 {
@@ -162,6 +179,7 @@ void tox_events_handle_friend_typing(
     }
 
     tox_event_friend_typing_set_friend_number(friend_typing, friend_number);
+    tox_event_friend_typing_set_friend_public_key(friend_typing, friend_public_key);
     tox_event_friend_typing_set_typing(friend_typing, typing);
 
     tox_events_add_friend_typing(tox_events_alloc(state), friend_typing);

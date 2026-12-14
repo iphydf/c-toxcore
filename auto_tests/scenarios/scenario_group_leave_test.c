@@ -9,6 +9,7 @@
 
 typedef struct {
     uint8_t chat_id[TOX_GROUP_CHAT_ID_SIZE];
+    uint8_t public_key[TOX_PUBLIC_KEY_SIZE];
     uint32_t group_number;
     bool peer_joined;
     bool peer_quit;
@@ -31,6 +32,11 @@ static void on_group_peer_exit(const Tox_Event_Group_Peer_Exit *event, void *use
     const uint8_t *part_message = tox_event_group_peer_exit_get_part_message(event);
     const size_t length = tox_event_group_peer_exit_get_part_message_length(event);
     tox_node_log(self, "Peer left: %s", tox_group_exit_type_to_string(type));
+
+    // At this point Bob is no longer in the peer list. Check the key the event recorded.
+    ToxScenario *s = tox_node_get_scenario(self);
+    const State *bob_state = (const State *)tox_node_get_script_ctx(tox_scenario_get_node(s, 1));
+    ck_assert(memcmp(tox_event_group_peer_exit_get_peer_public_key(event), bob_state->public_key, TOX_PUBLIC_KEY_SIZE) == 0);
 
     state->peer_quit = type == TOX_GROUP_EXIT_TYPE_QUIT && length == PART_MESSAGE_LEN
                        && memcmp(part_message, PART_MESSAGE, length) == 0;
@@ -75,6 +81,7 @@ static void bob_script(ToxNode *self, void *ctx)
     Tox_Err_Group_Join jerr;
     state->group_number = tox_group_join(tox, alice_state->chat_id, (const uint8_t *)"bob", 3, nullptr, 0, &jerr);
     ck_assert(jerr == TOX_ERR_GROUP_JOIN_OK);
+    ck_assert(tox_group_self_get_public_key(tox, state->group_number, state->public_key, nullptr));
 
     // Leave as soon as Alice is there.
     WAIT_UNTIL(state->peer_joined);
