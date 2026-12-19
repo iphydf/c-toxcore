@@ -119,13 +119,13 @@ int msi_kill(const Logger *log, MSISession *session)
         MSIMessage msg;
         msg_init(&msg, REQU_POP);
 
-        MSICall *it = get_call(session, session->calls_head);
+        MSICall *it = session->calls;
 
         while (it != nullptr) {
             send_message(log, session, it->friend_number, &msg);
             MSICall *temp_it = it;
             it = it->next;
-            kill_call(log, temp_it); /* This will eventually free session->calls */
+            kill_call(log, temp_it);
         }
     }
 
@@ -577,11 +577,13 @@ static MSICall *get_call(MSISession *session, uint32_t friend_number)
 {
     assert(session != nullptr);
 
-    if (session->calls == nullptr || session->calls_tail < friend_number) {
-        return nullptr;
+    for (MSICall *it = session->calls; it != nullptr; it = it->next) {
+        if (it->friend_number == friend_number) {
+            return it;
+        }
     }
 
-    return session->calls[friend_number];
+    return nullptr;
 }
 
 static MSICall *new_call(MSISession *session, uint32_t friend_number)
@@ -596,57 +598,13 @@ static MSICall *new_call(MSISession *session, uint32_t friend_number)
 
     rc->session = session;
     rc->friend_number = friend_number;
+    rc->next = session->calls;
 
-    if (session->calls == nullptr) { /* Creating */
-        session->calls = (MSICall **)calloc(friend_number + 1, sizeof(MSICall *));
-
-        if (session->calls == nullptr) {
-            free(rc);
-            return nullptr;
-        }
-
-        session->calls_tail = friend_number;
-        session->calls_head = friend_number;
-    } else if (session->calls_tail < friend_number) { /* Appending */
-        MSICall **tmp = (MSICall **)realloc(session->calls, (friend_number + 1) * sizeof(MSICall *));
-
-        if (tmp == nullptr) {
-            free(rc);
-            return nullptr;
-        }
-
-        session->calls = tmp;
-
-        /* Set fields in between to null */
-        for (uint32_t i = session->calls_tail + 1; i < friend_number; ++i) {
-            session->calls[i] = nullptr;
-        }
-
-        rc->prev = session->calls[session->calls_tail];
-        session->calls[session->calls_tail]->next = rc;
-
-        session->calls_tail = friend_number;
-    } else if (session->calls_head > friend_number) { /* Inserting at front */
-        rc->next = session->calls[session->calls_head];
-        session->calls[session->calls_head]->prev = rc;
-        session->calls_head = friend_number;
-    } else { /* Inserting in a hole */
-        uint32_t i = friend_number - 1;
-
-        while (session->calls[i] == nullptr) {
-            --i;
-        }
-
-        rc->prev = session->calls[i];
-        rc->next = session->calls[i]->next;
-        rc->prev->next = rc;
-
-        if (rc->next != nullptr) {
-            rc->next->prev = rc;
-        }
+    if (session->calls != nullptr) {
+        session->calls->prev = rc;
     }
 
-    session->calls[friend_number] = rc;
+    session->calls = rc;
     return rc;
 }
 
@@ -661,35 +619,17 @@ static void kill_call(const Logger *log, MSICall *call)
 
     LOGGER_DEBUG(log, "Killing call: %p", (void *)call);
 
-    MSICall *prev = call->prev;
-    MSICall *next = call->next;
-
-    if (prev != nullptr) {
-        prev->next = next;
-    } else if (next != nullptr) {
-        session->calls_head = next->friend_number;
+    if (call->prev != nullptr) {
+        call->prev->next = call->next;
     } else {
-        goto CLEAR_CONTAINER;
+        session->calls = call->next;
     }
 
-    if (next != nullptr) {
-        next->prev = prev;
-    } else if (prev != nullptr) {
-        session->calls_tail = prev->friend_number;
-    } else {
-        goto CLEAR_CONTAINER;
+    if (call->next != nullptr) {
+        call->next->prev = call->prev;
     }
 
-    session->calls[call->friend_number] = nullptr;
     free(call);
-    return;
-
-CLEAR_CONTAINER:
-    session->calls_head = 0;
-    session->calls_tail = 0;
-    free(session->calls);
-    free(call);
-    session->calls = nullptr;
 }
 
 

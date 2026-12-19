@@ -462,10 +462,23 @@ TEST_F(MsiTest, GapInFriendNumbers)
     msi_invite(log, session, &call3, 3, 0);
     msi_invite(log, session, &call2, 2, 0);  // This fills a hole
 
-    EXPECT_EQ(call2->prev, call1);
-    EXPECT_EQ(call2->next, call3);
-    EXPECT_EQ(call1->next, call2);
-    EXPECT_EQ(call3->prev, call2);
+    // Friend 2 hangs up, which ends only its own call.
+    std::uint8_t pop_pkt[] = {1, 1, 2, 0};
+    msi_handle_packet(session, log, 2, pop_pkt, sizeof(pop_pkt));
+    EXPECT_EQ(mock.stats.end, 1);
+    EXPECT_EQ(mock.last_call, call2);
+
+    MSICall *again = nullptr;
+    EXPECT_EQ(msi_invite(log, session, &again, 1, 0), -1);
+    EXPECT_EQ(msi_invite(log, session, &again, 3, 0), -1);
+    EXPECT_EQ(msi_invite(log, session, &again, 2, 0), 0);
+}
+
+TEST_F(MsiTest, LargeFriendNumber)
+{
+    MSICall *call = nullptr;
+    ASSERT_EQ(msi_invite(log, session, &call, UINT32_MAX - 1, 0), 0);
+    EXPECT_EQ(call->friend_number, UINT32_MAX - 1);
 }
 
 TEST_F(MsiTest, InvalidPackets)

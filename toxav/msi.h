@@ -115,9 +115,7 @@ typedef struct MSICallbacks {
  */
 typedef struct MSISession {
     /* Call handlers */
-    MSICall *_Nullable *_Nullable calls;
-    uint32_t calls_tail;
-    uint32_t calls_head;
+    MSICall *_Nullable calls;
 
     void *_Nullable user_data;
 
