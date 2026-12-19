@@ -24,7 +24,7 @@ using VideoTest = AvTest;
 TEST_F(VideoTest, BasicNewKill)
 {
     VideoTestData data;
-    VCSession *vc = vc_new(mem, log, mono_time, 123, VideoTestData::receive_frame, &data);
+    VCSession *vc = vc_new(mem, log, 123, VideoTestData::receive_frame, &data);
     ASSERT_NE(vc, nullptr);
     vc_kill(vc);
 }
@@ -32,7 +32,7 @@ TEST_F(VideoTest, BasicNewKill)
 TEST_F(VideoTest, EncodeDecodeLoop)
 {
     VideoTestData data;
-    VCSession *vc = vc_new(mem, log, mono_time, 123, VideoTestData::receive_frame, &data);
+    VCSession *vc = vc_new(mem, log, 123, VideoTestData::receive_frame, &data);
     ASSERT_NE(vc, nullptr);
 
     RtpMock rtp_mock;
@@ -79,7 +79,7 @@ TEST_F(VideoTest, EncodeDecodeLoop)
 TEST_F(VideoTest, EncodeDecodeSequence)
 {
     VideoTestData data;
-    VCSession *vc = vc_new(mem, log, mono_time, 123, VideoTestData::receive_frame, &data);
+    VCSession *vc = vc_new(mem, log, 123, VideoTestData::receive_frame, &data);
     ASSERT_NE(vc, nullptr);
 
     RtpMock rtp_mock;
@@ -146,7 +146,7 @@ TEST_F(VideoTest, EncodeDecodeSequence)
 TEST_F(VideoTest, EncodeDecodeOddSize)
 {
     VideoTestData data;
-    VCSession *vc = vc_new(mem, log, mono_time, 123, VideoTestData::receive_frame, &data);
+    VCSession *vc = vc_new(mem, log, 123, VideoTestData::receive_frame, &data);
     ASSERT_NE(vc, nullptr);
 
     RtpMock rtp_mock;
@@ -202,7 +202,7 @@ TEST_F(VideoTest, EncodeDecodeOddSize)
 TEST_F(VideoTest, EncodeDecodeResolutionChange)
 {
     VideoTestData data;
-    VCSession *vc = vc_new(mem, log, mono_time, 123, VideoTestData::receive_frame, &data);
+    VCSession *vc = vc_new(mem, log, 123, VideoTestData::receive_frame, &data);
     ASSERT_NE(vc, nullptr);
 
     RtpMock rtp_mock;
@@ -267,7 +267,7 @@ TEST_F(VideoTest, EncodeDecodeBitrateImpact)
 
     for (int b = 0; b < 3; ++b) {
         VideoTestData data;
-        VCSession *vc = vc_new(mem, log, mono_time, 123, VideoTestData::receive_frame, &data);
+        VCSession *vc = vc_new(mem, log, 123, VideoTestData::receive_frame, &data);
         ASSERT_NE(vc, nullptr);
 
         RtpMock rtp_mock;
@@ -326,7 +326,7 @@ TEST_F(VideoTest, EncodeDecodeBitrateImpact)
 TEST_F(VideoTest, ReconfigureEncoder)
 {
     VideoTestData data;
-    VCSession *vc = vc_new(mem, log, mono_time, 123, VideoTestData::receive_frame, &data);
+    VCSession *vc = vc_new(mem, log, 123, VideoTestData::receive_frame, &data);
     ASSERT_NE(vc, nullptr);
 
     // Initial reconfigure
@@ -347,7 +347,7 @@ TEST_F(VideoTest, ReconfigureEncoder)
 TEST_F(VideoTest, GetLcfd)
 {
     VideoTestData data;
-    VCSession *vc = vc_new(mem, log, mono_time, 123, VideoTestData::receive_frame, &data);
+    VCSession *vc = vc_new(mem, log, 123, VideoTestData::receive_frame, &data);
     ASSERT_NE(vc, nullptr);
 
     // Default lcfd is 60 in video.c
@@ -359,7 +359,7 @@ TEST_F(VideoTest, GetLcfd)
 TEST_F(VideoTest, QueueInvalidMessage)
 {
     VideoTestData data;
-    VCSession *vc = vc_new(mem, log, mono_time, 123, VideoTestData::receive_frame, &data);
+    VCSession *vc = vc_new(mem, log, 123, VideoTestData::receive_frame, &data);
     ASSERT_NE(vc, nullptr);
 
     RtpMock rtp_mock;
@@ -387,7 +387,7 @@ TEST_F(VideoTest, QueueInvalidMessage)
 TEST_F(VideoTest, ReconfigureOptimizations)
 {
     VideoTestData data;
-    VCSession *vc = vc_new(mem, log, mono_time, 123, VideoTestData::receive_frame, &data);
+    VCSession *vc = vc_new(mem, log, 123, VideoTestData::receive_frame, &data);
     ASSERT_NE(vc, nullptr);
 
     // 1. Reconfigure with same values (should do nothing)
@@ -406,7 +406,7 @@ TEST_F(VideoTest, ReconfigureOptimizations)
 TEST_F(VideoTest, LcfdAndSpecialPackets)
 {
     VideoTestData data;
-    VCSession *vc = vc_new(mem, log, mono_time, 123, VideoTestData::receive_frame, &data);
+    VCSession *vc = vc_new(mem, log, 123, VideoTestData::receive_frame, &data);
     ASSERT_NE(vc, nullptr);
 
     RtpMock rtp_mock;
@@ -414,15 +414,18 @@ TEST_F(VideoTest, LcfdAndSpecialPackets)
         &rtp_mock, nullptr, nullptr, nullptr, vc, RtpMock::video_cb);
     rtp_mock.recv_session = video_recv_rtp;
 
-    // 1. Test lcfd update
-    tm.t += 50;  // Advance time by 50ms
-    mono_time_update(mono_time);
+    // 1. Test lcfd update: first frame sets the baseline timestamp, second updates lcfd.
     std::vector<std::uint8_t> dummy_frame(10, 0);
+    tm.t += 10;
+    mono_time_update(mono_time);
     rtp_send_data(log, video_recv_rtp, dummy_frame.data(),
         static_cast<std::uint32_t>(dummy_frame.size()), true);
+    EXPECT_EQ(vc_get_lcfd(vc), 60u);
 
-    // lcfd should be updated. Initial linfts was set at vc_new (tm.t=1000).
-    // Now tm.t is 1050. t_lcfd = 1050 - 1000 = 50.
+    tm.t += 50;  // Advance time by 50ms
+    mono_time_update(mono_time);
+    rtp_send_data(log, video_recv_rtp, dummy_frame.data(),
+        static_cast<std::uint32_t>(dummy_frame.size()), true);
     EXPECT_EQ(vc_get_lcfd(vc), 50u);
 
     // 2. Test lcfd threshold (t_lcfd > 100 should be ignored)
@@ -448,10 +451,79 @@ TEST_F(VideoTest, LcfdAndSpecialPackets)
     vc_kill(vc);
 }
 
+TEST_F(VideoTest, LcfdIsTheTimeBetweenSentFrames)
+{
+    VideoTestData data;
+    VCSession *vc = vc_new(mem, log, 123, VideoTestData::receive_frame, &data);
+    ASSERT_NE(vc, nullptr);
+
+    RtpMock rtp_mock;
+    rtp_mock.auto_forward = false;
+    RTPSession *video_rtp = rtp_new(log, RTP_TYPE_VIDEO, mono_time, RtpMock::send_packet, &rtp_mock,
+        nullptr, nullptr, nullptr, vc, RtpMock::video_cb);
+
+    // Send two frames 30ms apart.
+    std::vector<std::uint8_t> dummy_frame(10, 0);
+    for (int i = 0; i < 2; ++i) {
+        tm.t += 30;
+        mono_time_update(mono_time);
+        rtp_send_data(log, video_rtp, dummy_frame.data(),
+            static_cast<std::uint32_t>(dummy_frame.size()), true);
+    }
+
+    // Deliver both at once. We handle many packets in one tox_iterate.
+    tm.t += 10;
+    mono_time_update(mono_time);
+    for (const auto &packet : rtp_mock.captured_packets) {
+        rtp_receive_packet(video_rtp, packet.data(), static_cast<std::uint16_t>(packet.size()));
+    }
+
+    EXPECT_EQ(vc_get_lcfd(vc), 30u);
+
+    // Each iteration decodes one of them.
+    vc_iterate(vc);
+    EXPECT_TRUE(vc_has_frame(vc));
+    vc_iterate(vc);
+    EXPECT_FALSE(vc_has_frame(vc));
+
+    rtp_kill(log, video_rtp);
+    vc_kill(vc);
+}
+
+TEST_F(VideoTest, LcfdIgnoresZeroFrameDuration)
+{
+    VideoTestData data;
+    VCSession *vc = vc_new(mem, log, 123, VideoTestData::receive_frame, &data);
+    ASSERT_NE(vc, nullptr);
+
+    RtpMock rtp_mock;
+    RTPSession *video_rtp = rtp_new(log, RTP_TYPE_VIDEO, mono_time, RtpMock::send_packet, &rtp_mock,
+        nullptr, nullptr, nullptr, vc, RtpMock::video_cb);
+    rtp_mock.recv_session = video_rtp;
+
+    std::vector<std::uint8_t> dummy_frame(10, 0);
+    // Establish a 30ms frame duration.
+    rtp_send_data(
+        log, video_rtp, dummy_frame.data(), static_cast<std::uint32_t>(dummy_frame.size()), true);
+    tm.t += 30;
+    mono_time_update(mono_time);
+    rtp_send_data(
+        log, video_rtp, dummy_frame.data(), static_cast<std::uint32_t>(dummy_frame.size()), true);
+    ASSERT_EQ(vc_get_lcfd(vc), 30u);
+
+    // A second frame with the same sent timestamp must not drop lcfd to 0.
+    rtp_send_data(
+        log, video_rtp, dummy_frame.data(), static_cast<std::uint32_t>(dummy_frame.size()), true);
+    EXPECT_EQ(vc_get_lcfd(vc), 30u);
+
+    rtp_kill(log, video_rtp);
+    vc_kill(vc);
+}
+
 TEST_F(VideoTest, MultiReconfigureEncode)
 {
     VideoTestData data;
-    VCSession *vc = vc_new(mem, log, mono_time, 123, VideoTestData::receive_frame, &data);
+    VCSession *vc = vc_new(mem, log, 123, VideoTestData::receive_frame, &data);
     ASSERT_NE(vc, nullptr);
 
     for (int i = 0; i < 5; ++i) {
@@ -471,7 +543,7 @@ TEST_F(VideoTest, MultiReconfigureEncode)
 TEST_F(VideoTest, ReconfigureFailDoS)
 {
     VideoTestData data;
-    VCSession *vc = vc_new(mem, log, mono_time, 123, VideoTestData::receive_frame, &data);
+    VCSession *vc = vc_new(mem, log, 123, VideoTestData::receive_frame, &data);
     ASSERT_NE(vc, nullptr);
 
     // Trigger failure by passing invalid resolution (0)
@@ -491,7 +563,7 @@ TEST_F(VideoTest, ReconfigureFailDoS)
 TEST_F(VideoTest, LyingLengthOOB)
 {
     VideoTestData data;
-    VCSession *vc = vc_new(mem, log, mono_time, 123, VideoTestData::receive_frame, &data);
+    VCSession *vc = vc_new(mem, log, 123, VideoTestData::receive_frame, &data);
     ASSERT_NE(vc, nullptr);
 
     RtpMock rtp_mock;

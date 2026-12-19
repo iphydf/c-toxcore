@@ -27,7 +27,7 @@ typedef struct VCSession VCSession;
 
 struct RTPMessage;
 
-VCSession *_Nullable vc_new(const Memory *_Nonnull mem, const Logger *_Nonnull log, const Mono_Time *_Nonnull mono_time, uint32_t friend_number,
+VCSession *_Nullable vc_new(const Memory *_Nonnull mem, const Logger *_Nonnull log, uint32_t friend_number,
                             vc_video_receive_frame_cb *_Nullable cb, void *_Nullable user_data);
 void vc_kill(VCSession *_Nullable vc);
 void vc_iterate(VCSession *_Nullable vc);
@@ -40,6 +40,9 @@ int vc_encode(VCSession *_Nonnull vc, uint16_t width, uint16_t height, const uin
 
 int vc_get_cx_data(VCSession *_Nonnull vc, uint8_t *_Nonnull *_Nonnull data, uint32_t *_Nonnull size, bool *_Nonnull is_keyframe);
 uint32_t vc_get_lcfd(const VCSession *_Nonnull vc);
+
+/** Returns true if there are frames that we haven't decoded yet. */
+bool vc_has_frame(const VCSession *_Nonnull vc);
 pthread_mutex_t *_Nonnull vc_get_queue_mutex(VCSession *_Nonnull vc);
 void vc_increment_frame_counter(VCSession *_Nonnull vc);
 
