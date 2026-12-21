@@ -39,6 +39,15 @@ function(install_module lib)
 
   string(REPLACE ";" " " ${lib}_PKGCONFIG_LIBS "${${lib}_PKGCONFIG_LIBS}")
   string(REPLACE ";" " " ${lib}_PKGCONFIG_REQUIRES "${${lib}_PKGCONFIG_REQUIRES}")
+  # Find the prefix from where the .pc file is, so the installed files can be
+  # moved, e.g. when people unpack the tarballs that other/deploy makes.
+  if(IS_ABSOLUTE "${CMAKE_INSTALL_LIBDIR}")
+    set(${lib}_PKGCONFIG_PREFIX "${CMAKE_INSTALL_PREFIX}")
+  else()
+    file(RELATIVE_PATH ${lib}_PKGCONFIG_PREFIX "/${CMAKE_INSTALL_LIBDIR}/pkgconfig" "/")
+    string(REGEX REPLACE "/$" "" ${lib}_PKGCONFIG_PREFIX "${${lib}_PKGCONFIG_PREFIX}")
+    set(${lib}_PKGCONFIG_PREFIX "\${pcfiledir}/${${lib}_PKGCONFIG_PREFIX}")
+  endif()
 
   configure_file(
     "${${lib}_SOURCE_DIR}/other/pkgconfig/${lib}.pc.in"
