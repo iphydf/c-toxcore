@@ -51,6 +51,11 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends
           build-essential ca-certificates cmake curl git ninja-build patch pkg-config yasm &&
           other/deploy/linux.sh ${{ matrix.arch }}"
+      # The build ran in /work in the container. Check that pkg-config finds
+      # the files in this directory too, like in an unpacked tarball.
+      - name: Check toxcore.pc outside the build container
+        run: test "$(PKG_CONFIG_PATH=toxcore-linux-${{ matrix.arch }}/lib/pkgconfig
+          pkg-config --variable=includedir toxcore)" -ef toxcore-linux-${{ matrix.arch }}/include
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
         with:
