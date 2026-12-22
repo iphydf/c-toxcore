@@ -1105,6 +1105,7 @@ cc_test(
         ":TCP_common",
         ":crypto_core",
         ":logger",
+        ":net_profile",
         ":network",
         ":os_memory",
         ":os_network",

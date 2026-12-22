@@ -26,6 +26,8 @@ namespace {
 
 using namespace tox::test;
 
+using Messages = std::vector<std::vector<std::uint8_t>>;
+
 // --- Helper Class ---
 
 template <typename DHTWrapper>
@@ -127,12 +129,7 @@ public:
         return connections_[conn_id].connected;
     }
 
-    const std::vector<std::uint8_t> &get_last_received_data(int conn_id) const
-    {
-        if (conn_id < 0 || conn_id >= static_cast<int>(connections_.size()))
-            return empty_vector_;
-        return connections_[conn_id].received_data;
-    }
+    const Messages &received(int conn_id) const { return connections_.at(conn_id).received_data; }
 
     // Helper to get the ID assigned to a peer by Public Key (for the acceptor side)
     int get_connection_id_by_pk(const std::uint8_t *pk) { return last_accepted_id_; }
@@ -149,13 +146,12 @@ private:
 
     struct ConnectionState {
         bool connected = false;
-        std::vector<std::uint8_t> received_data;
+        Messages received_data;
     };
 
     // We map connection IDs to state. connection IDs are small ints.
     std::vector<ConnectionState> connections_{128};
     int last_accepted_id_ = -1;
-    std::vector<std::uint8_t> empty_vector_;
 
     void setup_connection_callbacks(int id)
     {
@@ -199,7 +195,7 @@ private:
     {
         auto *self = static_cast<TestNode *>(object);
         if (id < static_cast<int>(self->connections_.size())) {
-            self->connections_[id].received_data.assign(data, data + length);
+            self->connections_[id].received_data.emplace_back(data, data + length);
         }
         return 0;
     }
@@ -220,6 +216,8 @@ using RealDHTNode = TestNode<WrappedDHT>;
 class NetCryptoTest : public ::testing::Test {
 protected:
     SimulatedEnvironment env{12345};
+
+    void CheckRetransmission(const Messages &messages);
 
     template <typename Node>
     void RunEndToEndDataExchange(Node &alice, Node &bob)
@@ -261,13 +259,14 @@ protected:
             bob.poll();
             env.advance_time(10);
 
-            if (bob.get_last_received_data(bob_conn_id) == message) {
+            if (!bob.received(bob_conn_id).empty()) {
                 data_received = true;
                 break;
             }
         }
 
-        EXPECT_TRUE(data_received) << "Bob did not receive the correct data";
+        ASSERT_TRUE(data_received);
+        EXPECT_THAT(bob.received(bob_conn_id), ::testing::ElementsAre(message));
     }
 };
 
@@ -319,7 +318,7 @@ TEST_F(NetCryptoTest, ConnectionTimeout)
     EXPECT_TRUE(timeout_detected) << "Alice should have killed the timed-out connection";
 }
 
-TEST_F(NetCryptoTest, DataLossAndRetransmission)
+void NetCryptoTest::CheckRetransmission(const Messages &messages)
 {
     bool dropped = false;
     NetCryptoNode alice(env, 33445);
@@ -347,9 +346,7 @@ TEST_F(NetCryptoTest, DataLossAndRetransmission)
     }
     ASSERT_TRUE(connected);
 
-    // Configure network to drop the next packet from Alice
-    // NET_PACKET_CRYPTO_DATA is 0x1b
-    // We want to drop the *first* data packet sent.
+    // Drop the first data packet from Alice.
     env.simulation().net().add_filter([&](tox::test::Packet &p) {
         if (!dropped && net_ntohs(p.to.port) == 33446 && p.data.size() > 0
             && p.data[0] == NET_PACKET_CRYPTO_DATA) {
@@ -359,28 +356,30 @@ TEST_F(NetCryptoTest, DataLossAndRetransmission)
         return true;
     });
 
-    std::vector<std::uint8_t> message = {161, 'R', 'e', 't', 'r', 'y'};
-    alice.send_data(alice_conn_id, message);
-
-    // Alice needs to detect packet loss and retransmit.
-    // Timeout for retransmission is tricky, it depends on RTT estimation.
-    // Default RTT is 1s.
-
-    start = env.clock().current_time_ms();
-    bool data_received = false;
-    while ((env.clock().current_time_ms() - start) < 5000) {
-        alice.poll();
-        bob.poll();
-        env.advance_time(50);  // coarser steps
-
-        if (bob.get_last_received_data(bob_conn_id) == message) {
-            data_received = true;
-            break;
-        }
+    for (const auto &message : messages) {
+        ASSERT_TRUE(alice.send_data(alice_conn_id, message));
     }
 
-    EXPECT_TRUE(dropped) << "Packet filter failed to target the data packet";
-    EXPECT_TRUE(data_received) << "Bob failed to receive data after retransmission";
+    // Keep polling after delivery so a duplicate would also count.
+    start = env.clock().current_time_ms();
+    while (env.clock().current_time_ms() - start < 5000) {
+        alice.poll();
+        bob.poll();
+        env.advance_time(50);
+    }
+
+    ASSERT_TRUE(dropped);
+    EXPECT_EQ(bob.received(bob_conn_id), messages);
+}
+
+TEST_F(NetCryptoTest, DataLossAndRetransmission)
+{
+    CheckRetransmission({{161, 'R', 'e', 't', 'r', 'y'}});
+}
+
+TEST_F(NetCryptoTest, DeliversInOrderAfterLosingTheFirstPacket)
+{
+    CheckRetransmission({{161, 'a'}, {161, 'b'}, {161, 'c'}});
 }
 
 // Alice sends as much as she can to Bob. Her router keeps packets until the line is free, but not
@@ -458,10 +457,10 @@ protected:
     std::uint32_t num_received()
     {
         const int conn_id = bob_.get_connection_id_by_pk(alice_.real_public_key());
-        const std::vector<std::uint8_t> &last = bob_.get_last_received_data(conn_id);
+        const auto &messages = bob_.received(conn_id);
         std::uint32_t number = 0;
-        if (!last.empty()) {
-            net_unpack_u32(&last[1], &number);
+        if (!messages.empty()) {
+            net_unpack_u32(&messages.back()[1], &number);
         }
         return number;
     }
@@ -882,7 +881,8 @@ bool exchange_data(SimulatedEnvironment &env, NodeA &a, int a_conn_id, NodeB &b,
         a.poll();
         b.poll();
         env.advance_time(10);
-        if (b.get_last_received_data(b_conn_id) == message) {
+        const Messages &received = b.received(b_conn_id);
+        if (!received.empty() && received.back() == message) {
             return true;
         }
     }
@@ -1478,7 +1478,8 @@ TEST_F(NetCryptoTest, HighPacketCountNonceWrap)
                 alice.poll();
                 bob.poll();
                 env.advance_time(10);
-                if (bob.get_last_received_data(bob_conn_id) == final_msg) {
+                const Messages &received = bob.received(bob_conn_id);
+                if (!received.empty() && received.back() == final_msg) {
                     final_ok = true;
                     break;
                 }

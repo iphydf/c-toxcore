@@ -59,13 +59,9 @@ bool sock_valid(Socket sock)
 }
 
 int net_send(const Network *ns, const Logger *log,
-             Socket sock, const uint8_t *buf, size_t len, const IP_Port *ip_port, Net_Profile *net_profile)
+             Socket sock, const uint8_t *buf, size_t len, const IP_Port *ip_port)
 {
     const int res = ns_send(ns, sock, buf, len);
-
-    if (res > 0) {
-        netprof_record_packet(net_profile, buf[0], res, PACKET_DIRECTION_SEND);
-    }
 
     net_log_data(log, "T=>", buf, len, ip_port, res);
     return res;

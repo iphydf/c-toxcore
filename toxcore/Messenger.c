@@ -1074,6 +1074,14 @@ static void check_friend_connectionstatus(Messenger *_Nonnull m, int32_t friendn
             // If our friend just quit, we now know which messages arrived.
             do_receipts(m, friendnumber, userdata);
             clear_receipts(m, friendnumber);
+
+            if (m->friends[friendnumber].is_typing) {
+                m->friends[friendnumber].is_typing = false;
+
+                if (m->friend_typingchange != nullptr) {
+                    m->friend_typingchange(m, friendnumber, false, userdata);
+                }
+            }
         } else {
             m->friends[friendnumber].name_sent = false;
             m->friends[friendnumber].userstatus_sent = false;

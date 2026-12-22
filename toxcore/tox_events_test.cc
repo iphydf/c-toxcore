@@ -49,6 +49,23 @@ TEST(ToxEvents, UnpackEmptyArrayCreatesEmptyEvents)
     tox_events_free(events);
 }
 
+TEST(ToxEvents, IdleIteration)
+{
+    SimulatedEnvironment env{12345};
+    auto node = env.create_node();
+    Tox_Options_Testing options{};
+    options.operating_system = &node->system;
+    Tox *tox = tox_new_testing(nullptr, nullptr, &options, nullptr);
+    ASSERT_NE(tox, nullptr);
+    Tox_Err_Events_Iterate error;
+    Tox_Events *events = tox_events_iterate(tox, nullptr, &error);
+    EXPECT_EQ(error, TOX_ERR_EVENTS_ITERATE_OK);
+    EXPECT_EQ(tox_events_get_size(events), 0);
+    EXPECT_EQ(events, nullptr);
+    tox_events_free(events);
+    tox_kill(tox);
+}
+
 TEST(ToxEvents, NullEventsPacksToEmptyArray)
 {
     std::array<std::uint8_t, 1> bytes;

@@ -41,8 +41,7 @@ int send_pending_data_nonpriority(const Logger *logger, TCP_Connection *con)
     }
 
     const uint16_t left = con->last_packet_length - con->last_packet_sent;
-    const int len = net_send(con->ns, logger, con->sock, con->last_packet + con->last_packet_sent, left, &con->ip_port,
-                             con->net_profile);
+    const int len = net_send(con->ns, logger, con->sock, con->last_packet + con->last_packet_sent, left, &con->ip_port);
 
     if (len <= 0) {
         return -1;
@@ -73,7 +72,7 @@ int send_pending_data(const Logger *logger, TCP_Connection *con)
 
     while (p != nullptr) {
         const uint16_t left = p->size - p->sent;
-        const int len = net_send(con->ns, logger, con->sock, p->data + p->sent, left, &con->ip_port, con->net_profile);
+        const int len = net_send(con->ns, logger, con->sock, p->data + p->sent, left, &con->ip_port);
 
         if (len != left) {
             if (len > 0) {
@@ -177,8 +176,7 @@ int write_packet_tcp_secure_connection(const Logger *logger, TCP_Connection *con
     }
 
     if (priority) {
-        len = sendpriority ? net_send(con->ns, logger, con->sock, packet, packet_size, &con->ip_port,
-                                      con->net_profile) : 0;
+        len = sendpriority ? net_send(con->ns, logger, con->sock, packet, packet_size, &con->ip_port) : 0;
 
         if (len <= 0) {
             len = 0;
@@ -186,20 +184,22 @@ int write_packet_tcp_secure_connection(const Logger *logger, TCP_Connection *con
 
         increment_nonce(con->sent_nonce);
 
-        if ((unsigned int)len == packet_size) {
-            return 1;
+        if ((unsigned int)len != packet_size && !add_priority(con, packet, packet_size, len)) {
+            return 0;
         }
 
-        return add_priority(con, packet, packet_size, len) ? 1 : 0;
+        netprof_record_packet(con->net_profile, data[0], length, PACKET_DIRECTION_SEND);
+        return 1;
     }
 
-    len = net_send(con->ns, logger, con->sock, packet, packet_size, &con->ip_port, con->net_profile);
+    len = net_send(con->ns, logger, con->sock, packet, packet_size, &con->ip_port);
 
     if (len <= 0) {
         return 0;
     }
 
     increment_nonce(con->sent_nonce);
+    netprof_record_packet(con->net_profile, data[0], length, PACKET_DIRECTION_SEND);
 
     if ((unsigned int)len == packet_size) {
         return 1;

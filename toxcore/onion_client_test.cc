@@ -1190,8 +1190,7 @@ private:
         random_nonce(node_.get_random(), response);
         encrypt_data_symmetric(mem_, handshake_key, response, response_plain,
             sizeof(response_plain), response + CRYPTO_NONCE_SIZE);
-        net_send(
-            ns_, node_.get_logger(), con_.sock, response, sizeof(response), &con_.ip_port, nullptr);
+        net_send(ns_, node_.get_logger(), con_.sock, response, sizeof(response), &con_.ip_port);
         return true;
     }
 
@@ -1213,7 +1212,7 @@ private:
                 response.data() + sizeof(std::uint16_t));
             increment_nonce(sent_nonce_);
             net_send(ns_, node_.get_logger(), con_.sock, response.data(), response.size(),
-                &con_.ip_port, nullptr);
+                &con_.ip_port);
         }
     }
 

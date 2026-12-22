@@ -281,7 +281,7 @@ bool conference_get_id(const Group_Chats *_Nonnull g_c, uint32_t groupnumber, ui
 int32_t conference_by_id(const Group_Chats *_Nonnull g_c, const uint8_t id[_Nonnull CRYPTO_PUBLIC_KEY_SIZE]);
 
 /** Send current name (set in messenger) to all online groups. */
-void send_name_all_groups(const Group_Chats *_Nonnull g_c);
+void send_name_all_groups(Group_Chats *_Nonnull g_c);
 
 /** @brief Set the object that is tied to the group chat.
  *

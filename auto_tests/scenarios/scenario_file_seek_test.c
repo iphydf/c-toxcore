@@ -1,15 +1,20 @@
 #include "framework/framework.h"
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 
 #define FILE_SIZE (1024 * 1024)
 #define SEEK_POS (512 * 1024)
 
 typedef struct {
-    bool seek_happened;
+    uint64_t next_position;
     bool finished;
 } SenderState;
+
+// The contents depend on the absolute offset, not the chunk size.
+static uint8_t file_byte(uint64_t position)
+{
+    return (uint8_t)(position ^ (position >> 8) ^ (position >> 16));
+}
 
 static void on_file_chunk_request(const Tox_Event_File_Chunk_Request *event, void *user_data)
 {
@@ -21,18 +26,22 @@ static void on_file_chunk_request(const Tox_Event_File_Chunk_Request *event, voi
     uint64_t position = tox_event_file_chunk_request_get_position(event);
     size_t length = tox_event_file_chunk_request_get_length(event);
 
+    ck_assert(!state->finished);
+    ck_assert(position == state->next_position);
     if (length == 0) {
+        ck_assert(position == FILE_SIZE);
         state->finished = true;
         return;
     }
 
-    if (position >= SEEK_POS) {
-        state->seek_happened = true;
-    }
-
     uint8_t data[TOX_MAX_CUSTOM_PACKET_LENGTH];
-    memset(data, (uint8_t)(position % 256), length);
-    tox_file_send_chunk(tox_node_get_tox(self), friend_number, file_number, position, data, length, nullptr);
+    ck_assert(length <= sizeof(data));
+    ck_assert(length <= FILE_SIZE - position);
+    for (size_t i = 0; i < length; ++i) {
+        data[i] = file_byte(position + i);
+    }
+    ck_assert(tox_file_send_chunk(tox_node_get_tox(self), friend_number, file_number, position, data, length, nullptr));
+    state->next_position += length;
 }
 
 static void sender_script(ToxNode *self, void *ctx)
@@ -44,14 +53,15 @@ static void sender_script(ToxNode *self, void *ctx)
     tox_node_wait_for_friend_connected(self, 0);
 
     Tox *tox = tox_node_get_tox(self);
-    tox_file_send(tox, 0, TOX_FILE_KIND_DATA, FILE_SIZE, nullptr, (const uint8_t *)"seek_test.bin", 13, nullptr);
-
+    const uint8_t name[] = "seek_test.bin";
+    Tox_Err_File_Send error;
+    tox_file_send(tox, 0, TOX_FILE_KIND_DATA, FILE_SIZE, nullptr, name, sizeof(name) - 1, &error);
+    ck_assert(error == TOX_ERR_FILE_SEND_OK);
     WAIT_UNTIL(state->finished);
-    tox_node_log(self, "Sender finished. Seek happened: %s", state->seek_happened ? "YES" : "NO");
-    ck_assert(state->seek_happened);
 }
 
 typedef struct {
+    uint64_t next_position;
     uint32_t file_number;
     bool file_recv_called;
     bool finished;
@@ -70,10 +80,24 @@ static void on_file_recv_chunk(const Tox_Event_File_Recv_Chunk *event, void *use
 {
     ToxNode *self = (ToxNode *)user_data;
     ReceiverState *state = (ReceiverState *)tox_node_get_script_ctx(self);
-    size_t length = tox_event_file_recv_chunk_get_data_length(event);
+    const uint64_t position = tox_event_file_recv_chunk_get_position(event);
+    const size_t length = tox_event_file_recv_chunk_get_data_length(event);
+    ck_assert(!state->finished);
+    ck_assert(tox_event_file_recv_chunk_get_file_number(event) == state->file_number);
+    ck_assert(position == state->next_position);
     if (length == 0) {
+        ck_assert(position == FILE_SIZE);
         state->finished = true;
+        return;
     }
+
+    const uint8_t *data = tox_event_file_recv_chunk_get_data(event);
+    ck_assert(data != nullptr);
+    ck_assert(length <= FILE_SIZE - position);
+    for (size_t i = 0; i < length; ++i) {
+        ck_assert(data[i] == file_byte(position + i));
+    }
+    state->next_position += length;
 }
 
 static void receiver_script(ToxNode *self, void *ctx)
@@ -108,8 +132,8 @@ int main(int argc, char *argv[])
 {
     ToxScenario *s = tox_scenario_new(argc, argv, 60000);
 
-    SenderState sender_state = {false, false};
-    ReceiverState receiver_state = {0, false, false};
+    SenderState sender_state = {SEEK_POS, false};
+    ReceiverState receiver_state = {SEEK_POS, 0, false, false};
 
     tox_scenario_add_node(s, "Sender", sender_script, &sender_state, sizeof(SenderState));
     tox_scenario_add_node(s, "Receiver", receiver_script, &receiver_state, sizeof(ReceiverState));
@@ -132,3 +156,4 @@ int main(int argc, char *argv[])
 }
 
 #undef FILE_SIZE
+#undef SEEK_POS

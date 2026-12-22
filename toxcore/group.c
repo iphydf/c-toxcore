@@ -3391,7 +3391,7 @@ static void clean_connections(Group_Chats *_Nonnull g_c, Group_c *_Nonnull g)
 }
 
 /** Send current name (set in messenger) to all online groups. */
-void send_name_all_groups(const Group_Chats *g_c)
+void send_name_all_groups(Group_Chats *g_c)
 {
     for (uint16_t i = 0; i < g_c->num_chats; ++i) {
         Group_c *g = get_group_c(g_c, i);
@@ -3401,6 +3401,12 @@ void send_name_all_groups(const Group_Chats *g_c)
         }
 
         if (g->status == GROUPCHAT_STATUS_CONNECTED) {
+            const int peer_index = peer_in_group(g, g->real_pk);
+
+            if (peer_index != -1) {
+                setnick(g_c, i, peer_index, g_c->m->name, g_c->m->name_length, nullptr, false);
+            }
+
             group_name_send(g_c, i, g_c->m->name, g_c->m->name_length);
             g->need_send_name = false;
         }

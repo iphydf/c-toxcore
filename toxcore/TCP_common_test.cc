@@ -4,17 +4,66 @@
 
 #include <cstddef>
 #include <cstring>
+#include <utility>
 
 #include "../testing/support/doubles/fake_memory.hh"
 #include "../testing/support/doubles/fake_network_stack.hh"
 #include "../testing/support/doubles/network_universe.hh"
 #include "logger.h"
+#include "net_profile.h"
 #include "network.h"
 #include "os_memory.h"
 #include "os_network.h"
 #include "os_random.h"
 
 namespace {
+
+constexpr int kFullWrite = -1;
+
+// The first write to the socket returns first_write.
+void check_ping_profile(int first_write, bool priority = true, int expected = 1)
+{
+    Network_Funcs funcs = *os_network()->funcs;
+    funcs.send = [](void *obj, Socket, const uint8_t *, std::size_t len) {
+        const int result = std::exchange(*static_cast<int *>(obj), kFullWrite);
+        return result == kFullWrite ? static_cast<int>(len) : result;
+    };
+    Network ns = {&funcs, &first_write};
+    TCP_Connection con = {};
+    con.mem = os_memory();
+    con.rng = os_random();
+    con.ns = &ns;
+    Logger *logger = logger_new(con.mem);
+    ASSERT_NE(logger, nullptr);
+    con.net_profile = netprof_new(logger, con.mem);
+    ASSERT_NE(con.net_profile, nullptr);
+
+    const uint8_t ping[1 + sizeof(uint64_t)] = {TCP_PACKET_PING, 1};
+    EXPECT_EQ(
+        write_packet_tcp_secure_connection(logger, &con, ping, sizeof(ping), priority), expected);
+    EXPECT_EQ(send_pending_data(logger, &con), 0);
+    EXPECT_EQ(netprof_get_packet_count_total(con.net_profile, PACKET_DIRECTION_SEND), expected);
+    EXPECT_EQ(netprof_get_packet_count_id(con.net_profile, TCP_PACKET_PING, PACKET_DIRECTION_SEND),
+        expected);
+    EXPECT_EQ(
+        netprof_get_bytes_total(con.net_profile, PACKET_DIRECTION_SEND), expected * sizeof(ping));
+
+    wipe_priority_list(&con);
+    netprof_kill(con.mem, con.net_profile);
+    logger_kill(logger);
+}
+
+TEST(TCP_common, ProfilesPingByPacketType) { check_ping_profile(kFullWrite); }
+
+TEST(TCP_common, ProfilesPingOnceAcrossTwoWrites)
+{
+    check_ping_profile(1);
+    check_ping_profile(1, false);
+}
+
+TEST(TCP_common, ProfilesQueuedPingOnce) { check_ping_profile(0); }
+
+TEST(TCP_common, DoesNotProfileRejectedPing) { check_ping_profile(0, false, 0); }
 
 TEST(TCP_common, PriorityQueueOrderingAndIntegrity)
 {

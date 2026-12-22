@@ -5492,6 +5492,10 @@ static int handle_gc_custom_private_packet(const GC_Session *_Nonnull c, const G
         return -1;
     }
 
+    if (peer->ignore) {
+        return 0;
+    }
+
     if (c->custom_private_packet != nullptr) {
         c->custom_private_packet(c->messenger, chat->group_number, peer->peer_id, data, length, userdata);
     }
@@ -5534,6 +5538,10 @@ static int handle_gc_custom_packet(const GC_Session *_Nonnull c, const GC_Chat *
 
     if (data == nullptr || length == 0) {
         return -1;
+    }
+
+    if (peer->ignore) {
+        return 0;
     }
 
     if (c->custom_packet != nullptr) {

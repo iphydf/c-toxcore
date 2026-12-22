@@ -80,6 +80,40 @@ TEST(MonoTime, IsTimeoutWithIntermediateUpdates)
     mono_time_free(&c_mem, mono_time);
 }
 
+TEST(MonoTime, InstancesSampleTheSameClockIndependently)
+{
+    SimulatedEnvironment env{12345};
+    auto mem = env.fake_memory().c_memory();
+    std::uint64_t now_ms = 1000;
+    const auto now = [](void *_Nullable data) { return *static_cast<std::uint64_t *>(data); };
+    Mono_Time *first = mono_time_new(&mem, now, &now_ms);
+    Mono_Time *second = mono_time_new(&mem, now, &now_ms);
+    ASSERT_NE(first, nullptr);
+    ASSERT_NE(second, nullptr);
+    const auto first_start = mono_time_get_ms(first);
+    const auto second_start = mono_time_get_ms(second);
+
+    // Stop one millisecond before the deadline.
+    now_ms += 999;
+    mono_time_update(first);
+    EXPECT_EQ(mono_time_get_ms(first), first_start + 999);
+    EXPECT_FALSE(mono_time_is_timeout(first, first_start / 1000, 1));
+
+    // Only the second instance has started its next iteration.
+    ++now_ms;
+    mono_time_update(second);
+    EXPECT_EQ(mono_time_get_ms(second), second_start + 1000);
+    EXPECT_TRUE(mono_time_is_timeout(second, second_start / 1000, 1));
+    EXPECT_EQ(current_time_monotonic(first), now_ms);
+    EXPECT_EQ(mono_time_get_ms(first), first_start + 999);
+    EXPECT_FALSE(mono_time_is_timeout(first, first_start / 1000, 1));
+
+    mono_time_update(first);
+    EXPECT_TRUE(mono_time_is_timeout(first, first_start / 1000, 1));
+    mono_time_free(&mem, second);
+    mono_time_free(&mem, first);
+}
+
 TEST(MonoTime, CustomTime)
 {
     SimulatedEnvironment env{12345};

@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <string>
 
 #include "mem.h"
 #include "tox.h"
@@ -69,6 +71,31 @@ TEST(Group, NewStopsAtTheMostTheirCountHolds)
     EXPECT_EQ(tox_conference_get_chatlist_size(tox), UINT16_MAX);
 
     tox_kill(tox);
+}
+
+TEST(Group, OwnNameChangesInASoloConference)
+{
+    std::unique_ptr<Tox, decltype(&tox_kill)> tox(tox_new(nullptr, nullptr), tox_kill);
+    ASSERT_NE(tox, nullptr);
+    const uint8_t original[] = "Alice";
+    ASSERT_TRUE(tox_self_set_name(tox.get(), original, sizeof(original) - 1, nullptr));
+    const auto conference = tox_conference_new(tox.get(), nullptr);
+    ASSERT_NE(conference, UINT32_MAX);
+    ASSERT_EQ(tox_conference_peer_count(tox.get(), conference, nullptr), 1);
+    ASSERT_TRUE(tox_conference_peer_number_is_ours(tox.get(), conference, 0, nullptr));
+
+    const uint8_t renamed[] = "Carol";
+    ASSERT_TRUE(tox_self_set_name(tox.get(), renamed, sizeof(renamed) - 1, nullptr));
+    tox_iterate(tox.get(), nullptr);
+
+    uint8_t name[TOX_MAX_NAME_LENGTH];
+    ASSERT_TRUE(tox_self_get_name(tox.get(), name, sizeof(name), nullptr));
+    ASSERT_EQ(std::string(name, name + tox_self_get_name_size(tox.get())), "Carol");
+    uint8_t peer_name[TOX_MAX_NAME_LENGTH] = {};
+    const auto size = tox_conference_peer_get_name_size(tox.get(), conference, 0, nullptr);
+    ASSERT_TRUE(tox_conference_peer_get_name(
+        tox.get(), conference, 0, peer_name, sizeof(peer_name), nullptr));
+    EXPECT_EQ(std::string(peer_name, peer_name + size), "Carol");
 }
 
 TEST(Group, NewTakesTheLowestFreeNumber)

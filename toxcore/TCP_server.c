@@ -363,7 +363,7 @@ static int handle_tcp_handshake(const Logger *_Nonnull logger, TCP_Secure_Connec
 
     const IP_Port ipp = {{IP_TYPE_UNSPEC}};
 
-    if (TCP_SERVER_HANDSHAKE_SIZE != net_send(con->con.ns, logger, con->con.sock, response, TCP_SERVER_HANDSHAKE_SIZE, &ipp, con->con.net_profile)) {
+    if (TCP_SERVER_HANDSHAKE_SIZE != net_send(con->con.ns, logger, con->con.sock, response, TCP_SERVER_HANDSHAKE_SIZE, &ipp)) {
         return -1;
     }
 

@@ -27,6 +27,10 @@ static void alice_script(ToxNode *self, void *ctx)
     tox_node_reload(self);
     tox_node_log(self, "Reloaded");
 
+    // Check the saved profile before Bob can send it again.
+    ck_assert(tox_node_friend_name_is(self, 0, ref->name, ref->name_len));
+    ck_assert(tox_node_friend_status_message_is(self, 0, ref->status_message, ref->status_len));
+
     WAIT_UNTIL(tox_node_is_self_connected(self));
     WAIT_UNTIL(tox_node_is_friend_connected(self, 0));
 

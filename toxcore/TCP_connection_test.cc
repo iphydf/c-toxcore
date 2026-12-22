@@ -205,7 +205,7 @@ protected:
         random_nonce(&relay_->c_random, response);
         encrypt_data(&relay_->c_memory, request, relay_secret_key_, response, response_plain,
             sizeof(response_plain), response + CRYPTO_NONCE_SIZE);
-        net_send(relay_ns_, log_, con_.sock, response, sizeof(response), &con_.ip_port, nullptr);
+        net_send(relay_ns_, log_, con_.sock, response, sizeof(response), &con_.ip_port);
         return true;
     }
 
@@ -237,8 +237,7 @@ protected:
         encrypt_data_symmetric(&relay_->c_memory, con_.shared_key, sent_nonce_, packet.data(),
             packet.size(), encrypted.data() + sizeof(std::uint16_t));
         increment_nonce(sent_nonce_);
-        net_send(
-            relay_ns_, log_, con_.sock, encrypted.data(), encrypted.size(), &con_.ip_port, nullptr);
+        net_send(relay_ns_, log_, con_.sock, encrypted.data(), encrypted.size(), &con_.ip_port);
     }
 
     SimulatedEnvironment env_{12345};
@@ -389,7 +388,7 @@ protected:
         random_nonce(&relay_->c_random, response);
         encrypt_data(&relay_->c_memory, request, relay_secret_key_, response, plain, sizeof(plain),
             response + CRYPTO_NONCE_SIZE);
-        net_send(relay_ns_, log_, con_.sock, response, sizeof(response), &con_.ip_port, nullptr);
+        net_send(relay_ns_, log_, con_.sock, response, sizeof(response), &con_.ip_port);
     }
 
     SimulatedEnvironment env_{12345};

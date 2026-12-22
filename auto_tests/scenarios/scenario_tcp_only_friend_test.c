@@ -22,6 +22,8 @@ static void peer_script(ToxNode *self, void *ctx)
                                   tox_scenario_get_node(s, 3 - tox_node_get_index(self)));
 
     tox_node_wait_for_self_connected(self);
+    Tox *tox = tox_node_get_tox(self);
+    ck_assert(tox_self_get_connection_status(tox) == TOX_CONNECTION_TCP);
     state->online = true;
     WAIT_UNTIL(peer_state->online);
     const uint64_t both_online = tox_scenario_get_time(s);
@@ -30,6 +32,14 @@ static void peer_script(ToxNode *self, void *ctx)
     const uint64_t took = tox_scenario_get_time(s) - both_online;
     tox_node_log(self, "Connected to the friend %u ms after we both got online", (unsigned)took);
     ck_assert_msg(took < CONNECT_TIMEOUT_MS, "took %u ms to connect", (unsigned)took);
+    ck_assert(tox_friend_get_connection_status(tox, 0, nullptr) == TOX_CONNECTION_TCP);
+
+    const uint8_t message[] = "Hello over TCP";
+    Tox_Err_Friend_Send_Message err;
+    tox_friend_send_message(tox, 0, TOX_MESSAGE_TYPE_NORMAL, message, sizeof(message) - 1, &err);
+    ck_assert(err == TOX_ERR_FRIEND_SEND_MESSAGE_OK);
+    WAIT_FOR_EVENT(TOX_EVENT_TYPE_FRIEND_MESSAGE);
+    WAIT_FOR_EVENT(TOX_EVENT_TYPE_FRIEND_READ_RECEIPT);
 }
 
 static void relay_script(ToxNode *self, void *ctx)

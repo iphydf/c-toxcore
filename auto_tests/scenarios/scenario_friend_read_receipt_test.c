@@ -56,6 +56,7 @@ static void alice_script(ToxNode *self, void *ctx)
 
     WAIT_UNTIL(state->received_receipt);
     tox_node_log(self, "Read receipt received successfully!");
+    ck_assert_msg(state->message_id == 1, "First message ID was %u, expected 1", state->message_id);
 
     while (tox_node_is_friend_connected(self, 0) && tox_scenario_is_running(self)) {
         tox_friend_send_message(tox_node_get_tox(self), 0, TOX_MESSAGE_TYPE_NORMAL, msg, sizeof(msg), nullptr);
