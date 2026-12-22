@@ -63,15 +63,28 @@ void mono_time_update(Mono_Time *_Nonnull mono_time);
 
 /** @brief Return current monotonic time in milliseconds (ms).
  *
- * The starting point is UNIX epoch as measured by `time()` in `mono_time_new()`.
+ * When using the default clock, the starting point is UNIX epoch as measured by
+ * `time()` in `mono_time_new()`. When a custom `current_time_callback` is
+ * supplied, a fixed deterministic non-zero epoch is used instead.
  */
 uint64_t mono_time_get_ms(const Mono_Time *_Nonnull mono_time);
 
 /** @brief Return a monotonically increasing time in seconds.
  *
- * The starting point is UNIX epoch as measured by `time()` in `mono_time_new()`.
+ * When using the default clock, the starting point is UNIX epoch as measured by
+ * `time()` in `mono_time_new()`. When a custom `current_time_callback` is
+ * supplied, a fixed deterministic non-zero epoch is used instead.
  */
 uint64_t mono_time_get(const Mono_Time *_Nonnull mono_time);
+
+/** @brief Return current wall-clock time in seconds since the UNIX epoch.
+ *
+ * When using the default clock, this queries the system wall clock (`time()`)
+ * directly so clock steps (such as NTP sync after startup) are reflected.
+ * When a custom `current_time_callback` is active (or under fuzzing), this
+ * returns `mono_time_get(mono_time)` so simulated runs remain deterministic.
+ */
+uint64_t mono_time_wall_time(const Mono_Time *_Nonnull mono_time);
 
 /**
  * Return true iff timestamp is at least timeout seconds in the past.

@@ -11,7 +11,6 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#include <time.h>
 
 #include "DHT.h"
 #include "TCP_client.h"
@@ -2439,6 +2438,7 @@ static int m_handle_packet(void *object, int friendcon_id, const uint8_t *data, 
 static void do_friends(Messenger *_Nonnull m, void *_Nullable userdata)
 {
     const uint64_t temp_time = mono_time_get(m->mono_time);
+    const uint64_t wall_time = mono_time_wall_time(m->mono_time);
     for (uint32_t i = 0; i < m->numfriends; ++i) {
         if (m->friendlist[i].status == FRIEND_ADDED) {
             const int fr = send_friend_request_packet(m->fr_c, m->friendlist[i].friendcon_id, m->friendlist[i].friendrequest_nospam,
@@ -2488,7 +2488,7 @@ static void do_friends(Messenger *_Nonnull m, void *_Nullable userdata)
             do_receipts(m, i, userdata);
             do_reqchunk_filecb(m, i, userdata);
 
-            m->friendlist[i].last_seen_time = (uint64_t) time(nullptr);
+            m->friendlist[i].last_seen_time = wall_time;
         }
     }
 }

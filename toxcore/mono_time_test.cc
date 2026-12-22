@@ -5,6 +5,8 @@
 
 #include <gtest/gtest.h>
 
+#include <ctime>
+
 #include "attributes.h"
 #include "mono_time_test_util.hh"
 
@@ -105,6 +107,99 @@ TEST(MonoTime, CustomTime)
     EXPECT_EQ(current_time_monotonic(mono_time), test_time);
 
     mono_time_free(&c_mem, mono_time);
+}
+
+TEST(MonoTime, CustomClockIsDeterministicAndAlignedAcrossInstances)
+{
+    SimulatedEnvironment env{12345};
+    auto mem = env.fake_memory().c_memory();
+    std::uint64_t now_ms = 0;
+    const auto now = [](void *_Nullable data) { return *static_cast<std::uint64_t *>(data); };
+
+    Mono_Time *first = mono_time_new(&mem, now, &now_ms);
+    ASSERT_NE(first, nullptr);
+
+    // Even when the custom clock starts at 0, mono_time must be non-zero so
+    // timeouts relative to timestamp 0 have already expired.
+    EXPECT_GT(mono_time_get(first), 0u);
+    EXPECT_TRUE(mono_time_is_timeout(first, 0, 1000));
+    const std::uint64_t epoch_ms = mono_time_get_ms(first);
+
+    // Advance by 10 simulated minutes and construct a second instance on the same clock.
+    now_ms += 600000;
+    mono_time_update(first);
+    Mono_Time *second = mono_time_new(&mem, now, &now_ms);
+    ASSERT_NE(second, nullptr);
+
+    // Both instances must report the exact same simulated time (zero clock skew).
+    EXPECT_EQ(mono_time_get_ms(first), epoch_ms + 600000);
+    EXPECT_EQ(mono_time_get_ms(second), mono_time_get_ms(first));
+    EXPECT_EQ(mono_time_get(second), mono_time_get(first));
+
+    // A fresh instance starting at now_ms = 0 must match the deterministic epoch.
+    std::uint64_t zero_ms = 0;
+    Mono_Time *third = mono_time_new(&mem, now, &zero_ms);
+    ASSERT_NE(third, nullptr);
+    EXPECT_EQ(mono_time_get_ms(third), epoch_ms);
+
+    mono_time_free(&mem, third);
+    mono_time_free(&mem, second);
+    mono_time_free(&mem, first);
+}
+
+TEST(MonoTime, WallTimeUsesCustomClockWhenSet)
+{
+    SimulatedEnvironment env{12345};
+    auto mem = env.fake_memory().c_memory();
+    std::uint64_t now_ms = 0;
+    const auto now = [](void *_Nullable data) { return *static_cast<std::uint64_t *>(data); };
+
+    Mono_Time *mono_time = mono_time_new(&mem, now, &now_ms);
+    ASSERT_NE(mono_time, nullptr);
+
+    const std::uint64_t start = mono_time_wall_time(mono_time);
+    EXPECT_EQ(start, mono_time_get(mono_time));
+    EXPECT_GT(start, 0u);
+    EXPECT_LT(start, 2000000u);
+
+    now_ms += 600000;
+    mono_time_update(mono_time);
+    EXPECT_EQ(mono_time_wall_time(mono_time), mono_time_get(mono_time));
+    EXPECT_EQ(mono_time_wall_time(mono_time), start + 600u);
+
+    mono_time_free(&mem, mono_time);
+}
+
+TEST(MonoTime, WallTimeUsesSystemClockByDefault)
+{
+    SimulatedEnvironment env{12345};
+    auto mem = env.fake_memory().c_memory();
+
+    Mono_Time *mono_time = mono_time_new(&mem, nullptr, nullptr);
+    ASSERT_NE(mono_time, nullptr);
+
+    const std::uint64_t before = static_cast<std::uint64_t>(std::time(nullptr));
+    const std::uint64_t wall = mono_time_wall_time(mono_time);
+    const std::uint64_t after = static_cast<std::uint64_t>(std::time(nullptr));
+    EXPECT_GE(wall, before);
+    EXPECT_LE(wall, after);
+
+    // Switching to a custom clock switches wall time to the custom clock, and
+    // restoring the default callback switches back to system wall time.
+    std::uint64_t custom_ms = 0;
+    const auto custom = [](void *_Nullable data) { return *static_cast<std::uint64_t *>(data); };
+    mono_time_set_current_time_callback(mono_time, custom, &custom_ms);
+    mono_time_update(mono_time);
+    EXPECT_EQ(mono_time_wall_time(mono_time), mono_time_get(mono_time));
+
+    mono_time_set_current_time_callback(mono_time, nullptr, nullptr);
+    const std::uint64_t before_restored = static_cast<std::uint64_t>(std::time(nullptr));
+    const std::uint64_t wall_restored = mono_time_wall_time(mono_time);
+    const std::uint64_t after_restored = static_cast<std::uint64_t>(std::time(nullptr));
+    EXPECT_GE(wall_restored, before_restored);
+    EXPECT_LE(wall_restored, after_restored);
+
+    mono_time_free(&mem, mono_time);
 }
 
 }  // namespace

@@ -14,6 +14,7 @@ genrule(
         "//c-toxcore/toxcore:tox_event.h",
         "//c-toxcore/toxcore:tox_events.h",
         "//c-toxcore/toxcore:tox_log_level.h",
+        "//c-toxcore/toxcore:tox_machine.h",
         "//c-toxcore/toxcore:tox_options.h",
         "//c-toxcore/toxcore:tox_private.h",
         "//c-toxcore/toxencryptsave:toxencryptsave.h",
@@ -27,6 +28,7 @@ genrule(
         "tox/tox_event.h",
         "tox/tox_events.h",
         "tox/tox_log_level.h",
+        "tox/tox_machine.h",
         "tox/tox_options.h",
         "tox/tox_private.h",
         "tox/toxencryptsave.h",
@@ -40,6 +42,7 @@ genrule(
         cp $(execpath //c-toxcore/toxcore:tox_event.h) $(GENDIR)/c-toxcore/tox/tox_event.h
         cp $(execpath //c-toxcore/toxcore:tox_events.h) $(GENDIR)/c-toxcore/tox/tox_events.h
         cp $(execpath //c-toxcore/toxcore:tox_log_level.h) $(GENDIR)/c-toxcore/tox/tox_log_level.h
+        cp $(execpath //c-toxcore/toxcore:tox_machine.h) $(GENDIR)/c-toxcore/tox/tox_machine.h
         cp $(execpath //c-toxcore/toxcore:tox_options.h) $(GENDIR)/c-toxcore/tox/tox_options.h
         cp $(execpath //c-toxcore/toxcore:tox_private.h) $(GENDIR)/c-toxcore/tox/tox_private.h
         cp $(execpath //c-toxcore/toxencryptsave:toxencryptsave.h) $(GENDIR)/c-toxcore/tox/toxencryptsave.h

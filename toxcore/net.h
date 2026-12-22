@@ -100,6 +100,18 @@ typedef int net_getsockopt_cb(void *_Nullable obj, Socket sock, int level, int o
 typedef int net_setsockopt_cb(void *_Nullable obj, Socket sock, int level, int optname, const void *_Nonnull optval, size_t optlen);
 typedef int net_getaddrinfo_cb(void *_Nullable obj, const Memory *_Nonnull mem, const char *_Nonnull address, int family, int protocol, IP_Port *_Nullable *_Nonnull addrs);
 typedef int net_freeaddrinfo_cb(void *_Nullable obj, const Memory *_Nonnull mem, IP_Port *_Nullable addrs);
+/** @brief The broadcast addresses of the IPv4 network interfaces.
+ *
+ * An interface without a broadcast address that is the loopback gives its
+ * own address.
+ *
+ * @param ips Where the addresses go.
+ * @param ips_count How many addresses fit in `ips`.
+ *
+ * @return how many addresses were put in `ips`, or -1 if the interfaces
+ *   couldn't be found.
+ */
+typedef int net_broadcast_addresses_cb(void *_Nullable obj, const Memory *_Nonnull mem, IP ips[_Nonnull], uint32_t ips_count);
 
 typedef struct Network_Funcs {
     net_close_cb *_Nullable close;
@@ -118,6 +130,7 @@ typedef struct Network_Funcs {
     net_setsockopt_cb *_Nullable setsockopt;
     net_getaddrinfo_cb *_Nullable getaddrinfo;
     net_freeaddrinfo_cb *_Nullable freeaddrinfo;
+    net_broadcast_addresses_cb *_Nullable broadcast_addresses;
 } Network_Funcs;
 
 typedef struct Network {
@@ -141,6 +154,7 @@ int ns_getsockopt(const Network *_Nonnull ns, Socket sock, int level, int optnam
 int ns_setsockopt(const Network *_Nonnull ns, Socket sock, int level, int optname, const void *_Nonnull optval, size_t optlen);
 int ns_getaddrinfo(const Network *_Nonnull ns, const Memory *_Nonnull mem, const char *_Nonnull address, int family, int protocol, IP_Port *_Nullable *_Nonnull addrs);
 int ns_freeaddrinfo(const Network *_Nonnull ns, const Memory *_Nonnull mem, IP_Port *_Nullable addrs);
+int ns_broadcast_addresses(const Network *_Nonnull ns, const Memory *_Nonnull mem, IP ips[_Nonnull], uint32_t ips_count);
 
 uint32_t net_htonl(uint32_t hostlong);
 uint16_t net_htons(uint16_t hostshort);
