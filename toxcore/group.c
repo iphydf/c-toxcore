@@ -3413,7 +3413,7 @@ static void clean_connections(Group_Chats *_Nonnull g_c, Group_c *_Nonnull g)
 }
 
 /** Send current name (set in messenger) to all online groups. */
-void send_name_all_groups(const Group_Chats *g_c)
+void send_name_all_groups(Group_Chats *g_c)
 {
     for (uint16_t i = 0; i < g_c->num_chats; ++i) {
         Group_c *g = get_group_c(g_c, i);
@@ -3423,6 +3423,12 @@ void send_name_all_groups(const Group_Chats *g_c)
         }
 
         if (g->status == GROUPCHAT_STATUS_CONNECTED) {
+            const int peer_index = peer_in_group(g, g->real_pk);
+
+            if (peer_index != -1) {
+                setnick(g_c, i, peer_index, g_c->m->name, g_c->m->name_length, nullptr, false);
+            }
+
             group_name_send(g_c, i, g_c->m->name, g_c->m->name_length);
             g->need_send_name = false;
         }
@@ -3653,7 +3659,7 @@ static uint32_t load_group(Group_c *_Nonnull g, const Group_Chats *_Nonnull g_c,
 
     ++data;
 
-    assert((data - init_data) < UINT32_MAX);
+    assert(data >= init_data && (size_t)(data - init_data) < UINT32_MAX);
 
     if (length < (uint32_t)(data - init_data) + title_len) {
         return 0;
@@ -3665,7 +3671,7 @@ static uint32_t load_group(Group_c *_Nonnull g, const Group_Chats *_Nonnull g_c,
 
     for (uint32_t j = 0; j < num_frozen; ++j) {
 
-        assert((data - init_data) < UINT32_MAX);
+        assert(data >= init_data && (size_t)(data - init_data) < UINT32_MAX);
 
         if (length - (uint32_t)(data - init_data) < SAVED_PEER_SIZE_CONSTANT) {
             return 0;
@@ -3702,7 +3708,7 @@ static uint32_t load_group(Group_c *_Nonnull g, const Group_Chats *_Nonnull g_c,
         }
 
         ++data;
-        assert((data - init_data) < UINT32_MAX);
+        assert(data >= init_data && (size_t)(data - init_data) < UINT32_MAX);
 
         if (length - (uint32_t)(data - init_data) < nick_len) {
             return 0;
@@ -3725,7 +3731,7 @@ static uint32_t load_group(Group_c *_Nonnull g, const Group_Chats *_Nonnull g_c,
 
     pk_copy(g->real_pk, nc_get_self_public_key(g_c->m->net_crypto));
 
-    assert((data - init_data) < UINT32_MAX);
+    assert(data >= init_data && (size_t)(data - init_data) < UINT32_MAX);
 
     return (uint32_t)(data - init_data);
 }

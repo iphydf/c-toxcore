@@ -1074,6 +1074,14 @@ static void check_friend_connectionstatus(Messenger *_Nonnull m, int32_t friendn
             // If our friend just quit, we now know which messages arrived.
             do_receipts(m, friendnumber, userdata);
             clear_receipts(m, friendnumber);
+
+            if (m->friends[friendnumber].is_typing) {
+                m->friends[friendnumber].is_typing = false;
+
+                if (m->friend_typingchange != nullptr) {
+                    m->friend_typingchange(m, friendnumber, false, userdata);
+                }
+            }
         } else {
             m->friends[friendnumber].name_sent = false;
             m->friends[friendnumber].userstatus_sent = false;
@@ -3083,13 +3091,13 @@ static uint32_t friends_list_save(const Messenger *_Nonnull m, uint8_t *_Nonnull
             }
 
             uint8_t *next_data = friend_save(&temp, cur_data);
-            assert(next_data - cur_data == friend_size());
+            assert(next_data >= cur_data && (size_t)(next_data - cur_data) == friend_size());
             cur_data = next_data;
             ++num;
         }
     }
 
-    assert(cur_data - data == num * friend_size());
+    assert(cur_data >= data && (size_t)(cur_data - data) == (size_t)num * friend_size());
 
     return STATE_SECTION_HEADER_SIZE + len;
 }
@@ -3108,7 +3116,7 @@ static State_Load_Status friends_list_load(Messenger *_Nonnull m, const uint8_t 
     for (uint32_t i = 0; i < num; ++i) {
         struct Saved_Friend temp = { 0 };
         const uint8_t *next_data = friend_load(&temp, cur_data);
-        assert(next_data - cur_data == l_friend_size);
+        assert(next_data >= cur_data && (size_t)(next_data - cur_data) == l_friend_size);
 
         cur_data = next_data;
 

@@ -1,4 +1,4 @@
-load("@rules_cc//cc:defs.bzl", "cc_library")
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
 load("//tools/project:build_defs.bzl", "project")
 
 project(license = "gpl3-https")
@@ -56,6 +56,29 @@ cc_library(
     includes = ["."],
     visibility = ["//visibility:public"],
     deps = [
+        "//c-toxcore/toxav",
+        "//c-toxcore/toxcore",
+        "//c-toxcore/toxencryptsave",
+    ],
+)
+
+cc_shared_library(
+    name = "libtoxcore",
+    shared_lib_name = "libtoxcore.so",
+    target_compatible_with = select({
+        "//tools/config:android": [],
+        "//tools/config:linux": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    user_link_flags = [
+        "-Wl,-soname,libtoxcore.so",
+    ] + select({
+        "//tools/config:android": ["-Wl,-z,max-page-size=16384"],
+        "//conditions:default": [],
+    }),
+    visibility = ["//visibility:public"],
+    deps = [
+        ":c-toxcore",
         "//c-toxcore/toxav",
         "//c-toxcore/toxcore",
         "//c-toxcore/toxencryptsave",

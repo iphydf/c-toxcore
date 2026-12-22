@@ -3,6 +3,7 @@
  */
 
 #include <stdio.h>
+#include <string.h>
 
 #include "framework/framework.h"
 
@@ -15,6 +16,7 @@ static void alice_script(ToxNode *self, void *ctx)
     ToxNode *bob = tox_scenario_get_node(s, NUM_HELPERS + 1);
 
     WAIT_UNTIL(tox_node_is_friend_connected(self, 0));
+    WAIT_FOR_EVENT(TOX_EVENT_TYPE_FRIEND_MESSAGE);
     WAIT_UNTIL(tox_node_is_finished(bob));
 }
 
@@ -25,13 +27,30 @@ static void bob_script(ToxNode *self, void *ctx)
     WAIT_UNTIL(tox_node_is_friend_connected(self, 0));
     tox_node_log(self, "Connected to Alice, restarting");
 
+    Tox_Address before;
+    tox_self_get_address(tox_node_get_tox(self), before);
+    const Tox_Port old_port = tox_self_get_udp_port(tox_node_get_tox(self), nullptr);
+    ck_assert(old_port != 0);
     tox_node_reload_moved(self);
     const uint64_t restarted = tox_scenario_get_time(s);
+    Tox *tox = tox_node_get_tox(self);
+    Tox_Address after;
+    tox_self_get_address(tox, after);
+    ck_assert(memcmp(before, after, sizeof(before)) == 0);
+    const Tox_Port new_port = tox_self_get_udp_port(tox, nullptr);
+    ck_assert(new_port != 0 && new_port != old_port);
 
     WAIT_UNTIL(tox_node_is_friend_connected(self, 0));
     const uint64_t took = tox_scenario_get_time(s) - restarted;
     tox_node_log(self, "Connected to Alice %u ms after the restart", (unsigned)took);
     ck_assert_msg(took < RECONNECT_TIMEOUT_MS, "took %u ms to connect again", (unsigned)took);
+
+    // Check that Alice can receive a message from the new port.
+    const uint8_t message[] = "Back online";
+    Tox_Err_Friend_Send_Message err;
+    tox_friend_send_message(tox, 0, TOX_MESSAGE_TYPE_NORMAL, message, sizeof(message) - 1, &err);
+    ck_assert(err == TOX_ERR_FRIEND_SEND_MESSAGE_OK);
+    WAIT_FOR_EVENT(TOX_EVENT_TYPE_FRIEND_READ_RECEIPT);
 }
 
 static void helper_script(ToxNode *self, void *ctx)

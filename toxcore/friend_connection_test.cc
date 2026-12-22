@@ -215,20 +215,25 @@ TEST_F(ConnectedFriendsTest, StayConnectedWhileOtherPacketsArrive)
 // A bad TCP relay could do this.
 TEST_F(ConnectedFriendsTest, NoticeWhenSomebodyRepeatsOldPackets)
 {
-    std::vector<Packet> old_packets;
+    // Shared state outlives TestBody() because env.simulation().net() keeps
+    // invoking observers while ~ConnectedFriendsTest() tears down alice_/bob_.
+    auto old_packets = std::make_shared<std::vector<Packet>>();
+    auto capturing = std::make_shared<bool>(true);
     const IP_Port bob_ip_port = bob_.get_ip_port();
-    env.simulation().net().add_observer([&](const Packet &p) {
-        if (!bob_is_gone_ && ipport_equal(&p.from, &bob_ip_port)
-            && p.data[0] == NET_PACKET_CRYPTO_DATA) {
-            old_packets.push_back(p);
-        }
-    });
+    env.simulation().net().add_observer(
+        [old_packets, capturing, bob_ip_port](const Packet &p) {
+            if (*capturing && ipport_equal(&p.from, &bob_ip_port)
+                && p.data[0] == NET_PACKET_CRYPTO_DATA) {
+                old_packets->push_back(p);
+            }
+        });
     run_until([]() { return false; }, 10000);
+    *capturing = false;
     bob_is_gone_ = true;
-    ASSERT_FALSE(old_packets.empty());
+    ASSERT_FALSE(old_packets->empty());
 
     for (std::uint64_t time = 0; time < kLongTimeMs; time += 1000) {
-        for (const Packet &p : old_packets) {
+        for (const Packet &p : *old_packets) {
             env.simulation().net().send_packet(p);
         }
         run_until([]() { return false; }, 1000);

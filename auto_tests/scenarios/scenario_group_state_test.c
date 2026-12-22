@@ -15,13 +15,21 @@ typedef struct {
     uint32_t group_number;
     uint8_t chat_id[TOX_GROUP_CHAT_ID_SIZE];
     uint32_t peer_count;
+    bool joined;
+    bool password_cleared;
     Tox_Group_Privacy_State privacy_state;
     Tox_Group_Voice_State voice_state;
     Tox_Group_Topic_Lock topic_lock;
     uint32_t peer_limit;
-    uint8_t password[TOX_GROUP_MAX_PASSWORD_LENGTH];
-    size_t password_len;
 } GroupState;
+
+static void on_group_self_join(const Tox_Event_Group_Self_Join *event, void *user_data)
+{
+    ToxNode *self = (ToxNode *)user_data;
+    GroupState *state = (GroupState *)tox_node_get_script_ctx(self);
+    ck_assert(tox_event_group_self_join_get_group_number(event) == state->group_number);
+    state->joined = true;
+}
 
 static void on_group_peer_join(const Tox_Event_Group_Peer_Join *event, void *user_data)
 {
@@ -62,10 +70,8 @@ static void on_group_password(const Tox_Event_Group_Password *event, void *user_
 {
     ToxNode *self = (ToxNode *)user_data;
     GroupState *state = (GroupState *)tox_node_get_script_ctx(self);
-    state->password_len = tox_event_group_password_get_password_length(event);
-    if (state->password_len > 0) {
-        memcpy(state->password, tox_event_group_password_get_password(event), state->password_len);
-    }
+    ck_assert(tox_event_group_password_get_group_number(event) == state->group_number);
+    state->password_cleared = tox_event_group_password_get_password_length(event) == 0;
 }
 
 static void founder_script(ToxNode *self, void *ctx)
@@ -111,11 +117,12 @@ static void founder_script(ToxNode *self, void *ctx)
 
 static void peer_script(ToxNode *self, void *ctx)
 {
-    const GroupState *state = (const GroupState *)ctx;
+    GroupState *state = (GroupState *)ctx;
     Tox *tox = tox_node_get_tox(self);
     Tox_Dispatch *dispatch = tox_node_get_dispatch(self);
 
     tox_dispatch_callback_group_peer_join(dispatch, on_group_peer_join);
+    tox_dispatch_callback_group_self_join(dispatch, on_group_self_join);
     tox_dispatch_callback_group_privacy_state(dispatch, on_group_privacy_state);
     tox_dispatch_callback_group_voice_state(dispatch, on_group_voice_state);
     tox_dispatch_callback_group_topic_lock(dispatch, on_group_topic_lock);
@@ -130,13 +137,25 @@ static void peer_script(ToxNode *self, void *ctx)
     tox_scenario_barrier_wait(self); // Barrier 1: Founder set initial state
 
     Tox_Err_Group_Join join_err;
-    tox_group_join(tox, founder_view->chat_id, (const uint8_t *)"Peer", 4, (const uint8_t *)PASSWORD, PASS_LEN, &join_err);
+    state->group_number = tox_group_join(tox, founder_view->chat_id, (const uint8_t *)"Peer", 4,
+                                         (const uint8_t *)PASSWORD, PASS_LEN, &join_err);
     if (join_err != TOX_ERR_GROUP_JOIN_OK) {
         tox_node_log(self, "tox_group_join failed with error: %s", tox_err_group_join_to_string(join_err));
     }
     ck_assert(join_err == TOX_ERR_GROUP_JOIN_OK);
 
-    WAIT_UNTIL(tox_group_is_connected(tox, 0, nullptr));
+    WAIT_UNTIL(state->joined);
+    const uint32_t group = state->group_number;
+    ck_assert(tox_group_is_connected(tox, group, nullptr));
+    ck_assert(tox_group_get_peer_limit(tox, group, nullptr) == PEER_LIMIT_1);
+    ck_assert(tox_group_get_privacy_state(tox, group, nullptr) == TOX_GROUP_PRIVACY_STATE_PUBLIC);
+    ck_assert(tox_group_get_topic_lock(tox, group, nullptr) == TOX_GROUP_TOPIC_LOCK_ENABLED);
+    ck_assert(tox_group_get_voice_state(tox, group, nullptr) == TOX_GROUP_VOICE_STATE_ALL);
+    uint8_t password[PASS_LEN];
+    ck_assert(tox_group_get_password_size(tox, group, nullptr) == PASS_LEN);
+    ck_assert(tox_group_get_password(tox, group, password, sizeof(password), nullptr));
+    ck_assert(memcmp(password, PASSWORD, PASS_LEN) == 0);
+    state->password_cleared = false;
 
     tox_scenario_barrier_wait(self); // Barrier 2: All peers joined
 
@@ -146,7 +165,15 @@ static void peer_script(ToxNode *self, void *ctx)
     WAIT_UNTIL(state->voice_state == TOX_GROUP_VOICE_STATE_MODERATOR);
     WAIT_UNTIL(state->topic_lock == TOX_GROUP_TOPIC_LOCK_DISABLED);
     WAIT_UNTIL(state->peer_limit == PEER_LIMIT_2);
-    WAIT_UNTIL(state->password_len == 0);
+    WAIT_UNTIL(state->password_cleared);
+
+    ck_assert(tox_group_get_privacy_state(tox, group, nullptr) == state->privacy_state);
+    ck_assert(tox_group_get_voice_state(tox, group, nullptr) == state->voice_state);
+    ck_assert(tox_group_get_topic_lock(tox, group, nullptr) == state->topic_lock);
+    ck_assert(tox_group_get_peer_limit(tox, group, nullptr) == state->peer_limit);
+    Tox_Err_Group_State_Query query_err;
+    ck_assert(tox_group_get_password_size(tox, group, &query_err) == 0);
+    ck_assert(query_err == TOX_ERR_GROUP_STATE_QUERY_OK);
 
     tox_node_log(self, "State verified.");
 
