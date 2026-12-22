@@ -384,6 +384,8 @@ set(toxcore_SOURCES
   toxcore/tox_events.h
   toxcore/tox_log_level.c
   toxcore/tox_log_level.h
+  toxcore/tox_machine.c
+  toxcore/tox_machine.h
   toxcore/tox_options.c
   toxcore/tox_options.h
   toxcore/tox_private.c
@@ -415,6 +417,7 @@ if(EXPERIMENTAL_API)
     ${toxcore_SOURCE_DIR}/toxcore/tox_dispatch.h^tox
     ${toxcore_SOURCE_DIR}/toxcore/tox_event.h^tox
     ${toxcore_SOURCE_DIR}/toxcore/tox_events.h^tox
+    ${toxcore_SOURCE_DIR}/toxcore/tox_machine.h^tox
     ${toxcore_SOURCE_DIR}/toxcore/tox_private.h^tox)
 endif()
 
@@ -665,6 +668,7 @@ if(UNITTEST AND TARGET GTest::gtest AND TARGET GTest::gmock)
   unit_test(toxcore test_util)
   unit_test(toxcore tox)
   unit_test(toxcore tox_events)
+  unit_test(toxcore tox_machine)
   unit_test(toxcore util)
   unit_test(toxencryptsave toxencryptsave)
 endif()
