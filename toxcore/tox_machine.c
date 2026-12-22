@@ -1,0 +1,584 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright © 2026 The TokTok team.
+ */
+
+#include "tox_machine.h"
+
+#include <errno.h>
+#include <string.h>
+
+#ifdef _WIN32
+#include <winsock2.h>
+#endif /* _WIN32 */
+
+#include "attributes.h"
+#include "ccompat.h"
+#include "ev.h"
+#include "logger.h"
+#include "mem.h"
+#include "net.h"
+#include "network.h"
+#include "rng.h"
+#include "tox_private.h"
+
+/** Limit for the bytes that Tox has not read yet. Tox asks for the same buffer size on real sockets. */
+#define MACHINE_BUFFER_SIZE (1024 * 1024 * 2)
+
+typedef struct Machine_Socket {
+    struct Machine_Socket *_Nullable next;
+    int id;
+    int type;
+    Ev_Watch *_Nullable watch;
+    bool listening;
+    /** Waits for the TCP server to accept it. */
+    bool pending;
+    /** Whether this is a TCP stream that neither side has closed. */
+    bool open;
+    /** The bytes that arrived. UDP packets each start with a Packet_Header. */
+    uint8_t *_Nullable in;
+    uint32_t in_size;
+} Machine_Socket;
+
+typedef struct Packet_Header {
+    IP_Port from;
+    uint32_t size;
+} Packet_Header;
+
+struct Tox_Machine {
+    tox_machine_random_cb *_Nonnull random_callback;
+    tox_machine_send_cb *_Nonnull send_callback;
+    tox_machine_open_cb *_Nonnull open_callback;
+    tox_machine_write_cb *_Nonnull write_callback;
+    tox_machine_close_cb *_Nonnull close_callback;
+    void *_Nullable user_data;
+    const Memory *_Nonnull mem;
+    Random rng;
+    Network ns;
+    uint64_t now_ms;
+    /** Newest first. */
+    Machine_Socket *_Nullable sockets;
+    uint32_t sockets_count;
+    int last_id;
+    /** The last socket `machine_ev_wait` reported, or 0 if there were no more. */
+    int last_ready;
+    Tox *_Nullable tox;
+};
+
+static Machine_Socket *_Nullable add_socket(Tox_Machine *_Nonnull machine, int type)
+{
+    if (machine->sockets_count >= EV_MAX_WATCHES) {
+        return nullptr;
+    }
+
+    Machine_Socket *s = (Machine_Socket *)mem_alloc(machine->mem, sizeof(Machine_Socket));
+
+    if (s == nullptr) {
+        return nullptr;
+    }
+
+    ++machine->last_id;
+    s->id = machine->last_id;
+    s->type = type;
+    s->next = machine->sockets;
+    machine->sockets = s;
+    ++machine->sockets_count;
+    return s;
+}
+
+static Machine_Socket *_Nullable find_socket(const Tox_Machine *_Nonnull machine, Socket sock)
+{
+    Machine_Socket *s = machine->sockets;
+
+    while (s != nullptr && s->id != net_socket_to_native(sock)) {
+        s = s->next;
+    }
+
+    return s;
+}
+
+static Machine_Socket *_Nullable find_stream(const Tox_Machine *_Nonnull machine, uint32_t stream)
+{
+    Machine_Socket *s = find_socket(machine, net_socket_from_native((int)stream));
+    return s != nullptr && s->open ? s : nullptr;
+}
+
+static Machine_Socket *_Nullable find_pending(const Tox_Machine *_Nonnull machine)
+{
+    Machine_Socket *s = machine->sockets;
+
+    while (s != nullptr && !s->pending) {
+        s = s->next;
+    }
+
+    return s;
+}
+
+static bool put(const Tox_Machine *_Nonnull machine, Machine_Socket *_Nonnull s, const uint8_t *_Nonnull data, uint32_t size)
+{
+    // Resizing the buffer to 0 bytes would free it.
+    if (size == 0) {
+        return true;
+    }
+
+    if (s->in_size > MACHINE_BUFFER_SIZE || size > MACHINE_BUFFER_SIZE - s->in_size) {
+        return false;
+    }
+
+    const uint32_t new_size = s->in_size + size;
+    uint8_t *in = (uint8_t *)mem_brealloc(machine->mem, s->in, new_size);
+
+    if (in == nullptr) {
+        return false;
+    }
+
+    memcpy(in + s->in_size, data, size);
+    s->in = in;
+    s->in_size = new_size;
+    return true;
+}
+
+static void take(Machine_Socket *_Nonnull s, void *_Nonnull data, uint32_t size)
+{
+    memcpy(data, s->in, size);
+    s->in_size -= size;
+    memmove(s->in, s->in + size, s->in_size);
+}
+
+/** Fail like a non-blocking socket that has nothing to read. */
+static int would_block(void)
+{
+#ifdef _WIN32
+    WSASetLastError(WSAEWOULDBLOCK);
+#else
+    errno = EWOULDBLOCK;
+#endif /* _WIN32 */
+    return -1;
+}
+
+static void get_mapped_ip(const IP *_Nonnull ip, Tox_Machine_Ip _Nonnull mapped)
+{
+    if (ip->type == IP_TYPE_V6) {
+        memcpy(mapped, ip->value.v6.uint8, SIZE_IP6);
+        return;
+    }
+
+    memset(mapped, 0, TOX_MACHINE_IP_SIZE);
+
+    if (ip->type == IP_TYPE_V4) {
+        memset(mapped + 10, 0xff, 2);
+        memcpy(mapped + 12, ip->value.v4.uint8, SIZE_IP4);
+    }
+}
+
+static int machine_close(void *_Nonnull obj, Socket sock)
+{
+    Tox_Machine *machine = (Tox_Machine *)obj;
+    Machine_Socket *s = find_socket(machine, sock);
+
+    if (s == nullptr) {
+        return -1;
+    }
+
+    if (s->open) {
+        machine->close_callback((uint32_t)s->id, machine->user_data);
+    }
+
+    if (s == machine->sockets) {
+        machine->sockets = s->next;
+    } else {
+        Machine_Socket *previous = machine->sockets;
+
+        while (previous->next != s) {
+            previous = previous->next;
+        }
+
+        previous->next = s->next;
+    }
+
+    --machine->sockets_count;
+    mem_delete(machine->mem, s->in);
+    mem_delete(machine->mem, s);
+    return 0;
+}
+
+static Socket machine_accept(void *_Nonnull obj, Socket sock)
+{
+    Tox_Machine *machine = (Tox_Machine *)obj;
+    Machine_Socket *s = find_pending(machine);
+
+    if (s == nullptr) {
+        return net_socket_from_native(would_block());
+    }
+
+    s->pending = false;
+    return net_socket_from_native(s->id);
+}
+
+static int machine_bind(void *_Nonnull obj, Socket sock, const IP_Port *_Nonnull addr)
+{
+    return 0;
+}
+
+static int machine_listen(void *_Nonnull obj, Socket sock, int backlog)
+{
+    Tox_Machine *machine = (Tox_Machine *)obj;
+    find_socket(machine, sock)->listening = true;
+    return 0;
+}
+
+static int machine_connect(void *_Nonnull obj, Socket sock, const IP_Port *_Nonnull addr)
+{
+    Tox_Machine *machine = (Tox_Machine *)obj;
+    Machine_Socket *s = find_socket(machine, sock);
+    Tox_Machine_Ip ip;
+    get_mapped_ip(&addr->ip, ip);
+    s->open = true;
+    machine->open_callback((uint32_t)s->id, ip, net_ntohs(addr->port), machine->user_data);
+    return 0;
+}
+
+static int machine_recvbuf(void *_Nonnull obj, Socket sock)
+{
+    const Tox_Machine *machine = (const Tox_Machine *)obj;
+    const Machine_Socket *s = find_socket(machine, sock);
+    return s->in_size == 0 && !s->open ? -1 : (int)s->in_size;
+}
+
+static int machine_recv(void *_Nonnull obj, Socket sock, uint8_t *_Nonnull buf, size_t len)
+{
+    Tox_Machine *machine = (Tox_Machine *)obj;
+    Machine_Socket *s = find_socket(machine, sock);
+
+    if (s->in_size == 0) {
+        return s->open ? would_block() : 0;
+    }
+
+    const uint32_t size = len < s->in_size ? (uint32_t)len : s->in_size;
+    take(s, buf, size);
+    return (int)size;
+}
+
+static int machine_recvfrom(void *_Nonnull obj, Socket sock, uint8_t *_Nonnull buf, size_t len, IP_Port *_Nonnull addr)
+{
+    Tox_Machine *machine = (Tox_Machine *)obj;
+    Machine_Socket *s = find_socket(machine, sock);
+
+    if (s->in_size == 0) {
+        return would_block();
+    }
+
+    // Tox reads with a buffer of MAX_UDP_PACKET_SIZE.
+    Packet_Header header;
+    take(s, &header, sizeof(header));
+    take(s, buf, header.size);
+    *addr = header.from;
+    return (int)header.size;
+}
+
+static int machine_send(void *_Nonnull obj, Socket sock, const uint8_t *_Nonnull buf, size_t len)
+{
+    Tox_Machine *machine = (Tox_Machine *)obj;
+    const Machine_Socket *s = find_socket(machine, sock);
+
+    if (!s->open) {
+        return -1;
+    }
+
+    machine->write_callback((uint32_t)s->id, buf, (uint32_t)len, machine->user_data);
+    return (int)len;
+}
+
+static int machine_sendto(void *_Nonnull obj, Socket sock, const uint8_t *_Nonnull buf, size_t len, const IP_Port *_Nonnull addr)
+{
+    Tox_Machine *machine = (Tox_Machine *)obj;
+    Tox_Machine_Ip ip;
+    get_mapped_ip(&addr->ip, ip);
+    machine->send_callback(ip, net_ntohs(addr->port), buf, (uint32_t)len, machine->user_data);
+    return (int)len;
+}
+
+static Socket machine_socket(void *_Nonnull obj, int domain, int type, int proto)
+{
+    Tox_Machine *machine = (Tox_Machine *)obj;
+    const Machine_Socket *s = add_socket(machine, type);
+    return s == nullptr ? net_invalid_socket() : net_socket_from_native(s->id);
+}
+
+static int machine_socket_nonblock(void *_Nonnull obj, Socket sock, bool nonblock)
+{
+    return 0;
+}
+
+static int machine_getsockopt(void *_Nonnull obj, Socket sock, int level, int optname, void *_Nonnull optval, size_t *_Nonnull optlen)
+{
+    memset(optval, 0, *optlen);
+    return 0;
+}
+
+static int machine_setsockopt(void *_Nonnull obj, Socket sock, int level, int optname, const void *_Nonnull optval, size_t optlen)
+{
+    return 0;
+}
+
+static int machine_getaddrinfo(void *_Nonnull obj, const Memory *_Nonnull mem, const char *_Nonnull address, int family, int protocol,
+                               IP_Port *_Nullable *_Nonnull addrs)
+{
+    return 0;
+}
+
+static int machine_freeaddrinfo(void *_Nonnull obj, const Memory *_Nonnull mem, IP_Port *_Nullable addrs)
+{
+    return 0;
+}
+
+static const Network_Funcs machine_network_funcs = {
+    machine_close,
+    machine_accept,
+    machine_bind,
+    machine_listen,
+    machine_connect,
+    machine_recvbuf,
+    machine_recv,
+    machine_recvfrom,
+    machine_send,
+    machine_sendto,
+    machine_socket,
+    machine_socket_nonblock,
+    machine_getsockopt,
+    machine_setsockopt,
+    machine_getaddrinfo,
+    machine_freeaddrinfo,
+};
+
+static bool machine_ev_add(void *_Nonnull self, Ev_Watch *_Nonnull watch, Socket sock, Ev_Events events)
+{
+    Tox_Machine *machine = (Tox_Machine *)self;
+    find_socket(machine, sock)->watch = watch;
+    return true;
+}
+
+static bool machine_ev_mod(void *_Nonnull self, Ev_Watch *_Nonnull watch, Socket sock, Ev_Events events)
+{
+    return true;
+}
+
+static void machine_ev_del(void *_Nonnull self, Ev_Watch *_Nonnull watch, Socket sock)
+{
+    Tox_Machine *machine = (Tox_Machine *)self;
+    find_socket(machine, sock)->watch = nullptr;
+}
+
+/** Only reports EV_READ and EV_ERROR, because Tox never waits for EV_WRITE. */
+static int32_t machine_ev_wait(void *_Nonnull self, Ev_Watch *_Nonnull ready[_Nonnull], Ev_Events ready_events[_Nonnull],
+                               uint32_t max_ready, int32_t timeout_ms)
+{
+    Tox_Machine *machine = (Tox_Machine *)self;
+    const bool have_pending = find_pending(machine) != nullptr;
+    uint32_t count = 0;
+
+    for (const Machine_Socket *s = machine->sockets; s != nullptr; s = s->next) {
+        const bool closed = s->type == TOX_SOCK_STREAM && !s->listening && !s->open;
+        const bool readable = s->in_size > 0 || (s->listening && have_pending);
+
+        if (s->watch == nullptr || (machine->last_ready != 0 && s->id >= machine->last_ready) || !(readable || closed)) {
+            continue;
+        }
+
+        ready[count] = s->watch;
+        ready_events[count] = (Ev_Events)(readable ? EV_READ : EV_ERROR);
+        ++count;
+
+        if (count == max_ready) {
+            machine->last_ready = s->id;
+            return (int32_t)count;
+        }
+    }
+
+    machine->last_ready = 0;
+    return (int32_t)count;
+}
+
+static void machine_ev_kill(void *_Nonnull self)
+{
+    return;
+}
+
+static const Ev_Funcs machine_ev_funcs = {
+    machine_ev_add,
+    machine_ev_mod,
+    machine_ev_del,
+    machine_ev_wait,
+    machine_ev_kill,
+};
+
+static Ev *_Nullable machine_ev_new(void *_Nonnull user_data, const Memory *_Nonnull mem, const Logger *_Nonnull log)
+{
+    return ev_new(mem, &machine_ev_funcs, user_data);
+}
+
+static void machine_random_bytes(void *_Nonnull self, uint8_t *_Nonnull bytes, uint32_t length)
+{
+    const Tox_Machine *machine = (const Tox_Machine *)self;
+    machine->random_callback(bytes, length, machine->user_data);
+}
+
+static uint32_t machine_random_uniform(void *_Nonnull self, uint32_t upper_bound)
+{
+    uint8_t bytes[sizeof(uint32_t)];
+    machine_random_bytes(self, bytes, sizeof(bytes));
+    uint32_t value;
+    memcpy(&value, bytes, sizeof(value));
+    return upper_bound == 0 ? 0 : value % upper_bound;
+}
+
+static const Random_Funcs machine_random_funcs = {
+    machine_random_bytes,
+    machine_random_uniform,
+};
+
+static uint64_t machine_now(void *_Nonnull user_data)
+{
+    const Tox_Machine *machine = (const Tox_Machine *)user_data;
+    return machine->now_ms;
+}
+
+uint32_t tox_machine_ip_size(void)
+{
+    return TOX_MACHINE_IP_SIZE;
+}
+
+Tox_Machine *tox_machine_new(const Tox_Options *options, uint64_t now_ms,
+                             tox_machine_random_cb *random_callback, tox_machine_send_cb *send_callback,
+                             tox_machine_open_cb *open_callback, tox_machine_write_cb *write_callback,
+                             tox_machine_close_cb *close_callback, void *user_data, Tox_Err_New *error)
+{
+    if (random_callback == nullptr || send_callback == nullptr || open_callback == nullptr
+            || write_callback == nullptr || close_callback == nullptr) {
+        if (error != nullptr) {
+            *error = TOX_ERR_NEW_NULL;
+        }
+
+        return nullptr;
+    }
+
+    Tox_System sys = tox_default_system();
+    Tox_Machine *machine = (Tox_Machine *)mem_alloc(sys.mem, sizeof(Tox_Machine));
+
+    if (machine == nullptr) {
+        if (error != nullptr) {
+            *error = TOX_ERR_NEW_MALLOC;
+        }
+
+        return nullptr;
+    }
+
+    machine->random_callback = random_callback;
+    machine->send_callback = send_callback;
+    machine->open_callback = open_callback;
+    machine->write_callback = write_callback;
+    machine->close_callback = close_callback;
+    machine->user_data = user_data;
+    machine->mem = sys.mem;
+    machine->rng.funcs = &machine_random_funcs;
+    machine->rng.self = machine;
+    machine->ns.funcs = &machine_network_funcs;
+    machine->ns.obj = machine;
+    machine->now_ms = now_ms;
+
+    sys.mono_time_callback = machine_now;
+    sys.mono_time_user_data = machine;
+    sys.rng = &machine->rng;
+    sys.ns = &machine->ns;
+    sys.ev_new_callback = machine_ev_new;
+    sys.ev_new_user_data = machine;
+
+    const Tox_Options_Testing testing = {&sys};
+    machine->tox = tox_new_testing(options, error, &testing, nullptr);
+
+    if (machine->tox == nullptr) {
+        tox_machine_kill(machine);
+        return nullptr;
+    }
+
+    return machine;
+}
+
+void tox_machine_kill(Tox_Machine *machine)
+{
+    if (machine == nullptr) {
+        return;
+    }
+
+    tox_kill(machine->tox);
+
+    // The TCP server may not have accepted all streams.
+    while (machine->sockets != nullptr) {
+        machine_close(machine, net_socket_from_native(machine->sockets->id));
+    }
+
+    mem_delete(machine->mem, machine);
+}
+
+Tox *tox_machine_get_tox(const Tox_Machine *machine)
+{
+    return machine->tox;
+}
+
+void tox_machine_set_time(Tox_Machine *machine, uint64_t now_ms)
+{
+    machine->now_ms = now_ms;
+}
+
+bool tox_machine_receive(Tox_Machine *machine, const Tox_Machine_Ip ip, uint16_t port,
+                         const uint8_t packet[], uint32_t packet_length)
+{
+    Machine_Socket *s = machine->sockets;
+
+    while (s != nullptr && s->type != TOX_SOCK_DGRAM) {
+        s = s->next;
+    }
+
+    if (s == nullptr || packet_length > MAX_UDP_PACKET_SIZE) {
+        return false;
+    }
+
+    // Tox turns mapped addresses back into IPv4.
+    Packet_Header header = {{{IP_TYPE_UNSPEC}}};
+    header.from.ip.type = IP_TYPE_V6;
+    memcpy(header.from.ip.value.v6.uint8, ip, SIZE_IP6);
+    header.from.port = net_htons(port);
+    header.size = packet_length;
+
+    uint8_t data[sizeof(header) + MAX_UDP_PACKET_SIZE];
+    memcpy(data, &header, sizeof(header));
+    memcpy(data + sizeof(header), packet, packet_length);
+    return put(machine, s, data, sizeof(header) + packet_length);
+}
+
+uint32_t tox_machine_accept(Tox_Machine *machine)
+{
+    Machine_Socket *s = add_socket(machine, TOX_SOCK_STREAM);
+
+    if (s == nullptr) {
+        return 0;
+    }
+
+    s->pending = true;
+    s->open = true;
+    return (uint32_t)s->id;
+}
+
+bool tox_machine_read(Tox_Machine *machine, uint32_t stream, const uint8_t bytes[], uint32_t bytes_length)
+{
+    Machine_Socket *s = find_stream(machine, stream);
+    return s != nullptr && put(machine, s, bytes, bytes_length);
+}
+
+void tox_machine_closed(Tox_Machine *machine, uint32_t stream)
+{
+    Machine_Socket *s = find_stream(machine, stream);
+
+    if (s != nullptr) {
+        s->open = false;
+    }
+}
