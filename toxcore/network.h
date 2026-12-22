@@ -149,10 +149,8 @@ bool sock_valid(Socket sock);
  * @param buf Data to send.
  * @param len Length of data.
  * @param ip_port IP and port to send data to.
- * @param net_profile Network profile to record the packet.
  */
-int net_send(const Network *_Nonnull ns, const Logger *_Nonnull log, Socket sock, const uint8_t *_Nonnull buf, size_t len, const IP_Port *_Nonnull ip_port,
-             Net_Profile *_Nullable net_profile);
+int net_send(const Network *_Nonnull ns, const Logger *_Nonnull log, Socket sock, const uint8_t *_Nonnull buf, size_t len, const IP_Port *_Nonnull ip_port);
 /**
  * Calls recv(sockfd, buf, len, MSG_NOSIGNAL).
  *

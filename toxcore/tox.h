@@ -1504,7 +1504,7 @@ typedef uint32_t Tox_Friend_Message_Id;
  * received, the triggered `friend_read_receipt` event will be passed this
  * message ID.
  *
- * Message IDs are unique per friend. The first message ID is 0. Message IDs are
+ * Message IDs are unique per friend. The first message ID is 1. Message IDs are
  * incremented by 1 each time a message is sent. If UINT32_MAX messages were
  * sent, the next message ID is 0.
  *

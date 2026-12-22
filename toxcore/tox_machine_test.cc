@@ -24,17 +24,21 @@ constexpr uint16_t kTcpPort = 3389;
 using Options_Ptr = std::unique_ptr<Tox_Options, decltype(&tox_options_free)>;
 using Ip = std::array<uint8_t, TOX_MACHINE_IP_SIZE>;
 
-Ip ip_of(uint8_t node) { return {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 1, 2, 3, node}; }
+Ip ip_of(uint8_t node, uint8_t network = 1)
+{
+    return {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, network, 2, 3, node};
+}
 
 // Machines on a network in memory. Everything arrives in the next step.
 class World {
 public:
     struct Node {
         World *world;
-        uint8_t id;
+        Ip ip;
         std::unique_ptr<Tox_Machine, decltype(&tox_machine_kill)> machine{
             nullptr, tox_machine_kill};
         std::string received;
+        bool friend_typing = false;
 
         Tox *tox() const { return tox_machine_get_tox(machine.get()); }
         bool online() const { return tox_self_get_connection_status(tox()) != TOX_CONNECTION_NONE; }
@@ -56,7 +60,12 @@ public:
     Node &spawn(const Tox_Options *options)
     {
         const uint8_t id = nodes_.size() + 1;
-        nodes_.push_back(std::unique_ptr<Node>(new Node{this, id}));
+        return spawn(options, ip_of(id));
+    }
+
+    Node &spawn(const Tox_Options *options, const Ip &ip)
+    {
+        nodes_.push_back(std::unique_ptr<Node>(new Node{this, ip}));
         Node &node = *nodes_.back();
         Tox_Err_New err;
         node.machine.reset(tox_machine_new(
@@ -87,6 +96,17 @@ public:
         return done();
     }
 
+    // Close all connections and drop all packets until the network is back.
+    void set_online(bool online)
+    {
+        online_ = online;
+        for (const auto &[here, there] : std::exchange(streams_, {})) {
+            if (here.first->machine != nullptr) {
+                tox_machine_closed(here.first->machine.get(), here.second);
+            }
+        }
+    }
+
     uint64_t now() const { return now_; }
     uint64_t packets() const { return packets_; }
     std::size_t streams() const { return streams_.size(); }
@@ -115,7 +135,7 @@ private:
     {
         World &world = *self(user_data).world;
         ++world.packets_;
-        const Ip from = ip_of(self(user_data).id);
+        const Ip from = self(user_data).ip;
         if (Node *to = world.find(ip); to != nullptr && port == kUdpPort) {
             world.events_.push_back([=, data = std::vector<uint8_t>(packet, packet + size)] {
                 if (to->machine != nullptr) {
@@ -182,7 +202,7 @@ private:
     Node *find(const uint8_t *ip) const
     {
         for (const auto &node : nodes_) {
-            if (std::equal(ip, ip + TOX_MACHINE_IP_SIZE, ip_of(node->id).begin())) {
+            if (online_ && std::equal(ip, ip + TOX_MACHINE_IP_SIZE, node->ip.begin())) {
                 return node.get();
             }
         }
@@ -192,6 +212,7 @@ private:
     std::independent_bits_engine<std::mt19937, 8, uint32_t> random_;
     uint64_t now_ = 1000;
     uint64_t packets_ = 0;
+    bool online_ = true;
     std::vector<std::function<void()>> events_;
     // Each stream from both sides.
     std::map<End, End> streams_;
@@ -252,6 +273,47 @@ struct Scenario {
     }
 };
 
+TEST(ToxMachine, ReportsUdpWithOnlyLanNodes)
+{
+    World world{12345};
+    const Options_Ptr options(tox_options_new(nullptr), tox_options_free);
+    ASSERT_NE(options, nullptr);
+    tox_options_set_start_port(options.get(), kUdpPort);
+    tox_options_set_tcp_port(options.get(), 0);
+    tox_options_set_local_discovery_enabled(options.get(), false);
+    const auto &alice = world.spawn(options.get(), ip_of(1, 10));
+    const auto &bob = world.spawn(options.get(), ip_of(2, 10));
+
+    Tox_Dht_Id dht_id;
+    tox_self_get_dht_id(alice.tox(), dht_id);
+    ASSERT_TRUE(tox_bootstrap(bob.tox(), "10.2.3.1", kUdpPort, dht_id, nullptr));
+    ASSERT_TRUE(world.run_until([&] { return bob.online(); }));
+    ASSERT_EQ(world.streams(), 0);
+    EXPECT_EQ(tox_self_get_connection_status(bob.tox()), TOX_CONNECTION_UDP);
+}
+
+TEST(ToxMachine, TypingStopsWhenFriendGoesOffline)
+{
+    Scenario scenario{true};
+    ASSERT_TRUE(
+        scenario.world.run_until([&] { return scenario.connection() != TOX_CONNECTION_NONE; }));
+    Tox *alice = scenario.alice->tox();
+    tox_callback_friend_typing(alice, [](Tox *, Tox_Friend_Number, bool typing, void *self) {
+        static_cast<World::Node *>(self)->friend_typing = typing;
+    });
+    ASSERT_TRUE(tox_self_set_typing(scenario.bob->tox(), 0, true, nullptr));
+    ASSERT_TRUE(scenario.world.run_until([&] { return scenario.alice->friend_typing; }));
+    EXPECT_TRUE(tox_friend_get_typing(alice, 0, nullptr));
+
+    scenario.bob->machine.reset();
+    ASSERT_TRUE(
+        scenario.world.run_until([&] { return scenario.connection() == TOX_CONNECTION_NONE; }));
+    Tox_Err_Friend_Query error;
+    EXPECT_FALSE(tox_friend_get_typing(alice, 0, &error));
+    EXPECT_EQ(error, TOX_ERR_FRIEND_QUERY_OK);
+    EXPECT_FALSE(scenario.alice->friend_typing);
+}
+
 TEST(ToxMachine, FriendsTalkOverUdp)
 {
     Scenario scenario{true};
@@ -265,6 +327,8 @@ TEST(ToxMachine, FriendsTalkThroughRelayWithoutUdp)
     Scenario scenario{false};
     ASSERT_TRUE(scenario.talk());
     EXPECT_EQ(scenario.connection(), TOX_CONNECTION_TCP);
+    ASSERT_TRUE(scenario.world.run_until([&] { return scenario.alice->online(); }));
+    EXPECT_EQ(tox_self_get_connection_status(scenario.alice->tox()), TOX_CONNECTION_TCP);
 }
 
 TEST(ToxMachine, ReconnectsWhenStreamsAreClosed)
@@ -286,6 +350,119 @@ TEST(ToxMachine, NodesGoOfflineWhenRelayDies)
     EXPECT_TRUE(scenario.world.run_until(
         [&] { return !scenario.alice->online() && !scenario.bob->online(); }));
     EXPECT_EQ(scenario.world.streams(), 0);
+}
+
+void replace_all_relays(uint8_t count)
+{
+    World world{12345};
+    const Options_Ptr server(tox_options_new(nullptr), tox_options_free);
+    const Options_Ptr client(tox_options_new(nullptr), tox_options_free);
+    ASSERT_NE(server, nullptr);
+    ASSERT_NE(client, nullptr);
+    tox_options_set_start_port(server.get(), kUdpPort);
+    tox_options_set_tcp_port(server.get(), kTcpPort);
+    tox_options_set_udp_enabled(client.get(), false);
+
+    const auto &alice = world.spawn(client.get(), ip_of(100));
+    Tox_Dht_Id id;
+    std::vector<World::Node *> relays;
+    for (uint8_t i = 1; i <= count; ++i) {
+        relays.push_back(&world.spawn(server.get(), ip_of(i)));
+        tox_self_get_dht_id(relays.back()->tox(), id);
+        const std::string ip = "1.2.3." + std::to_string(i);
+        ASSERT_TRUE(tox_bootstrap(alice.tox(), ip.c_str(), kUdpPort, id, nullptr));
+        ASSERT_TRUE(tox_add_tcp_relay(alice.tox(), ip.c_str(), kTcpPort, id, nullptr));
+    }
+    ASSERT_TRUE(world.run_until([&] { return alice.online(); }));
+    // Alice needs some time to use all of them.
+    const uint64_t later = world.now() + 60000;
+    ASSERT_TRUE(world.run_until([&] { return world.now() >= later; }));
+    for (World::Node *relay : relays) {
+        relay->machine.reset();
+    }
+    ASSERT_TRUE(world.run_until([&] { return !alice.online(); }));
+    ASSERT_EQ(world.streams(), 0);
+
+    // Bob starts fresh. Both clients use the same replacement node.
+    const auto &replacement = world.spawn(server.get(), ip_of(101));
+    const auto &bob = world.spawn(client.get(), ip_of(102));
+    tox_self_get_dht_id(replacement.tox(), id);
+    for (const auto *node : {&alice, &bob}) {
+        ASSERT_TRUE(tox_bootstrap(node->tox(), "1.2.3.101", kUdpPort, id, nullptr));
+        ASSERT_TRUE(tox_add_tcp_relay(node->tox(), "1.2.3.101", kTcpPort, id, nullptr));
+    }
+    ASSERT_TRUE(world.run_until([&] { return bob.online(); }));
+    EXPECT_TRUE(world.run_until([&] { return alice.online(); }));
+}
+
+TEST(ToxMachine, TcpOnlyClientCanBootstrapAgainAfterLosingItsOnlyRelay) { replace_all_relays(1); }
+
+TEST(ToxMachine, TcpOnlyClientCanBootstrapAgainAfterLosingSeveralRelays) { replace_all_relays(3); }
+
+TEST(ToxMachine, TcpOnlyFriendsTalkAgainAfterAnOutage)
+{
+    World world{12345};
+    const Options_Ptr options(tox_options_new(nullptr), tox_options_free);
+    ASSERT_NE(options, nullptr);
+    tox_options_set_start_port(options.get(), kUdpPort);
+    tox_options_set_tcp_port(options.get(), kTcpPort);
+    const auto &relay = world.spawn(options.get());
+    Tox_Dht_Id id;
+    tox_self_get_dht_id(relay.tox(), id);
+    for (int i = 0; i < 5; ++i) {
+        const auto &node = world.spawn(options.get());
+        ASSERT_TRUE(tox_bootstrap(node.tox(), "1.2.3.1", kUdpPort, id, nullptr));
+    }
+
+    tox_options_set_tcp_port(options.get(), 0);
+    tox_options_set_udp_enabled(options.get(), false);
+    const auto &alice = world.spawn(options.get());
+    const auto &bob = world.spawn(options.get());
+    Scenario::befriend(alice, bob);
+    Scenario::befriend(bob, alice);
+    const auto bootstrap = [&] {
+        for (const auto *node : {&alice, &bob}) {
+            ASSERT_TRUE(tox_bootstrap(node->tox(), "1.2.3.1", kUdpPort, id, nullptr));
+            ASSERT_TRUE(tox_add_tcp_relay(node->tox(), "1.2.3.1", kTcpPort, id, nullptr));
+        }
+    };
+    const auto connected = [&] {
+        return tox_friend_get_connection_status(alice.tox(), 0, nullptr) != TOX_CONNECTION_NONE
+            && tox_friend_get_connection_status(bob.tox(), 0, nullptr) != TOX_CONNECTION_NONE;
+    };
+    bootstrap();
+    ASSERT_TRUE(world.run_until(connected));
+
+    // Long enough to forget the DHT key of a friend.
+    world.set_online(false);
+    const uint64_t later = world.now() + 200000;
+    ASSERT_TRUE(world.run_until([&] { return world.now() >= later; }));
+    ASSERT_FALSE(connected());
+    world.set_online(true);
+    bootstrap();
+    EXPECT_TRUE(world.run_until(connected));
+}
+
+TEST(ToxMachine, ComesOnlineThroughLiveNodeWhenBootstrapNodeIsDead)
+{
+    World world{12345};
+    const Options_Ptr options(tox_options_new(nullptr), tox_options_free);
+    ASSERT_NE(options, nullptr);
+    tox_options_set_start_port(options.get(), kUdpPort);
+    auto &dead = world.spawn(options.get(), ip_of(1));
+    const auto &alice = world.spawn(options.get(), ip_of(2));
+    const auto &bob = world.spawn(options.get(), ip_of(3));
+
+    Tox_Dht_Id id;
+    tox_self_get_dht_id(dead.tox(), id);
+    dead.machine.reset();
+    ASSERT_TRUE(tox_bootstrap(alice.tox(), "1.2.3.1", kUdpPort, id, nullptr));
+
+    // Alice only learns about Bob because he bootstraps from her.
+    tox_self_get_dht_id(alice.tox(), id);
+    ASSERT_TRUE(tox_bootstrap(bob.tox(), "1.2.3.2", kUdpPort, id, nullptr));
+    ASSERT_TRUE(world.run_until([&] { return bob.online(); }));
+    EXPECT_TRUE(world.run_until([&] { return alice.online(); }));
 }
 
 TEST(ToxMachine, SameSeedGivesSameRun)

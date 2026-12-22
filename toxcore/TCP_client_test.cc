@@ -57,6 +57,81 @@ protected:
     {
         netprof_kill(mem, p);
     }
+
+    void check_http_connect(const char *host, const std::string &authority)
+    {
+        constexpr uint16_t port = 8080;
+        auto proxy = env.create_node();
+        auto client = env.create_node();
+        const auto *ns = &proxy->c_network;
+        const auto *mem = &client->c_memory;
+        IP_Port relay = {};
+        ASSERT_TRUE(addr_parse_ip(host, &relay.ip));
+        relay.port = net_htons(443);
+        TCP_Proxy_Info http = {};
+        http.proxy_type = TCP_PROXY_HTTP;
+        http.ip_port.ip = proxy->node->ip;
+        http.ip_port.port = net_htons(port);
+
+        const Socket listener = net_socket(ns, IP_TYPE_V4, TOX_SOCK_STREAM, TOX_PROTO_TCP);
+        ASSERT_TRUE(sock_valid(listener));
+        ASSERT_TRUE(set_socket_nonblock(ns, listener));
+        ASSERT_TRUE(bind_to_port(ns, listener, IP_TYPE_V4, port));
+        ASSERT_EQ(net_listen(ns, listener, 1), 0);
+
+        uint8_t relay_pk[CRYPTO_PUBLIC_KEY_SIZE];
+        uint8_t relay_sk[CRYPTO_SECRET_KEY_SIZE];
+        crypto_new_keypair(&proxy->c_random, relay_pk, relay_sk);
+        uint8_t client_pk[CRYPTO_PUBLIC_KEY_SIZE];
+        uint8_t client_sk[CRYPTO_SECRET_KEY_SIZE];
+        crypto_new_keypair(&client->c_random, client_pk, client_sk);
+
+        Logger *log = logger_new(mem);
+        Mono_Time *clock = create_mono_time(mem);
+        Net_Profile *profile = netprof_new(log, mem);
+        Ev *ev = FakeEvent::create(client->node->fake_network(), mem);
+        TCP_Client_Connection *conn
+            = new_tcp_connection(log, mem, clock, &client->c_random, &client->c_network, ev, &relay,
+                relay_pk, client_pk, client_sk, &http, profile, this, 0);
+        ASSERT_NE(conn, nullptr);
+
+        Socket peer = net_invalid_socket();
+        std::string request;
+        const auto deadline = env.clock().current_time_ms() + 5000;
+        while (env.clock().current_time_ms() < deadline) {
+            env.advance_time(10);
+            mono_time_update(clock);
+            do_tcp_connection(log, clock, conn, nullptr);
+            if (!sock_valid(peer)) {
+                peer = net_accept(ns, listener);
+                if (!sock_valid(peer)) {
+                    continue;
+                }
+                EXPECT_TRUE(set_socket_nonblock(ns, peer));
+            }
+            uint8_t bytes[256];
+            IP_Port remote = {};
+            const int len = net_recv(ns, log, peer, bytes, sizeof(bytes), &remote);
+            if (len > 0) {
+                request.append(reinterpret_cast<const char *>(bytes), len);
+                if (request.find("\r\n\r\n") != std::string::npos) {
+                    break;
+                }
+            }
+        }
+
+        kill_tcp_connection(conn);
+        ev_kill(ev);
+        netprof_kill(mem, profile);
+        logger_kill(log);
+        mono_time_free(mem, clock);
+        if (sock_valid(peer)) {
+            kill_sock(ns, peer);
+        }
+        kill_sock(ns, listener);
+
+        EXPECT_EQ(request, "CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority + "\r\n\r\n");
+    }
 };
 
 TEST_F(TCPClientTest, ConnectsToRelay)
@@ -180,7 +255,7 @@ TEST_F(TCPClientTest, ConnectsToRelay)
                     );
 
                     net_send(&server_node->c_network, server_log, accepted_sock, response,
-                        sizeof(response), &remote, nullptr);
+                        sizeof(response), &remote);
                 }
             }
         }
@@ -211,6 +286,13 @@ TEST_F(TCPClientTest, ConnectsToRelay)
     logger_kill(client_log);
     logger_kill(server_log);
     mono_time_free(&client_node->c_memory, client_time);
+}
+
+TEST_F(TCPClientTest, HttpConnectToIPv4Relay) { check_http_connect("192.0.2.1", "192.0.2.1:443"); }
+
+TEST_F(TCPClientTest, HttpConnectToIPv6Relay)
+{
+    check_http_connect("2001:db8::1", "[2001:db8::1]:443");
 }
 
 TEST_F(TCPClientTest, SendDataIntegerOverflow)
@@ -273,7 +355,7 @@ TEST_F(TCPClientTest, SendDataIntegerOverflow)
 
         IP_Port remote = {{IP_TYPE_UNSPEC}};
         net_send(&server_node->c_network, server_log, accepted_sock, packet.data(), packet_size,
-            &remote, nullptr);
+            &remote);
     };
 
     while (env.clock().current_time_ms() - start_time < 5000) {
@@ -324,7 +406,7 @@ TEST_F(TCPClientTest, SendDataIntegerOverflow)
                     encrypt_data_symmetric(&server_node->c_memory, shared_key, resp_nonce,
                         resp_plain, TCP_HANDSHAKE_PLAIN_SIZE, response + CRYPTO_NONCE_SIZE);
                     net_send(&server_node->c_network, server_log, accepted_sock, response,
-                        sizeof(response), &remote, nullptr);
+                        sizeof(response), &remote);
 
                     // FIX: Update shared key using Client's Ephemeral PK and Server's Ephemeral SK
                     encrypt_precompute(plain, temp_sk, shared_key);
@@ -436,8 +518,7 @@ protected:
         IP_Port remote = {{IP_TYPE_UNSPEC}};
         if (!answer.empty()) {
             net_send(&proxy_->c_network, log_, accepted_,
-                reinterpret_cast<const std::uint8_t *>(answer.data()), answer.size(), &remote,
-                nullptr);
+                reinterpret_cast<const std::uint8_t *>(answer.data()), answer.size(), &remote);
         }
         std::string received;
         for (int i = 0; i < 20; ++i) {

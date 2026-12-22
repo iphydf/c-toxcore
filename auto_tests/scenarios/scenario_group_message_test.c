@@ -139,6 +139,9 @@ static void peer0_script(ToxNode *self, void *ctx)
     WAIT_UNTIL(state->custom_packets_received >= 2);
     WAIT_UNTIL(state->custom_private_packets_received >= 2);
 
+    // Peer1 sends more custom packets after the lossless test.
+    ck_assert(tox_group_set_ignore(tox, state->group_number, state->peer_id, true, nullptr));
+
     // Lossless test
     uint8_t m[TOX_GROUP_MAX_MESSAGE_LENGTH];
     for (uint16_t i = 0; i <= MAX_NUM_MESSAGES_LOSSLESS_TEST; ++i) {
@@ -156,13 +159,18 @@ static void peer0_script(ToxNode *self, void *ctx)
         }
     }
 
+    // The status arrives after the custom packets.
+    WAIT_UNTIL(tox_group_peer_get_status(tox, state->group_number, state->peer_id, nullptr) == TOX_USER_STATUS_AWAY);
+    ck_assert(state->custom_packets_received == 2);
+    ck_assert(state->custom_private_packets_received == 2);
+
     tox_node_log(self, "Done");
 }
 
 static void peer1_script(ToxNode *self, void *ctx)
 {
     const GroupState *state = (const GroupState *)ctx;
-    const Tox *tox = tox_node_get_tox(self);
+    Tox *tox = tox_node_get_tox(self);
     Tox_Dispatch *dispatch = tox_node_get_dispatch(self);
 
     tox_dispatch_callback_group_invite(dispatch, on_group_invite);
@@ -183,6 +191,11 @@ static void peer1_script(ToxNode *self, void *ctx)
     tox_group_send_custom_private_packet(tox, state->group_number, state->peer_id, false, (const uint8_t *)TEST_CUSTOM_PRIVATE_PACKET, TEST_CUSTOM_PRIVATE_PACKET_LEN, nullptr);
 
     WAIT_UNTIL(state->lossless_done);
+
+    tox_group_send_custom_packet(tox, state->group_number, true, (const uint8_t *)TEST_CUSTOM_PACKET, TEST_CUSTOM_PACKET_LEN, nullptr);
+    tox_group_send_custom_private_packet(tox, state->group_number, state->peer_id, true, (const uint8_t *)TEST_CUSTOM_PRIVATE_PACKET, TEST_CUSTOM_PRIVATE_PACKET_LEN, nullptr);
+    tox_group_self_set_status(tox, state->group_number, TOX_USER_STATUS_AWAY, nullptr);
+
     tox_node_log(self, "Done");
 }
 
