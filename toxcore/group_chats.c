@@ -554,6 +554,19 @@ static bool validate_password(const GC_Chat *_Nonnull chat, const uint8_t *_Nonn
     return memcmp(chat->shared_state.password, password, length) == 0;
 }
 
+/** Returns true if `data` starts with the length and bytes of the current group password. */
+static bool unpack_validate_password(const GC_Chat *_Nonnull chat, const uint8_t *_Nullable data, uint16_t length)
+{
+    if (data == nullptr || length < sizeof(uint16_t) + MAX_GC_PASSWORD_SIZE) {
+        return false;
+    }
+
+    uint16_t password_length;
+    net_unpack_u16(data, &password_length);
+
+    return validate_password(chat, data + sizeof(uint16_t), password_length);
+}
+
 /** @brief Returns the chat object that contains a peer with a public key equal to `id`.
  *
  * `id` must be at least ENC_PUBLIC_KEY_SIZE bytes in length.
@@ -2173,16 +2186,7 @@ static int handle_gc_sync_request(GC_Chat *_Nonnull chat, uint32_t peer_number, 
     net_unpack_u16(data, &sync_flags);
 
     if (chat_is_password_protected(chat)) {
-        if (length < (sizeof(uint16_t) * 2) + MAX_GC_PASSWORD_SIZE) {
-            return -2;
-        }
-
-        uint16_t password_length;
-        net_unpack_u16(data + sizeof(uint16_t), &password_length);
-
-        const uint8_t *password = data + (sizeof(uint16_t) * 2);
-
-        if (!validate_password(chat, password, password_length)) {
+        if (!unpack_validate_password(chat, data + sizeof(uint16_t), length - sizeof(uint16_t))) {
             LOGGER_DEBUG(chat->log, "Invalid password");
             return -2;
         }
@@ -2279,21 +2283,38 @@ static int handle_gc_tcp_relays(GC_Chat *_Nonnull chat, GC_Connection *_Nonnull 
  *
  * Return true on success.
  */
-static bool send_gc_invite_request(const GC_Chat *_Nonnull chat, GC_Connection *_Nonnull gconn)
+static bool send_gc_invite_request(const GC_Chat *_Nonnull chat, GC_Connection *_Nonnull gconn, bool with_password)
 {
     if (!chat_is_password_protected(chat)) {
         return send_lossless_group_packet(chat, gconn, nullptr, 0, GP_INVITE_REQUEST);
     }
 
-    uint8_t data[sizeof(uint16_t) + MAX_GC_PASSWORD_SIZE];
+    uint8_t data[sizeof(uint16_t) + MAX_GC_PASSWORD_SIZE] = {0};
 
-    net_pack_u16(data, chat->shared_state.password_length);
-    uint16_t length = sizeof(uint16_t);
+    if (with_password) {
+        net_pack_u16(data, chat->shared_state.password_length);
+        memcpy(data + sizeof(uint16_t), chat->shared_state.password, MAX_GC_PASSWORD_SIZE);
+    }
 
-    memcpy(data + length, chat->shared_state.password, MAX_GC_PASSWORD_SIZE);
-    length += MAX_GC_PASSWORD_SIZE;
+    return send_lossless_group_packet(chat, gconn, data, sizeof(data), GP_INVITE_REQUEST);
+}
 
-    return send_lossless_group_packet(chat, gconn, data, length, GP_INVITE_REQUEST);
+/** @brief Sends the invite request that we held back until the peer sent the group password.
+ *
+ * If the password is wrong, we send the request without one. This tells members with a newer
+ * password that we have an old one.
+ *
+ * Return true on success, or if we didn't hold back a request.
+ */
+static bool send_gc_held_back_invite_request(const GC_Chat *_Nonnull chat, GC_Connection *_Nonnull gconn, bool valid_password)
+{
+    if (!gconn->needs_password) {
+        return true;
+    }
+
+    gconn->needs_password = !valid_password;
+
+    return send_gc_invite_request(chat, gconn, valid_password);
 }
 
 static bool send_gc_invite_response(const GC_Chat *_Nonnull chat, GC_Connection *_Nonnull gconn)
@@ -2308,6 +2329,11 @@ static bool send_gc_invite_response(const GC_Chat *_Nonnull chat, GC_Connection 
  */
 static int handle_gc_invite_response(GC_Chat *_Nonnull chat, GC_Connection *_Nonnull gconn)
 {
+    if (gconn->needs_password) {
+        LOGGER_DEBUG(chat->log, "Ignoring invite response we didn't request");
+        return 0;
+    }
+
     // After a restart, the peer doesn't know us any more.
     gconn->needs_peer_exchange = true;
 
@@ -2384,14 +2410,20 @@ static bool send_gc_invite_response_reject(const GC_Chat *_Nonnull chat, GC_Conn
  */
 static int handle_gc_invite_request(GC_Chat *_Nonnull chat, uint32_t peer_number, const uint8_t *_Nullable data, uint16_t length)
 {
-    if (chat->shared_state.version == 0) {  // we aren't synced yet; ignore request
-        return 0;
-    }
-
     GC_Connection *gconn = get_gc_connection(chat, peer_number);
 
     if (gconn == nullptr) {
         return -4;
+    }
+
+    const bool valid_password = !chat_is_password_protected(chat) || unpack_validate_password(chat, data, length);
+
+    if (!send_gc_held_back_invite_request(chat, gconn, valid_password)) {
+        return -3;
+    }
+
+    if (chat->shared_state.version == 0) {  // we aren't synced yet; ignore request
+        return 0;
     }
 
     int ret = -1;
@@ -2403,22 +2435,10 @@ static int handle_gc_invite_request(GC_Chat *_Nonnull chat, uint32_t peer_number
         goto FAILED_INVITE;
     }
 
-    if (chat_is_password_protected(chat)) {
+    if (!valid_password) {
         invite_error = GJ_INVALID_PASSWORD;
         ret = -2;
-
-        if (length < sizeof(uint16_t) + MAX_GC_PASSWORD_SIZE) {
-            goto FAILED_INVITE;
-        }
-
-        uint16_t password_length;
-        net_unpack_u16(data, &password_length);
-
-        const uint8_t *password = data + sizeof(uint16_t);
-
-        if (!validate_password(chat, password, password_length)) {
-            goto FAILED_INVITE;
-        }
+        goto FAILED_INVITE;
     }
 
     if (!send_gc_invite_response(chat, gconn)) {
@@ -2868,6 +2888,11 @@ static int handle_gc_peer_info_request(const GC_Chat *_Nonnull chat, uint32_t pe
         return -1;
     }
 
+    if (gconn->needs_password) {
+        LOGGER_DEBUG(chat->log, "Ignoring peer info request from a peer that didn't send the password");
+        return 0;
+    }
+
     if (!send_self_to_peer(chat, gconn)) {
         return -2;
     }
@@ -2932,19 +2957,15 @@ static int handle_gc_peer_info_response(const GC_Session *_Nonnull c, GC_Chat *_
     uint16_t unpacked_len = 0;
 
     if (chat_is_password_protected(chat)) {
-        if (length < sizeof(uint16_t) + MAX_GC_PASSWORD_SIZE) {
+        if (!unpack_validate_password(chat, data, length)) {
             return -5;
         }
 
-        uint16_t password_length;
-        net_unpack_u16(data, &password_length);
-        unpacked_len += sizeof(uint16_t);
+        unpacked_len += sizeof(uint16_t) + MAX_GC_PASSWORD_SIZE;
 
-        if (!validate_password(chat, data + unpacked_len, password_length)) {
-            return -5;
+        if (!send_gc_held_back_invite_request(chat, gconn, true)) {
+            LOGGER_WARNING(chat->log, "Failed to send invite request");
         }
-
-        unpacked_len += MAX_GC_PASSWORD_SIZE;
     }
 
     if (length <= unpacked_len) {
@@ -5566,7 +5587,14 @@ static int handle_gc_hs_response_ack(const GC_Chat *_Nonnull chat, GC_Connection
 {
     gconn->handshaked = true;  // has to be true before we can send a lossless packet
 
-    if (!send_gc_invite_request(chat, gconn)) {
+    // Anyone can do a handshake. Peers that contact us need to send the password first.
+    gconn->needs_password = chat_is_password_protected(chat) && gconn->last_handshake_request == 0 && !gconn->confirmed;
+
+    if (gconn->needs_password) {
+        return 0;
+    }
+
+    if (!send_gc_invite_request(chat, gconn, true)) {
         gconn->handshaked = false;
         return -1;
     }
@@ -5930,6 +5958,11 @@ static int handle_gc_handshake_response(const GC_Chat *_Nonnull chat, const IP_P
         return -1;
     }
 
+    if (gconn->last_handshake_request == 0) {
+        LOGGER_DEBUG(chat->log, "Got a handshake response we didn't request");
+        return -1;
+    }
+
     if (ipp != nullptr) {
         gcc_set_ip_port(gconn, ipp);
         gconn->last_received_direct_time = mono_time_get(chat->mono_time);
@@ -5967,7 +6000,7 @@ static int handle_gc_handshake_response(const GC_Chat *_Nonnull chat, const IP_P
 
     switch (request_type) {
         case HS_INVITE_REQUEST: {
-            if (!send_gc_invite_request(chat, gconn)) {
+            if (!send_gc_invite_request(chat, gconn, true)) {
                 return -1;
             }
 
