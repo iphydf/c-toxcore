@@ -115,6 +115,16 @@ static void legacy_handle_packet(Tox *_Nonnull tox, Tox_Friend_Number friend_num
     }
 }
 
+static void legacy_connection_status(Tox *_Nonnull tox, uint32_t friend_number, Tox_Connection connection_status,
+                                     void *_Nullable user_data)
+{
+    const ToxAV *av = (const ToxAV *)tox_get_av_object(tox);
+
+    if (av != nullptr && connection_status == TOX_CONNECTION_NONE) {
+        tox_av_friend_connection_status(av->av, friend_number, false, nullptr);
+    }
+}
+
 static void legacy_detach(Tox *_Nonnull tox)
 {
     for (uint8_t i = PACKET_ID_RANGE_LOSSY_AV_START; i <= PACKET_ID_RANGE_LOSSY_AV_END; ++i) {
@@ -125,6 +135,7 @@ static void legacy_detach(Tox *_Nonnull tox)
     tox_callback_friend_lossy_packet_per_pktid(tox, nullptr, RTP_TYPE_VIDEO);
     tox_callback_friend_lossy_packet_per_pktid(tox, nullptr, BWC_PACKET_ID);
     tox_callback_friend_lossless_packet_per_pktid(tox, nullptr, PACKET_ID_MSI);
+    tox_callback_friend_connection_status_av(tox, nullptr);
 
     // set ToxAV object to NULL in toxcore
     tox_set_av_object(tox, nullptr);
@@ -182,6 +193,7 @@ ToxAV *toxav_new(Tox *tox, Toxav_Err_New *error)
     tox_callback_friend_lossy_packet_per_pktid(tox, legacy_handle_packet, RTP_TYPE_VIDEO);
     tox_callback_friend_lossy_packet_per_pktid(tox, legacy_handle_packet, BWC_PACKET_ID);
     tox_callback_friend_lossless_packet_per_pktid(tox, legacy_handle_packet, PACKET_ID_MSI);
+    tox_callback_friend_connection_status_av(tox, legacy_connection_status);
 
     tox_set_av_object(tox, av);
 
