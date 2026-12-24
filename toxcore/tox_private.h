@@ -157,6 +157,15 @@ void tox_callback_friend_lossy_packet_per_pktid(Tox *_Nonnull tox, tox_friend_lo
 void tox_callback_friend_lossless_packet_per_pktid(Tox *_Nonnull tox, tox_friend_lossless_packet_cb *_Nullable callback, uint8_t pktid);
 
 /**
+ * Set the callback for the `friend_connection_status` event that ToxAV uses.
+ * Pass NULL to unset.
+ *
+ * It's called in addition to the client's callback. It's also called with
+ * `TOX_CONNECTION_NONE` when the friend is deleted.
+ */
+void tox_callback_friend_connection_status_av(Tox *_Nonnull tox, tox_friend_connection_status_cb *_Nullable callback);
+
+/**
  * Send a lossless packet with any packet ID, including the IDs toxcore uses
  * for its own packets.
  *

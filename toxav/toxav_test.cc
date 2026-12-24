@@ -400,7 +400,16 @@ TEST_F(ToxAvTest, CallEndsWhenTheFriendDisconnects)
     step();
 
     ASSERT_TRUE(tox_av_friend_connection_status(alice, 0, false, nullptr));
-    tox_av_iterate(alice);
+    EXPECT_EQ(alice_state, TOX_AV_FRIEND_CALL_STATE_ERROR);
+}
+
+TEST_F(ToxAvTest, RingingEndsWhenTheFriendDisconnects)
+{
+    Tox_Err_Av_Call call_err;
+    ASSERT_TRUE(tox_av_call(alice, 0, 48, 0, &call_err));
+    step();
+
+    ASSERT_TRUE(tox_av_friend_connection_status(alice, 0, false, nullptr));
     EXPECT_EQ(alice_state, TOX_AV_FRIEND_CALL_STATE_ERROR);
 }
 

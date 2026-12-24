@@ -1589,6 +1589,10 @@ bool tox_friend_delete(Tox *tox, uint32_t friend_number, Tox_Err_Friend_Delete *
         return false;
     }
 
+    if (tox->friend_connection_status_callback_av != nullptr) {
+        tox->friend_connection_status_callback_av(tox, friend_number, TOX_CONNECTION_NONE, nullptr);
+    }
+
     SET_ERROR_PARAMETER(error, TOX_ERR_FRIEND_DELETE_OK);
     return true;
 }

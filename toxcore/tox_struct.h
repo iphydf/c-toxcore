@@ -48,6 +48,7 @@ struct Tox {
     tox_conference_peer_name_cb *_Nullable conference_peer_name_callback;
     tox_conference_peer_list_changed_cb *_Nullable conference_peer_list_changed_callback;
     tox_dht_nodes_response_cb *_Nullable dht_nodes_response_callback;
+    tox_friend_connection_status_cb *_Nullable friend_connection_status_callback_av;
     tox_friend_lossy_packet_cb *_Nullable friend_lossy_packet_callback_per_pktid[UINT8_MAX + 1];
     tox_friend_lossless_packet_cb *_Nullable friend_lossless_packet_callback_per_pktid[UINT8_MAX + 1];
     tox_group_peer_name_cb *_Nullable group_peer_name_callback;

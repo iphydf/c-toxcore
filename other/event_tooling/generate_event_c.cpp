@@ -658,6 +658,13 @@ void generate_event_impl(const std::string& event_name, const std::vector<EventT
         f << "    tox->" << event_name_l << "_callback_per_pktid[event->data[0]](tox, event->friend_number, event->data, event->data_length, user_data);\n";
         f << "    tox_lock(tox);\n";
     } else {
+        if (event_name_l == "friend_connection_status") {
+            f << "    if (tox->friend_connection_status_callback_av != nullptr) {\n";
+            f << "        tox_unlock(tox);\n";
+            f << "        tox->friend_connection_status_callback_av(tox, event->friend_number, event->connection_status, user_data);\n";
+            f << "        tox_lock(tox);\n";
+            f << "    }\n\n";
+        }
         f << "    if (tox->" << event_name_l << "_callback == nullptr) {\n        return;\n    }\n\n";
         f << "    tox_unlock(tox);\n";
         f << "    tox->" << event_name_l << "_callback(tox, ";
