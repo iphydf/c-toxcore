@@ -194,6 +194,14 @@ void tox_events_handle_friend_connection_status(
 
 void tox_events_handle_friend_connection_status_dispatch(Tox *tox, const Tox_Event_Friend_Connection_Status *event, void *user_data)
 {
+    tox_friend_connection_status_cb *const callback_av = tox->friend_connection_status_callback_av;
+
+    if (callback_av != nullptr) {
+        tox_unlock(tox);
+        callback_av(tox, event->friend_number, event->connection_status, user_data);
+        tox_lock(tox);
+    }
+
     tox_friend_connection_status_cb *const callback = tox->friend_connection_status_callback;
 
     if (callback == nullptr) {

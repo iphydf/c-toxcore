@@ -37,15 +37,31 @@ struct ToxAVCall {
 
     BWController *_Nullable bwc;
 
+    /** The mutexes and maybe some of the audio and video sessions exist. */
+    bool prepared;
     bool active;
     /** This call was started by the friend and hasn't been answered yet. */
     bool incoming;
-    MSICall *_Nullable msi_call;
+    /**
+     * The call is over. A callback may still be running, so we free the call in
+     * the next iteration. Only set this with both `mutex` and `toxav_call_mutex`.
+     */
+    bool ended;
+    /**
+     * Number of threads that are iterating this call.
+     *
+     * @guarded_by mutex
+     */
+    uint8_t iterating;
     Tox_Av_Friend_Number friend_number;
 
     uint32_t audio_bit_rate; /* Sending audio bit rate */
     uint32_t video_bit_rate; /* Sending video bit rate */
 
+    /** Our capabilities. The friend knows about them. */
+    uint8_t self_capabilities;
+    /** Capabilities of the friend. */
+    uint8_t peer_capabilities;
     /** Required for monitoring changes in states */
     uint8_t previous_self_capabilities;
 
@@ -64,11 +80,11 @@ struct ToxAVCall {
 /** Decode time statistics */
 typedef struct DecodeTimeStats {
     /** Measure count */
-    int32_t count;
+    uint32_t count;
     /** Last cycle total */
-    int32_t total;
+    uint64_t total;
     /** Average decoding time in ms */
-    int32_t average;
+    uint32_t average;
 
     /** Calculated iteration interval */
     uint32_t interval;

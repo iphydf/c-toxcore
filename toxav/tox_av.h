@@ -19,9 +19,13 @@
  * function type named `tox_av_{event}_cb` and a function to register it named
  * `tox_av_callback_{event}`. Passing a NULL callback will result in no callback
  * being registered for that event. Lack of some event handlers will cause the
- * library to drop calls before they are started. Hanging up call from a
- * callback causes undefined behaviour. Clients must not call any function of
- * the Tox_Av in the callbacks that send packets.
+ * library to drop calls before they are started.
+ *
+ * Clients can hang up a call in any of its callbacks, if the callback runs on
+ * the thread that calls the other functions. They must not call
+ * tox_av_iterate, tox_av_kill, tox_av_receive_packet or
+ * tox_av_friend_connection_status in a callback, and no function of the Tox_Av
+ * at all in the callbacks that send packets.
  *
  * @section tox_av_threading Threading implications
  *

@@ -78,8 +78,6 @@ typedef struct MSICall {
     uint32_t friend_number; /* Index of this call in MSISession */
     MSIError error; /* Last error */
 
-    void *_Nullable user_data; /* Pointer to av call handler */
-
     struct MSICall *_Nullable next;
     struct MSICall *_Nullable prev;
 } MSICall;
@@ -146,20 +144,19 @@ int msi_kill(const Logger *_Nonnull log, MSISession *_Nullable session);
 /**
  * Send invite request to friend_number.
  */
-int msi_invite(const Logger *_Nonnull log, MSISession *_Nonnull session, MSICall *_Nonnull *_Nonnull call,
-               uint32_t friend_number, uint8_t capabilities);
+int msi_invite(const Logger *_Nonnull log, MSISession *_Nonnull session, uint32_t friend_number, uint8_t capabilities);
 /**
- * Hangup call. NOTE: `call` will be freed
+ * Hangup call.
  */
-int msi_hangup(const Logger *_Nonnull log, MSICall *_Nullable call);
+int msi_hangup(const Logger *_Nonnull log, MSISession *_Nonnull session, uint32_t friend_number);
 /**
  * Answer call request.
  */
-int msi_answer(const Logger *_Nonnull log, MSICall *_Nullable call, uint8_t capabilities);
+int msi_answer(const Logger *_Nonnull log, MSISession *_Nonnull session, uint32_t friend_number, uint8_t capabilities);
 /**
  * Change capabilities of the call.
  */
-int msi_change_capabilities(const Logger *_Nonnull log, MSICall *_Nullable call, uint8_t capabilities);
+int msi_change_capabilities(const Logger *_Nonnull log, MSISession *_Nonnull session, uint32_t friend_number, uint8_t capabilities);
 
 /**
  * Handle incoming MSI packet.

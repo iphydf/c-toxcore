@@ -20,7 +20,12 @@
  * registered, so if a client needs multiple event listeners, it needs to
  * implement the dispatch functionality itself. Unlike the toxcore API, lack of
  * some event handlers will cause the the library to drop calls before they are
- * started. Hanging up call from a callback causes undefined behaviour.
+ * started.
+ *
+ * Clients can hang up a call in any of its callbacks, if the callback runs on
+ * the Tox thread (see below). Iterating or killing the ToxAV in a callback
+ * causes undefined behaviour, and so does deleting a friend, conference or
+ * group in the audio callback of a conference.
  *
  * @section av_threading Threading implications
  *
