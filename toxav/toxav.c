@@ -494,6 +494,11 @@ bool tox_av_friend_connection_status(Tox_Av *av, Tox_Av_Friend_Number friend_num
 
     pthread_mutex_unlock(av->mutex);
 
+    if (!connected) {
+        /* This also ends a call that's still ringing. */
+        msi_call_timeout(av->msi, av->log, friend_number);
+    }
+
     if (error != nullptr) {
         *error = rc;
     }
@@ -558,28 +563,23 @@ static void iterate_common(Tox_Av *_Nonnull av, bool audio)
     int32_t frame_time = CALL_ITERATION_INTERVAL_MS;
 
     for (ToxAVCall *i = av->calls; i != nullptr; i = i->next) {
-        const Tox_Av_Friend_Number fid = i->friend_number;
-        const bool is_offline = !friend_is_connected(av, fid);
+        if (!i->active) {
+            continue;
+        }
 
         pthread_mutex_lock(i->toxav_call_mutex);
         pthread_mutex_unlock(av->mutex);
 
-        /* A call still ringing ends too, or it would stay forever. */
-        if (is_offline) {
-            pthread_mutex_unlock(i->toxav_call_mutex);
-            msi_call_timeout(av->msi, av->log, fid);
-            pthread_mutex_lock(av->mutex);
-            break;
-        }
+        const Tox_Av_Friend_Number fid = i->friend_number;
 
-        if (i->active && audio) {
+        if (audio) {
             ac_iterate(i->audio);
 
             if ((i->msi_call->self_capabilities & MSI_CAP_R_AUDIO) != 0 &&
                     (i->msi_call->peer_capabilities & MSI_CAP_S_AUDIO) != 0) {
                 frame_time = min_s32(ac_get_lp_frame_duration(i->audio), frame_time);
             }
-        } else if (i->active) {
+        } else {
             vc_iterate(i->video);
 
             if ((i->msi_call->self_capabilities & MSI_CAP_R_VIDEO) != 0 &&

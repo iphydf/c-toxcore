@@ -86,6 +86,12 @@ void tox_callback_friend_lossless_packet_per_pktid(Tox *tox, tox_friend_lossless
     }
 }
 
+void tox_callback_friend_connection_status_av(Tox *tox, tox_friend_connection_status_cb *callback)
+{
+    assert(tox != nullptr);
+    tox->friend_connection_status_callback_av = callback;
+}
+
 void tox_set_av_object(Tox *tox, void *object)
 {
     assert(tox != nullptr);
