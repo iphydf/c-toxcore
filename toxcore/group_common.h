@@ -104,6 +104,8 @@ typedef struct GC_Session_Keys {
     uint8_t     secret_key[ENC_SECRET_KEY_SIZE];   /* self session secret key for this peer */
     uint8_t     shared_key[CRYPTO_SHARED_KEY_SIZE];  /* made with our session sk and peer's session pk */
     uint8_t     other_shared_key[CRYPTO_SHARED_KEY_SIZE];  /* the old or new shared key during a key rotation */
+    uint8_t     next_secret_key[ENC_SECRET_KEY_SIZE];  /* self session secret key for the next session */
+    uint8_t     next_shared_key[CRYPTO_SHARED_KEY_SIZE];  /* the shared key of the next session */
 } GC_Session_Keys;
 
 typedef struct GC_Connection {
@@ -163,6 +165,13 @@ typedef struct GC_Connection {
     bool        is_pending_handshake_response;
     bool        is_oob_handshake;
     bool        needs_password;  /* true if this peer contacted us, but didn't send the group password yet */
+
+    bool        has_next_session;  /* true if the peer asked for another session, but didn't use it yet */
+    uint8_t     next_session_public_key[ENC_PUBLIC_KEY_SIZE];  /* self session public key for the next session */
+    uint8_t     next_peer_session_public_key[ENC_PUBLIC_KEY_SIZE];  /* peer's session pk for the next session */
+    uint8_t     next_handshake_type;
+    IP_Port     next_ip_port;  /* where the peer asked for the next session, unset if that was over TCP */
+    Node_format next_tcp_relay;  /* relay advertised with the next session request, if any */
 
     uint64_t    last_key_rotation;  /* the last time we rotated session keys for this peer */
     bool        pending_key_rotation_request;

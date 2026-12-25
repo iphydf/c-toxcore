@@ -6,10 +6,12 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -470,6 +472,73 @@ TEST_F(GroupLossless, ReportsANameChangedWhileAway)
     EXPECT_EQ(bob_joins_, 0);
 }
 
+// Parameters: Alice gets the old packet, Alice connects last, the group was public at first.
+class GroupOldHandshake : public GroupLossless,
+                          public ::testing::WithParamInterface<std::tuple<bool, bool, bool>> {
+protected:
+    void reconnect(Tox *tox, uint32_t group_number)
+    {
+        ASSERT_TRUE(tox_group_disconnect(tox, group_number, nullptr));
+        run_for(1000);
+        uint8_t chat_id[TOX_GROUP_CHAT_ID_SIZE];
+        ASSERT_TRUE(tox_group_get_chat_id(tox, group_number, chat_id, nullptr));
+        const uint8_t name[] = "name";
+        tox_group_join(tox, chat_id, name, sizeof(name) - 1, nullptr, 0, nullptr);
+        run_until([&]() { return is_connected(); }, 60000);
+        ASSERT_TRUE(is_connected());
+        run_for(5000);
+    }
+
+    void set_privacy(Tox_Group_Privacy_State state)
+    {
+        tox_group_set_privacy_state(alice_.get(), alice_group_, state, nullptr);
+        run_for(1000);
+    }
+
+    bool is_connected()
+    {
+        const GC_Connection *alice_conn = conn(alice_.get(), alice_group_);
+        const GC_Connection *bob_conn = conn(bob_.get(), bob_group_);
+        return alice_conn != nullptr && bob_conn != nullptr && alice_conn->confirmed
+            && bob_conn->confirmed;
+    }
+};
+
+// Relays can delay a request or its response. The peers may have connected again since.
+TEST_P(GroupOldHandshake, DoesNotBreakTheConnection)
+{
+    const auto [is_request, is_alice_last, was_public] = GetParam();
+    const SimulatedNode &receiver = is_request ? *alice_node_ : *bob_node_;
+    std::optional<tox::test::Packet> packet;
+    drop_ = [&](const tox::test::Packet &p) {
+        if (!packet.has_value() && is_group_packet(p, NET_PACKET_GC_HANDSHAKE, receiver)) {
+            packet = p;
+        }
+        return false;
+    };
+    if (was_public) {
+        set_privacy(TOX_GROUP_PRIVACY_STATE_PUBLIC);
+    }
+    reconnect(bob_.get(), bob_group_);
+    ASSERT_TRUE(packet.has_value());
+    set_privacy(TOX_GROUP_PRIVACY_STATE_PRIVATE);
+    if (is_alice_last) {
+        reconnect(alice_.get(), alice_group_);
+    } else {
+        reconnect(bob_.get(), bob_group_);
+    }
+
+    sim_.net().send_packet(*packet);
+    for (int i = 0; i < 10; ++i) {
+        send(std::to_string(i));
+        run_for(500);
+    }
+    EXPECT_EQ(received_.size(), 10);
+}
+
+INSTANTIATE_TEST_SUITE_P(Handshakes, GroupOldHandshake,
+    ::testing::Combine(::testing::Bool(), ::testing::Bool(), ::testing::Bool()));
+
 // Bob holds the second message until the first comes, and then both come again
 // together. Every message still reaches him once, also a full ring later.
 TEST_F(GroupLossless, DeliversEachMessageOnceWhenOneArrivesTwice)
@@ -534,6 +603,79 @@ TEST_F(GroupLossless, DeliversNewMessagesAfterAPeerReconnects)
 
     EXPECT_THAT(received_, ::testing::ElementsAreArray(sent));
     EXPECT_EQ(exits_, 0);
+}
+
+// Replaying Session 1's handshake request and a Session 1 lossless packet during
+// active Session 2 must not tear down Session 2.
+TEST_F(GroupLossless, ReplayedOldSessionHandshakeAndPacketDoNotBreakSession2)
+{
+    uint8_t chat_id[TOX_GROUP_CHAT_ID_SIZE];
+    ASSERT_TRUE(tox_group_get_chat_id(bob_.get(), bob_group_, chat_id, nullptr));
+    const uint8_t name[] = "bob";
+
+    std::optional<tox::test::Packet> s1_hs;
+    std::optional<tox::test::Packet> s1_lossless;
+    bool capture_s1 = false;
+    bool drop_bob_to_alice = false;
+
+    drop_ = [&](const tox::test::Packet &p) {
+        if (ip_equal(&p.from.ip, &bob_node_->ip) && ip_equal(&p.to.ip, &alice_node_->ip)) {
+            if (drop_bob_to_alice) {
+                return true;
+            }
+            if (capture_s1 && !p.is_tcp && !p.data.empty()) {
+                if (p.data[0] == NET_PACKET_GC_HANDSHAKE && !s1_hs.has_value()) {
+                    s1_hs = p;
+                } else if (p.data[0] == NET_PACKET_GC_LOSSLESS && s1_hs.has_value()
+                    && !s1_lossless.has_value()) {
+                    s1_lossless = p;
+                }
+            }
+        }
+        return false;
+    };
+
+    // Session 1: Bob silently reconnects.
+    drop_bob_to_alice = true;
+    ASSERT_TRUE(tox_group_disconnect(bob_.get(), bob_group_, nullptr));
+    run_for(500);
+    drop_bob_to_alice = false;
+    capture_s1 = true;
+    joined_ = false;
+    ASSERT_EQ(tox_group_join(bob_.get(), chat_id, name, sizeof(name) - 1, nullptr, 0, nullptr),
+        bob_group_);
+    run_until([&]() { return joined_ && s1_hs.has_value() && s1_lossless.has_value(); }, 30000);
+    ASSERT_TRUE(joined_);
+    ASSERT_TRUE(s1_hs.has_value());
+    ASSERT_TRUE(s1_lossless.has_value());
+    capture_s1 = false;
+
+    // Session 2: Bob silently reconnects again.
+    drop_bob_to_alice = true;
+    ASSERT_TRUE(tox_group_disconnect(bob_.get(), bob_group_, nullptr));
+    run_for(500);
+    drop_bob_to_alice = false;
+    joined_ = false;
+    ASSERT_EQ(tox_group_join(bob_.get(), chat_id, name, sizeof(name) - 1, nullptr, 0, nullptr),
+        bob_group_);
+    run_until([&]() { return joined_; }, 30000);
+    ASSERT_TRUE(joined_);
+    run_for(2000);
+
+    // Replay Session 1's handshake request and lossless packet into Alice during Session 2.
+    sim_.net().send_packet(*s1_hs);
+    run_for(100);
+    sim_.net().send_packet(*s1_lossless);
+    run_for(200);
+
+    received_.clear();
+    const std::vector<std::string> expected = {"m0", "m1", "m2", "m3"};
+    for (const std::string &m : expected) {
+        send(m);
+        run_for(300);
+    }
+    run_until([&]() { return received_.size() == expected.size(); }, 10000);
+    EXPECT_EQ(received_, expected);
 }
 
 // Replaying a captured GH_RESPONSE from a spoofed IP must not hijack the peer's
@@ -690,6 +832,54 @@ TEST_F(GroupConnection, OldPacketAfterDirectTimeoutDoesNotReconfirmAddress)
     EXPECT_TRUE(gcc_conn_is_direct(fake_time, &gconn_));
 
     mono_time_free(mem_, fake_time);
+}
+
+TEST_F(GroupConnection, NextSessionUsesFreshKeyAndClearsDirectOnTcp)
+{
+    const Random *rng = os_random();
+    crypto_new_keypair(rng, gconn_.session_public_key, gconn_.session_keys->secret_key);
+
+    uint8_t peer_pk1[ENC_PUBLIC_KEY_SIZE];
+    uint8_t peer_sk1[ENC_SECRET_KEY_SIZE];
+    crypto_new_keypair(rng, peer_pk1, peer_sk1);
+    ASSERT_TRUE(gcc_make_session_shared_key(&gconn_, peer_pk1));
+
+    const std::vector<uint8_t> session1_shared(
+        gconn_.session_keys->shared_key, gconn_.session_keys->shared_key + CRYPTO_SHARED_KEY_SIZE);
+
+    // Prepare next session over TCP (ipp == nullptr) with the same peer_pk1 (simulating replay).
+    gconn_.last_received_direct_time = mono_time_get(mono_time_);
+    gconn_.addr_confirmed = true;
+    gconn_.pending_key_rotation_request = true;
+    std::memset(gconn_.session_keys->other_shared_key, 0xaa, CRYPTO_SHARED_KEY_SIZE);
+
+    ASSERT_TRUE(gcc_make_next_session(rng, &gconn_, peer_pk1, 0, nullptr, nullptr));
+    EXPECT_FALSE(pk_equal(gconn_.next_session_public_key, gconn_.session_public_key));
+    const std::vector<uint8_t> next_shared(gconn_.session_keys->next_shared_key,
+        gconn_.session_keys->next_shared_key + CRYPTO_SHARED_KEY_SIZE);
+    EXPECT_NE(next_shared, session1_shared);
+
+    const std::vector<uint8_t> expected_pk(
+        gconn_.next_session_public_key, gconn_.next_session_public_key + ENC_PUBLIC_KEY_SIZE);
+    gcc_start_next_session(mem_, &gconn_);
+
+    EXPECT_EQ(std::vector<uint8_t>(
+                  gconn_.session_public_key, gconn_.session_public_key + ENC_PUBLIC_KEY_SIZE),
+        expected_pk);
+    EXPECT_EQ(std::vector<uint8_t>(gconn_.session_keys->shared_key,
+                  gconn_.session_keys->shared_key + CRYPTO_SHARED_KEY_SIZE),
+        next_shared);
+    EXPECT_EQ(gconn_.last_received_direct_time, 0u);
+    EXPECT_FALSE(gconn_.addr_confirmed);
+    EXPECT_FALSE(gconn_.pending_key_rotation_request);
+
+    const std::vector<uint8_t> zero_key(CRYPTO_SHARED_KEY_SIZE, 0);
+    EXPECT_EQ(std::vector<uint8_t>(gconn_.session_keys->next_secret_key,
+                  gconn_.session_keys->next_secret_key + ENC_SECRET_KEY_SIZE),
+        zero_key);
+    EXPECT_EQ(std::vector<uint8_t>(gconn_.session_keys->other_shared_key,
+                  gconn_.session_keys->other_shared_key + CRYPTO_SHARED_KEY_SIZE),
+        zero_key);
 }
 
 TEST_F(GroupConnection, StoresAMessageThatCameTooEarly)

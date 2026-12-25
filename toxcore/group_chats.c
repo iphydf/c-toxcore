@@ -1562,6 +1562,7 @@ static int decrypt_group_packet(const Memory *_Nonnull mem, GC_Connection *_Nonn
  * The packet payload should begin with a nonce.
  *
  * @param message_id should be set to NULL for lossy packets.
+ * @param started_next_session if non-null, set to true if this packet started the next session.
  *
  * Returns length of the plaintext data on success.
  * Return -1 if encrypted payload length is invalid.
@@ -1569,10 +1570,14 @@ static int decrypt_group_packet(const Memory *_Nonnull mem, GC_Connection *_Nonn
  * Return -3 if plaintext payload length is invalid.
  */
 static int group_packet_unwrap(const Logger *_Nonnull log, const Memory *_Nonnull mem, GC_Connection *_Nonnull gconn, uint8_t *_Nonnull data, uint64_t *_Nullable message_id,
-                               uint8_t *_Nonnull packet_type, const uint8_t *_Nonnull packet, uint16_t length)
+                               uint8_t *_Nonnull packet_type, const uint8_t *_Nonnull packet, uint16_t length, bool *_Nullable started_next_session)
 {
     assert(data != nullptr);
     assert(packet != nullptr);
+
+    if (started_next_session != nullptr) {
+        *started_next_session = false;
+    }
 
     if (length <= CRYPTO_NONCE_SIZE) {
         LOGGER_FATAL(log, "Invalid packet length: %u", length);
@@ -1591,7 +1596,15 @@ static int group_packet_unwrap(const Logger *_Nonnull log, const Memory *_Nonnul
         return -1;
     }
 
+    bool used_next_session = false;
     int plain_len = decrypt_group_packet(mem, gconn, packet, length, plain);
+
+    // A session always starts with a lossless GP_HS_RESPONSE_ACK (message_id == 2).
+    if (plain_len < 0 && gconn->has_next_session && message_id != nullptr) {
+        plain_len = decrypt_data_symmetric(mem, gconn->session_keys->next_shared_key, packet,
+                                           packet + CRYPTO_NONCE_SIZE, length - CRYPTO_NONCE_SIZE, plain);
+        used_next_session = plain_len > 0;
+    }
 
     if (plain_len <= 0) {
         mem_delete(mem, plain);
@@ -1613,12 +1626,32 @@ static int group_packet_unwrap(const Logger *_Nonnull log, const Memory *_Nonnul
         }
     }
 
+    const uint8_t unpacked_type = real_plain[0];
+    uint64_t unpacked_id = 0;
+
+    if (message_id != nullptr) {
+        net_unpack_u64(real_plain + sizeof(uint8_t), &unpacked_id);
+    }
+
+    if (used_next_session) {
+        if (unpacked_type != GP_HS_RESPONSE_ACK || unpacked_id != 2) {
+            mem_delete(mem, plain);
+            return -2;
+        }
+
+        gcc_start_next_session(mem, gconn);
+
+        if (started_next_session != nullptr) {
+            *started_next_session = true;
+        }
+    }
+
     uint32_t header_len = sizeof(uint8_t);
-    *packet_type = real_plain[0];
+    *packet_type = unpacked_type;
     plain_len -= sizeof(uint8_t);
 
     if (message_id != nullptr) {
-        net_unpack_u64(real_plain + sizeof(uint8_t), message_id);
+        *message_id = unpacked_id;
         plain_len -= GC_MESSAGE_ID_BYTES;
         header_len += GC_MESSAGE_ID_BYTES;
     }
@@ -1822,7 +1855,7 @@ static bool send_gc_sync_response(const GC_Chat *_Nonnull chat, GC_Connection *_
 
 static bool send_gc_peer_exchange(const GC_Chat *_Nonnull chat, GC_Connection *_Nonnull gconn);
 static bool send_gc_handshake_packet(const GC_Chat *_Nonnull chat, GC_Connection *_Nonnull gconn, uint8_t handshake_type, uint8_t request_type, uint8_t join_type);
-static bool send_gc_oob_handshake_request(const GC_Chat *_Nonnull chat, const GC_Connection *_Nonnull gconn);
+static bool send_gc_oob_handshake_request(const GC_Chat *_Nonnull chat, GC_Connection *_Nonnull gconn);
 
 /** @brief Exchanges peer info with a peer that didn't let us in.
  *
@@ -6032,7 +6065,9 @@ static int wrap_group_handshake_packet(const Logger *_Nonnull log, const Memory 
  * Returns length of encrypted packet on success.
  * Returns -1 on failure.
  */
-static int make_gc_handshake_packet(const GC_Chat *_Nonnull chat, const GC_Connection *_Nonnull gconn, uint8_t handshake_type, uint8_t request_type, uint8_t join_type, uint8_t *_Nonnull packet,
+static int make_gc_handshake_packet(const GC_Chat *_Nonnull chat, const GC_Connection *_Nonnull gconn,
+                                    const uint8_t *_Nonnull session_pk, uint8_t handshake_type,
+                                    uint8_t request_type, uint8_t join_type, uint8_t *_Nonnull packet,
                                     size_t packet_size, const Node_format *_Nonnull node)
 {
     if (chat == nullptr || gconn == nullptr || node == nullptr) {
@@ -6049,7 +6084,7 @@ static int make_gc_handshake_packet(const GC_Chat *_Nonnull chat, const GC_Conne
     uint32_t length = sizeof(uint8_t);
 
     data[0] = handshake_type;
-    memcpy(data + length, gconn->session_public_key, ENC_PUBLIC_KEY_SIZE);
+    memcpy(data + length, session_pk, ENC_PUBLIC_KEY_SIZE);
     length += ENC_PUBLIC_KEY_SIZE;
     memcpy(data + length, get_sig_pk(&chat->self_public_key), SIG_PUBLIC_KEY_SIZE);
     length += SIG_PUBLIC_KEY_SIZE;
@@ -6097,8 +6132,8 @@ static bool send_gc_handshake_packet(const GC_Chat *chat, GC_Connection *gconn, 
     }
 
     uint8_t packet[GC_MIN_ENCRYPTED_HS_PAYLOAD_SIZE + sizeof(Node_format)];
-    const int length = make_gc_handshake_packet(chat, gconn, handshake_type, request_type, join_type, packet,
-                       sizeof(packet), &node);
+    const int length = make_gc_handshake_packet(chat, gconn, gconn->session_public_key, handshake_type, request_type,
+                       join_type, packet, sizeof(packet), &node);
 
     if (length < 0) {
         return false;
@@ -6141,7 +6176,7 @@ static bool send_gc_handshake_packet(const GC_Chat *chat, GC_Connection *gconn, 
  *
  * Return true on success.
  */
-static bool send_gc_oob_handshake_request(const GC_Chat *chat, const GC_Connection *gconn)
+static bool send_gc_oob_handshake_request(const GC_Chat *chat, GC_Connection *gconn)
 {
     if (gconn == nullptr) {
         return false;
@@ -6155,16 +6190,22 @@ static bool send_gc_oob_handshake_request(const GC_Chat *chat, const GC_Connecti
     }
 
     uint8_t packet[GC_MIN_ENCRYPTED_HS_PAYLOAD_SIZE + sizeof(Node_format)];
-    const int length = make_gc_handshake_packet(chat, gconn, GH_REQUEST, gconn->pending_handshake_type, chat->join_type,
-                       packet, sizeof(packet), &node);
+    const int length = make_gc_handshake_packet(chat, gconn, gconn->session_public_key, GH_REQUEST,
+                       gconn->pending_handshake_type, chat->join_type, packet, sizeof(packet), &node);
 
     if (length < 0) {
         LOGGER_WARNING(chat->log, "Failed to make handshake packet");
         return false;
     }
 
-    return tcp_send_oob_packet_using_relay(chat->tcp_conn, gconn->oob_relay_pk, gconn->addr.public_key.enc,
-                                           packet, (uint16_t)length) == 0;
+    if (tcp_send_oob_packet_using_relay(chat->tcp_conn, gconn->oob_relay_pk, gconn->addr.public_key.enc,
+                                        packet, (uint16_t)length) != 0) {
+        return false;
+    }
+
+    gcc_set_send_message_id(chat->mem, gconn, 2);  // handshake request is always first packet
+
+    return true;
 }
 
 /** @brief Handles a handshake response packet and takes appropriate action depending on the value of request_type.
@@ -6207,14 +6248,25 @@ static int handle_gc_handshake_response(const GC_Chat *_Nonnull chat, const IP_P
     // it again because our ack was lost. A peer that starts over sends a new key.
     const bool again = gconn->handshaked && pk_equal(gconn->peer_session_public_key, sender_session_pk);
 
-    if (!gcc_make_session_shared_key(gconn, sender_session_pk)) {
-        return -1;
+    if (gconn->handshaked && gconn->confirmed && !again) {
+        LOGGER_DEBUG(chat->log, "Peer %d answered an old handshake request; ignoring", peer_number);
+        return peer_number;
     }
 
     const uint8_t *sig_pk = data + ENC_PUBLIC_KEY_SIZE;
 
     if (!validate_sig_pk(gconn->addr.public_key.enc, sig_pk)) {
         LOGGER_ERROR(chat->log, "Signature key did not match encryption key.");
+        return -1;
+    }
+
+    const uint8_t request_type = data[ENC_PUBLIC_KEY_SIZE + SIG_PUBLIC_KEY_SIZE];
+
+    if (request_type != HS_INVITE_REQUEST && request_type != HS_PEER_INFO_EXCHANGE) {
+        return -1;
+    }
+
+    if (!again && !gcc_make_session_shared_key(gconn, sender_session_pk)) {
         return -1;
     }
 
@@ -6232,8 +6284,6 @@ static int handle_gc_handshake_response(const GC_Chat *_Nonnull chat, const IP_P
     gconn->handshaked = true;
 
     send_gc_hs_response_ack(chat, gconn);
-
-    const uint8_t request_type = data[ENC_PUBLIC_KEY_SIZE + SIG_PUBLIC_KEY_SIZE];
 
     switch (request_type) {
         case HS_INVITE_REQUEST: {
@@ -6267,6 +6317,44 @@ static int handle_gc_handshake_response(const GC_Chat *_Nonnull chat, const IP_P
 static bool send_gc_handshake_response(const GC_Chat *_Nonnull chat, GC_Connection *_Nonnull gconn)
 {
     return send_gc_handshake_packet(chat, gconn, GH_RESPONSE, gconn->pending_handshake_type, 0);
+}
+
+/** @brief Tells a connected peer our session key for the next session.
+ *
+ * Send it to where the request came from. The peer may have a new address.
+ *
+ * Return true on success.
+ */
+static bool send_gc_next_session_response(const GC_Chat *_Nonnull chat, const GC_Connection *_Nonnull gconn, const IP_Port *_Nullable ipp)
+{
+    Node_format node = {{0}};
+
+    if (!gcc_copy_tcp_relay(chat->rng, &node, gconn)) {
+        LOGGER_TRACE(chat->log, "Failed to copy TCP relay during handshake (%u TCP relays)", gconn->tcp_relays_count);
+    }
+
+    uint8_t packet[GC_MIN_ENCRYPTED_HS_PAYLOAD_SIZE + sizeof(Node_format)];
+    const int length = make_gc_handshake_packet(chat, gconn, gconn->next_session_public_key, GH_RESPONSE,
+                       gconn->next_handshake_type, 0, packet, sizeof(packet), &node);
+
+    if (length < 0) {
+        return false;
+    }
+
+    if (ipp != nullptr) {
+        return sendpacket(chat->net, ipp, packet, (uint16_t)length) == length;
+    }
+
+    if (send_packet_tcp_connection(chat->tcp_conn, gconn->tcp_connection_num, packet, (uint16_t)length) == 0) {
+        return true;
+    }
+
+    if (ipport_isset(&gconn->next_tcp_relay.ip_port)) {
+        return tcp_send_oob_packet_using_relay(chat->tcp_conn, gconn->next_tcp_relay.public_key,
+                                               gconn->addr.public_key.enc, packet, (uint16_t)length) == 0;
+    }
+
+    return false;
 }
 
 /** @brief Handles handshake request packets.
@@ -6311,7 +6399,28 @@ static int handle_gc_handshake_request(GC_Chat *_Nonnull chat, const IP_Port *_N
 
     ++chat->connection_o_metre;
 
+    if (!validate_sig_pk(sender_pk, public_sig_key)) {
+        LOGGER_ERROR(chat->log, "Signature key did not match encryption key.");
+        return -1;
+    }
+
+    Node_format node[GCA_MAX_ANNOUNCED_TCP_RELAYS];
+    const int processed = ENC_PUBLIC_KEY_SIZE + SIG_PUBLIC_KEY_SIZE + 1 + 1;
+    const int nodes_count = unpack_nodes(node, GCA_MAX_ANNOUNCED_TCP_RELAYS, nullptr,
+                                         data + processed, length - processed, true);
+
+    if (nodes_count <= 0 && ipp == nullptr) {
+        LOGGER_WARNING(chat->log, "Broken tcp relay for peer");
+        return -1;
+    }
+
     if (is_new_peer) {
+        // Before our first sync, we don't know whether the group is public.
+        if (join_type == HJ_PUBLIC && !is_public_chat(chat) && chat->shared_state.version > 0) {
+            LOGGER_DEBUG(chat->log, "Ignoring invalid invite request");
+            return -1;
+        }
+
         peer_number = peer_add(chat, ipp, sender_pk);
 
         if (peer_number < 0) {
@@ -6334,7 +6443,6 @@ static int handle_gc_handshake_request(GC_Chat *_Nonnull chat, const IP_Port *_N
                 return peer_number;
             }
 
-            gconn->handshaked = false;
             LOGGER_DEBUG(chat->log, "Handshaked peer %d sent a handshake request; re-handshaking", peer_number);
         }
     }
@@ -6346,24 +6454,33 @@ static int handle_gc_handshake_request(GC_Chat *_Nonnull chat, const IP_Port *_N
         return -1;
     }
 
-    if (ipp != nullptr) {
-        gcc_set_ip_port(gconn, ipp);
-        gconn->addr_confirmed = true;
-        gconn->last_received_direct_time = mono_time_get(chat->mono_time);
-    }
+    const uint8_t *sender_session_pk = data;
 
-    Node_format node[GCA_MAX_ANNOUNCED_TCP_RELAYS];
-    const int processed = ENC_PUBLIC_KEY_SIZE + SIG_PUBLIC_KEY_SIZE + 1 + 1;
-
-    const int nodes_count = unpack_nodes(node, GCA_MAX_ANNOUNCED_TCP_RELAYS, nullptr,
-                                         data + processed, length - processed, true);
-
-    if (nodes_count <= 0 && ipp == nullptr) {
-        if (is_new_peer) {
-            LOGGER_WARNING(chat->log, "Broken tcp relay for new peer");
-            gcc_mark_for_deletion(gconn, chat->tcp_conn, GC_EXIT_TYPE_DISCONNECTED, nullptr, 0);
+    // The request may be an old one that arrives late. So we keep our session and its relays
+    // untouched until the peer proves it is using the next session.
+    if (gconn->handshaked) {
+        if (!gcc_make_next_session(chat->rng, gconn, sender_session_pk, request_type, ipp,
+                                   nodes_count > 0 ? node : nullptr)
+                || !send_gc_next_session_response(chat, gconn, ipp)) {
+            LOGGER_DEBUG(chat->log, "Failed to answer the handshake request from peer %d", peer_number);
         }
 
+        return peer_number;
+    }
+
+    // Before our first sync, we don't know whether the group is public.
+    if (join_type == HJ_PUBLIC && !is_public_chat(chat) && chat->shared_state.version > 0) {
+        LOGGER_DEBUG(chat->log, "Ignoring invalid invite request");
+        gcc_mark_for_deletion(gconn, chat->tcp_conn, GC_EXIT_TYPE_DISCONNECTED, nullptr, 0);
+        return -1;
+    }
+
+    const bool again_req = gconn->is_pending_handshake_response && gconn->has_shared_key
+                           && pk_equal(gconn->peer_session_public_key, sender_session_pk);
+
+    if (!gcc_make_session_shared_key(gconn, sender_session_pk)) {
+        LOGGER_WARNING(chat->log, "Session shared key generation failed.");
+        gcc_mark_for_deletion(gconn, chat->tcp_conn, GC_EXIT_TYPE_DISCONNECTED, nullptr, 0);
         return -1;
     }
 
@@ -6382,31 +6499,10 @@ static int handle_gc_handshake_request(GC_Chat *_Nonnull chat, const IP_Port *_N
         }
     }
 
-    const uint8_t *sender_session_pk = data;
-
-    if (!gcc_make_session_shared_key(gconn, sender_session_pk)) {
-        LOGGER_WARNING(chat->log, "Session shared key generation failed.");
-        gcc_mark_for_deletion(gconn, chat->tcp_conn, GC_EXIT_TYPE_DISCONNECTED, nullptr, 0);
-        return -1;
-    }
-
-    if (!validate_sig_pk(gconn->addr.public_key.enc, public_sig_key)) {
-        LOGGER_ERROR(chat->log, "Signature key did not match encryption key.");
-
-        if (is_new_peer) {
-            gcc_mark_for_deletion(gconn, chat->tcp_conn, GC_EXIT_TYPE_DISCONNECTED, nullptr, 0);
-        }
-
-        return -1;
-    }
-
     set_sig_pk(&gconn->addr.public_key, public_sig_key);
 
-    // Before our first sync, we don't know whether the group is public.
-    if (join_type == HJ_PUBLIC && !is_public_chat(chat) && chat->shared_state.version > 0) {
-        LOGGER_DEBUG(chat->log, "Ignoring invalid invite request");
-        gcc_mark_for_deletion(gconn, chat->tcp_conn, GC_EXIT_TYPE_DISCONNECTED, nullptr, 0);
-        return -1;
+    if (ipp != nullptr) {
+        gcc_set_direct_source(chat->mono_time, gconn, ipp, !again_req);
     }
 
     gcc_set_recv_message_id(chat->mem, gconn, 1);  // handshake request is always first packet
@@ -6674,8 +6770,10 @@ static bool handle_gc_lossless_packet(const GC_Session *_Nonnull c, GC_Chat *_No
 
     uint8_t packet_type;
     uint64_t message_id;
+    bool started_next_session = false;
 
-    const int len = group_packet_unwrap(chat->log, chat->mem, gconn, data, &message_id, &packet_type, packet, length);
+    const int len = group_packet_unwrap(chat->log, chat->mem, gconn, data, &message_id, &packet_type, packet, length,
+                                        &started_next_session);
 
     if (len < 0) {
         Ip_Ntoa ip_str;
@@ -6683,6 +6781,23 @@ static bool handle_gc_lossless_packet(const GC_Session *_Nonnull c, GC_Chat *_No
                      net_ip_ntoa(&gconn->addr.ip_port.ip, &ip_str), net_ntohs(gconn->addr.ip_port.port), len);
         mem_delete(chat->mem, data);
         return false;
+    }
+
+    if (started_next_session) {
+        if (ipport_isset(&gconn->next_tcp_relay.ip_port)) {
+            if (add_tcp_relay_connection(chat->tcp_conn, gconn->tcp_connection_num,
+                                         &gconn->next_tcp_relay.ip_port, gconn->next_tcp_relay.public_key) == 0) {
+                gcc_save_tcp_relay(chat->rng, gconn, &gconn->next_tcp_relay);
+            }
+
+            gconn->next_tcp_relay = (Node_format) {
+                0
+            };
+        }
+
+        if (!ipport_isset(&gconn->next_ip_port) && chat->tcp_conn != nullptr) {
+            set_tcp_connection_to_status(chat->tcp_conn, gconn->tcp_connection_num, true);
+        }
     }
 
     if (!gconn->handshaked && (packet_type != GP_HS_RESPONSE_ACK && packet_type != GP_INVITE_REQUEST)) {
@@ -6850,7 +6965,7 @@ static bool handle_gc_lossy_packet(const GC_Session *_Nonnull c, GC_Chat *_Nonnu
 
     uint8_t packet_type;
 
-    const int len = group_packet_unwrap(chat->log, chat->mem, gconn, data, nullptr, &packet_type, packet, length);
+    const int len = group_packet_unwrap(chat->log, chat->mem, gconn, data, nullptr, &packet_type, packet, length, nullptr);
 
     if (len <= 0) {
         Ip_Ntoa ip_str;
