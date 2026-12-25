@@ -94,6 +94,7 @@ typedef struct Messenger_Options {
 } Messenger_Options;
 
 struct Receipts {
+    int crypt_connection_id;
     uint32_t packet_num;
     uint32_t msg_id;
     struct Receipts *_Nullable next;

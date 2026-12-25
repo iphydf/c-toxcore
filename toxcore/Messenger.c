@@ -353,7 +353,7 @@ static int clear_receipts(Messenger *_Nonnull m, int32_t friendnumber)
     return 0;
 }
 
-static int add_receipt(Messenger *_Nonnull m, int32_t friendnumber, uint32_t packet_num, uint32_t msg_id)
+static int add_receipt(Messenger *_Nonnull m, int32_t friendnumber, int crypt_connection_id, uint32_t packet_num, uint32_t msg_id)
 {
     if (!m_friend_exists(m, friendnumber)) {
         return -1;
@@ -365,6 +365,7 @@ static int add_receipt(Messenger *_Nonnull m, int32_t friendnumber, uint32_t pac
         return -1;
     }
 
+    new_receipts->crypt_connection_id = crypt_connection_id;
     new_receipts->packet_num = packet_num;
     new_receipts->msg_id = msg_id;
 
@@ -448,7 +449,7 @@ static int do_receipts(Messenger *_Nonnull m, int32_t friendnumber, void *_Nulla
     struct Receipts *receipts = m->friendlist[friendnumber].receipts_start;
 
     while (receipts != nullptr) {
-        if (friend_received_packet(m, friendnumber, receipts->packet_num) == -1) {
+        if (cryptpacket_received(m->net_crypto, receipts->crypt_connection_id, receipts->packet_num) == -1) {
             break;
         }
 
@@ -598,8 +599,8 @@ int m_send_message_generic(Messenger *m, int32_t friendnumber, uint8_t type, con
     assert(message != nullptr);
     memcpy(packet + 1, message, length);
 
-    const int64_t packet_num = write_cryptpacket(m->net_crypto, friend_connection_crypt_connection_id(m->fr_c,
-                               m->friendlist[friendnumber].friendcon_id), packet, length + 1, false);
+    const int crypt_connection_id = friend_connection_crypt_connection_id(m->fr_c, m->friendlist[friendnumber].friendcon_id);
+    const int64_t packet_num = write_cryptpacket(m->net_crypto, crypt_connection_id, packet, length + 1, false);
 
     if (packet_num == -1) {
         return -4;
@@ -608,7 +609,7 @@ int m_send_message_generic(Messenger *m, int32_t friendnumber, uint8_t type, con
     ++m->friendlist[friendnumber].message_id;
     const uint32_t msg_id = m->friendlist[friendnumber].message_id;
 
-    add_receipt(m, friendnumber, packet_num, msg_id);
+    add_receipt(m, friendnumber, crypt_connection_id, packet_num, msg_id);
 
     if (message_id != nullptr) {
         *message_id = msg_id;
@@ -1057,6 +1058,8 @@ static void check_friend_connectionstatus(Messenger *_Nonnull m, int32_t friendn
     if (is_online != was_online) {
         if (was_online) {
             break_files(m, friendnumber);
+            // If our friend just quit, we now know which messages arrived.
+            do_receipts(m, friendnumber, userdata);
             clear_receipts(m, friendnumber);
         } else {
             m->friendlist[friendnumber].name_sent = false;
