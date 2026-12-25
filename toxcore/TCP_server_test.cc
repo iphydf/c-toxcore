@@ -15,6 +15,7 @@
 #include <thread>
 #include <vector>
 
+#include "../testing/support/public/simulation.hh"
 #include "TCP_client.h"
 #include "crypto_core.h"
 #include "logger.h"
@@ -25,6 +26,7 @@
 #include "os_network.h"
 #include "os_random.h"
 #include "tox.h"
+#include "tox_options.h"
 
 namespace {
 
@@ -194,5 +196,54 @@ TEST(TCPServer, AcceptsClientsAgainAfterItRanOutOfFileDescriptors)
     close(client);
 }
 #endif /* _WIN32 */
+
+TEST(TCPServer, ConnectsFriendsInASimulatedNetwork)
+{
+    tox::test::Simulation sim{1};
+    std::unique_ptr<Tox_Options, decltype(&tox_options_free)> opts(
+        tox_options_new(nullptr), tox_options_free);
+    tox_options_set_ipv6_enabled(opts.get(), false);
+    tox_options_set_local_discovery_enabled(opts.get(), false);
+    tox_options_set_tcp_port(opts.get(), kRelayPort);
+    const auto relay_node = sim.create_node();
+    const auto relay = relay_node->create_tox(opts.get());
+    ASSERT_NE(relay, nullptr);
+
+    tox_options_set_tcp_port(opts.get(), 0);
+    tox_options_set_udp_enabled(opts.get(), false);
+    const auto alice_node = sim.create_node();
+    const auto bob_node = sim.create_node();
+    const auto alice = alice_node->create_tox(opts.get());
+    const auto bob = bob_node->create_tox(opts.get());
+    ASSERT_NE(alice, nullptr);
+    ASSERT_NE(bob, nullptr);
+
+    uint8_t relay_pk[TOX_PUBLIC_KEY_SIZE];
+    tox_self_get_dht_id(relay.get(), relay_pk);
+    const uint16_t relay_udp_port = tox_self_get_udp_port(relay.get(), nullptr);
+    char ip[TOX_INET_ADDRSTRLEN];
+    ip_parse_addr(&relay_node->ip, ip, sizeof(ip));
+    for (Tox *tox : {alice.get(), bob.get()}) {
+        ASSERT_TRUE(tox_add_tcp_relay(tox, ip, kRelayPort, relay_pk, nullptr));
+        ASSERT_TRUE(tox_bootstrap(tox, ip, relay_udp_port, relay_pk, nullptr));
+    }
+    uint8_t friend_pk[TOX_PUBLIC_KEY_SIZE];
+    tox_self_get_public_key(bob.get(), friend_pk);
+    tox_friend_add_norequest(alice.get(), friend_pk, nullptr);
+    tox_self_get_public_key(alice.get(), friend_pk);
+    tox_friend_add_norequest(bob.get(), friend_pk, nullptr);
+
+    sim.run_until(
+        [&] {
+            for (Tox *tox : {relay.get(), alice.get(), bob.get()}) {
+                tox_iterate(tox, nullptr);
+            }
+            return tox_friend_get_connection_status(alice.get(), 0, nullptr) == TOX_CONNECTION_TCP
+                && tox_friend_get_connection_status(bob.get(), 0, nullptr) == TOX_CONNECTION_TCP;
+        },
+        60000);
+    EXPECT_EQ(tox_friend_get_connection_status(alice.get(), 0, nullptr), TOX_CONNECTION_TCP);
+    EXPECT_EQ(tox_friend_get_connection_status(bob.get(), 0, nullptr), TOX_CONNECTION_TCP);
+}
 
 }  // namespace

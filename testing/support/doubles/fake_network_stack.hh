@@ -58,7 +58,8 @@ public:
 private:
     NetworkUniverse &universe_;
     std::map<int, std::unique_ptr<FakeSocket>> sockets_;
-    int next_fd_ = 100;
+    // Real file descriptors don't get this high.
+    int next_fd_ = 1 << 30;
     IP node_ip_;
     FakeSocket::PacketSource packet_source_;
     std::mutex mutex_;

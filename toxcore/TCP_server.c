@@ -73,7 +73,7 @@ struct TCP_Server {
     Forwarding *_Nullable forwarding;
 
 #ifdef TCP_SERVER_USE_EPOLL
-    int efd;
+    int efd;  // -1 if epoll can't watch our sockets
     uint64_t last_run_pinged;
 #endif /* TCP_SERVER_USE_EPOLL */
     Socket *_Nullable socks_listening;
@@ -918,7 +918,7 @@ static void accept_connection(TCP_Server *_Nonnull tcp_server, Socket sock)
 
     ev.data.u64 = net_socket_to_native(sock) | ((uint64_t)TCP_SOCKET_INCOMING << 32) | ((uint64_t)index << 40);
 
-    if (epoll_ctl(tcp_server->efd, EPOLL_CTL_ADD, net_socket_to_native(sock), &ev) == -1) {
+    if (tcp_server->efd != -1 && epoll_ctl(tcp_server->efd, EPOLL_CTL_ADD, net_socket_to_native(sock), &ev) == -1) {
         LOGGER_DEBUG(tcp_server->logger, "new connection %d was dropped due to epoll error %d", index, net_error());
         kill_tcp_secure_connection(conn);
     }
@@ -1031,8 +1031,11 @@ TCP_Server *new_tcp_server(const Logger *logger, const Memory *mem, const Random
         ev.events = EPOLLIN | EPOLLET;
         ev.data.u64 = net_socket_to_native(sock) | ((uint64_t)TCP_SOCKET_LISTENING << 32);
 
-        if (epoll_ctl(temp->efd, EPOLL_CTL_ADD, net_socket_to_native(sock), &ev) == -1) {
-            continue;
+        // Simulated networks don't have real sockets.
+        if (temp->efd != -1 && epoll_ctl(temp->efd, EPOLL_CTL_ADD, net_socket_to_native(sock), &ev) == -1) {
+            LOGGER_WARNING(logger, "epoll can't watch port %u, so we check all sockets", ports[i]);
+            close(temp->efd);
+            temp->efd = -1;
         }
 
 #endif /* TCP_SERVER_USE_EPOLL */
@@ -1180,7 +1183,6 @@ static void do_confirmed_recv(TCP_Server *_Nonnull tcp_server, uint32_t i)
     }
 }
 
-#ifndef TCP_SERVER_USE_EPOLL
 static void do_tcp_incoming(TCP_Server *_Nonnull tcp_server)
 {
     for (uint32_t i = 0; i < MAX_INCOMING_CONNECTIONS; ++i) {
@@ -1194,9 +1196,8 @@ static void do_tcp_unconfirmed(TCP_Server *_Nonnull tcp_server, const Mono_Time 
         do_unconfirmed(tcp_server, mono_time, i);
     }
 }
-#endif /* TCP_SERVER_USE_EPOLL */
 
-static void do_tcp_confirmed(TCP_Server *_Nonnull tcp_server, const Mono_Time *_Nonnull mono_time)
+static void do_tcp_confirmed(TCP_Server *_Nonnull tcp_server, const Mono_Time *_Nonnull mono_time, bool uses_epoll)
 {
     for (uint32_t i = 0; i < tcp_server->size_accepted_connections; ++i) {
         TCP_Secure_Connection *conn = &tcp_server->accepted_connection_array[i];
@@ -1235,11 +1236,9 @@ static void do_tcp_confirmed(TCP_Server *_Nonnull tcp_server, const Mono_Time *_
 
         send_pending_data(tcp_server->logger, &conn->con);
 
-#ifndef TCP_SERVER_USE_EPOLL
-
-        do_confirmed_recv(tcp_server, i);
-
-#endif /* TCP_SERVER_USE_EPOLL */
+        if (!uses_epoll) {
+            do_confirmed_recv(tcp_server, i);
+        }
     }
 }
 
@@ -1362,23 +1361,26 @@ static void do_tcp_epoll(TCP_Server *_Nonnull tcp_server, const Mono_Time *_Nonn
 void do_tcp_server(TCP_Server *tcp_server, const Mono_Time *mono_time)
 {
 #ifdef TCP_SERVER_USE_EPOLL
-    do_tcp_epoll(tcp_server, mono_time);
+    if (tcp_server->efd != -1) {
+        do_tcp_epoll(tcp_server, mono_time);
 
-    if (tcp_server->last_run_pinged == mono_time_get(mono_time)) {
+        if (tcp_server->last_run_pinged == mono_time_get(mono_time)) {
+            return;
+        }
+
+        tcp_server->last_run_pinged = mono_time_get(mono_time);
+
+        // If we had no file descriptors left, epoll doesn't tell us about these clients again.
+        do_tcp_accept_new(tcp_server);
+        do_tcp_confirmed(tcp_server, mono_time, true);
         return;
     }
+#endif /* TCP_SERVER_USE_EPOLL */
 
-    tcp_server->last_run_pinged = mono_time_get(mono_time);
-
-    // If we had no file descriptors left, epoll doesn't tell us about these clients again.
-    do_tcp_accept_new(tcp_server);
-#else
     do_tcp_accept_new(tcp_server);
     do_tcp_incoming(tcp_server);
     do_tcp_unconfirmed(tcp_server, mono_time);
-#endif /* TCP_SERVER_USE_EPOLL */
-
-    do_tcp_confirmed(tcp_server, mono_time);
+    do_tcp_confirmed(tcp_server, mono_time, false);
 }
 
 void kill_tcp_server(TCP_Server *tcp_server)
@@ -1402,7 +1404,9 @@ void kill_tcp_server(TCP_Server *tcp_server)
     bs_list_free(&tcp_server->accepted_key_list);
 
 #ifdef TCP_SERVER_USE_EPOLL
-    close(tcp_server->efd);
+    if (tcp_server->efd != -1) {
+        close(tcp_server->efd);
+    }
 #endif /* TCP_SERVER_USE_EPOLL */
 
     for (uint32_t i = 0; i < MAX_INCOMING_CONNECTIONS; ++i) {
