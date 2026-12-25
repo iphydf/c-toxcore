@@ -32,7 +32,7 @@ extern "C" {
 #define GCC_MAX_TCP_SHARED_RELAYS 3
 
 /** Marks a peer for deletion. If gconn is null or already marked for deletion this function has no effect. */
-void gcc_mark_for_deletion(GC_Connection *_Nonnull gconn, TCP_Connections *_Nonnull tcp_conn, Group_Exit_Type type,
+void gcc_mark_for_deletion(GC_Connection *_Nonnull gconn, TCP_Connections *_Nullable tcp_conn, Group_Exit_Type type,
                            const uint8_t *_Nullable part_message, uint16_t length);
 /** @brief Decides if message need to be put in recv_array or immediately handled.
  *

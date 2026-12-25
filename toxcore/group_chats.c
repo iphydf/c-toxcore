@@ -7963,6 +7963,10 @@ static void do_gc_tcp(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat, void
         const GC_Connection *gconn = get_gc_connection(chat, i);
         assert(gconn != nullptr);
 
+        if (gconn->pending_delete) {
+            continue;
+        }
+
         const bool tcp_set = !gcc_conn_is_direct(chat->mono_time, gconn);
         set_tcp_connection_to_status(chat->tcp_conn, gconn->tcp_connection_num, tcp_set);
     }
@@ -8070,6 +8074,61 @@ static void do_timed_out_reconn(GC_Chat *_Nonnull chat)
     chat->last_timed_out_reconn_try = curr_time;
 }
 
+/** How often in seconds we slowly retry absent saved peers in a connected private group. */
+#define GC_SAVED_PEER_RECONN_INTERVAL (60 * 5)
+/** Maximum random jitter in seconds added to `GC_SAVED_PEER_RECONN_INTERVAL`. */
+#define GC_SAVED_PEER_RECONN_JITTER 60
+/** Maximum number of absent saved peers retried per interval. */
+#define GC_SAVED_PEER_RECONN_BATCH 4
+
+/** @brief Periodically retries absent saved peers in connected private groups.
+ *
+ * A network partition can split a private group without dropping our onion connection status,
+ * so `gc_find_peers` never runs after the partition heals and `timeout_list` eventually expires.
+ */
+static void do_saved_peers_reconn(GC_Chat *_Nonnull chat)
+{
+    if (is_public_chat(chat) || chat->numpeers <= 1) {
+        return;
+    }
+
+    const uint64_t curr_time = mono_time_get(chat->mono_time);
+
+    if (chat->next_saved_peer_reconn_try == 0) {
+        chat->next_saved_peer_reconn_try = curr_time + GC_SAVED_PEER_RECONN_INTERVAL
+                                           + random_range_u32(chat->rng, GC_SAVED_PEER_RECONN_JITTER);
+        return;
+    }
+
+    if (curr_time < chat->next_saved_peer_reconn_try) {
+        return;
+    }
+
+    chat->next_saved_peer_reconn_try = curr_time + GC_SAVED_PEER_RECONN_INTERVAL
+                                       + random_range_u32(chat->rng, GC_SAVED_PEER_RECONN_JITTER);
+
+    uint16_t retried = 0;
+
+    for (uint16_t i = 0; i < GC_MAX_SAVED_PEERS && retried < GC_SAVED_PEER_RECONN_BATCH; ++i) {
+        const uint16_t idx = chat->saved_peer_reconn_index;
+        chat->saved_peer_reconn_index = (idx + 1) % GC_MAX_SAVED_PEERS;
+
+        const GC_SavedPeerInfo *saved_peer = &chat->saved_peers[idx];
+
+        if (!saved_peer_is_valid(saved_peer)) {
+            continue;
+        }
+
+        if (get_peer_number_of_enc_pk(chat, saved_peer->public_key, true) != -1) {
+            continue;
+        }
+
+        if (load_gc_peers(chat, saved_peer, 1) == 1) {
+            ++retried;
+        }
+    }
+}
+
 /** @brief Resends our exit message until every peer has acked it, then deletes the group.
  *
  * After `GC_PING_TIMEOUT` seconds, peers that haven't acked are taken to be gone.
@@ -8097,6 +8156,19 @@ static void do_leaving(GC_Session *_Nonnull c, GC_Chat *_Nonnull chat, void *_Nu
 
     if (acked || mono_time_is_timeout(chat->mono_time, chat->exit_time, GC_PING_TIMEOUT)) {
         group_delete(c, chat);
+    }
+}
+
+void gc_find_peers(GC_Session *c)
+{
+    for (uint32_t i = 0; i < c->chats_index; ++i) {
+        GC_Chat *chat = &c->chats[i];
+
+        // Peers of public groups find each other on the DHT.
+        if (chat->connection_state == CS_CONNECTED && !is_public_chat(chat)) {
+            load_gc_peers(chat, chat->saved_peers, GC_MAX_SAVED_PEERS);
+            chat->next_saved_peer_reconn_try = 0;
+        }
     }
 }
 
@@ -8130,6 +8202,7 @@ void do_gc(GC_Session *c, void *userdata)
         if (chat->connection_state == CS_CONNECTED) {
             do_gc_ping_and_key_rotation(chat);
             do_timed_out_reconn(chat);
+            do_saved_peers_reconn(chat);
         }
 
         do_new_connection_cooldown(chat);
@@ -8624,12 +8697,23 @@ int gc_rejoin_group(GC_Session *c, GC_Chat *chat, const uint8_t *passwd, uint16_
         gcc_mark_for_deletion(gconn, chat->tcp_conn, GC_EXIT_TYPE_SELF_DISCONNECTED, nullptr, 0);
     }
 
+    if (chat->connection_state == CS_DISCONNECTED) {
+        // Ignore old packets from the relays. We didn't read any while disconnected.
+        TCP_Connections *const old_tcp_conn = chat->tcp_conn;
+
+        if (!init_gc_tcp_connection(c, chat)) {
+            return -2;
+        }
+
+        kill_tcp_connections(old_tcp_conn);
+    }
+
     if (is_public_chat(chat)) {
         kill_group_friend_connection(c, chat);
 
         if (!m_create_group_connection(c->messenger, chat)) {
             LOGGER_WARNING(chat->log, "Failed to create new messenger connection for group");
-            return -1;
+            return -2;
         }
 
         chat->update_self_announces = true;
@@ -8733,6 +8817,9 @@ bool gc_disconnect_from_group(const GC_Session *c, GC_Chat *chat)
 
         gcc_mark_for_deletion(gconn, chat->tcp_conn, GC_EXIT_TYPE_SELF_DISCONNECTED, nullptr, 0);
     }
+
+    // We don't want to find any peers now.
+    kill_group_friend_connection(c, chat);
 
     return true;
 }
@@ -9480,7 +9567,7 @@ static bool gc_handle_announce_response_callback(Onion_Client *onion_c, uint32_t
     const uint8_t *gc_public_key = onion_friend_get_gc_public_key_num(onion_c, sendback_num - 1);
     GC_Chat *chat = gc_get_group_by_public_key(c, gc_public_key);
 
-    if (chat == nullptr) {
+    if (chat == nullptr || !group_can_handle_packets(chat)) {
         return false;
     }
 

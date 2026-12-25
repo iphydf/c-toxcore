@@ -882,6 +882,14 @@ TEST_F(GroupConnection, NextSessionUsesFreshKeyAndClearsDirectOnTcp)
         zero_key);
 }
 
+TEST_F(GroupConnection, MarkForDeletionResetsTcpConnectionNum)
+{
+    gconn_.tcp_connection_num = 7;
+    gcc_mark_for_deletion(&gconn_, nullptr, GC_EXIT_TYPE_DISCONNECTED, nullptr, 0);
+    EXPECT_TRUE(gconn_.pending_delete);
+    EXPECT_EQ(gconn_.tcp_connection_num, -1);
+}
+
 TEST_F(GroupConnection, StoresAMessageThatCameTooEarly)
 {
     const std::uint8_t data[1] = {0};

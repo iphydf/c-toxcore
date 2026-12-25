@@ -386,6 +386,9 @@ typedef struct GC_Chat {
     size_t      timeout_list_index;
     uint64_t    last_timed_out_reconn_try;  // the last time we tried to reconnect to timed out peers
 
+    uint16_t    saved_peer_reconn_index;  // next index in `saved_peers` to retry when absent
+    uint64_t    next_saved_peer_reconn_try;  // earliest time to retry absent saved peers
+
     bool        update_self_announces;  // true if we should try to update our announcements
     uint64_t    last_self_announce_check;  // the last time we checked if we should update our announcements
     uint64_t    last_time_self_announce;  // the last time we announced the group

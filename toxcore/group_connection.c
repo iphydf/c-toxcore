@@ -865,6 +865,8 @@ void gcc_mark_for_deletion(GC_Connection *gconn, TCP_Connections *tcp_conn, Grou
         kill_tcp_connection_to(tcp_conn, gconn->tcp_connection_num);
     }
 
+    gconn->tcp_connection_num = -1;
+
     if (length > 0 && length <= MAX_GC_PART_MESSAGE_SIZE  && part_message != nullptr) {
         memcpy(gconn->exit_info.part_message, part_message, length);
         gconn->exit_info.length = length;
