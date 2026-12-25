@@ -68,6 +68,18 @@ bool connect_friends(Simulation &sim, SimulatedNode &node1, Tox *_Nonnull tox1,
     SimulatedNode &node2, Tox *_Nonnull tox2);
 
 /**
+ * @brief Tells a Tox instance where another one is.
+ *
+ * @param tox The Tox instance that should connect to the network.
+ * @param node The simulated node hosting the other Tox instance.
+ * @param other The other Tox instance.
+ * @param relay_port The port of its TCP relay, or 0 if it doesn't have one.
+ * @return True on success.
+ */
+bool bootstrap(Tox *_Nonnull tox, const SimulatedNode &node, const Tox *_Nonnull other,
+    uint16_t relay_port = 0);
+
+/**
  * @brief Sets up a group and has all friends join it.
  *
  * This function creates a new public group on main_tox, invites all friends in the
