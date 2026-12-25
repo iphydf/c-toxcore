@@ -197,6 +197,7 @@ bool net_set_socket_reuseaddr(const Network *_Nonnull ns, Socket sock);
 bool net_set_socket_dualstack(const Network *_Nonnull ns, Socket sock);
 bool net_set_socket_buffer_size(const Network *_Nonnull ns, Socket sock, int size);
 bool net_set_socket_broadcast(const Network *_Nonnull ns, Socket sock);
+bool net_set_socket_fragmentation(const Network *_Nonnull ns, Socket sock);
 
 #ifdef __cplusplus
 } /* extern "C" */

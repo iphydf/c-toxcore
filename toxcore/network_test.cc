@@ -5,8 +5,15 @@
 
 #include <gtest/gtest.h>
 
+#ifdef __linux__
+#include <netinet/in.h>
+#endif /* __linux__ */
+
+#include <cstddef>
 #include <cstring>
 
+#include "logger.h"
+#include "net.h"
 #include "network_test_util.hh"
 
 namespace {
@@ -19,6 +26,35 @@ TEST(SimulatedEnvironment, ProducesNonNullNetwork)
     EXPECT_NE(net.funcs, nullptr);
     EXPECT_NE(net.obj, nullptr);
 }
+
+#ifdef __linux__
+int last_mtu_discover = -1;
+
+TEST(NewNetworking, LetsRoutersSplitLargePackets)
+{
+    tox::test::SimulatedEnvironment env{12345};
+    auto node = env.create_node(0);
+    Network_Funcs funcs = *node->c_network.funcs;
+    funcs.setsockopt = [](void *_Nullable, Socket, int level, int optname,
+                           const void *_Nonnull optval, std::size_t) {
+        if (level == IPPROTO_IP && optname == IP_MTU_DISCOVER) {
+            last_mtu_discover = *static_cast<const int *>(optval);
+        }
+        return 0;
+    };
+    const Network net = {&funcs, node->c_network.obj};
+
+    Logger *log = logger_new(&node->c_memory);
+    IP ip;
+    ip_init(&ip, false);
+    Networking_Core *core = new_networking_ex(log, &node->c_memory, &net, &ip, 0, 0, nullptr);
+    ASSERT_NE(core, nullptr);
+    kill_networking(core);
+    logger_kill(log);
+
+    EXPECT_EQ(last_mtu_discover, IP_PMTUDISC_DONT);
+}
+#endif /* __linux__ */
 
 TEST(IpNtoa, DoesntWriteOutOfBounds)
 {
