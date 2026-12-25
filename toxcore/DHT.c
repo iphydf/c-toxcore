@@ -2450,6 +2450,12 @@ uint16_t closelist_nodes(const DHT *dht, Node_format *nodes, uint16_t max_num)
     return list_nodes(dht->rng, dht->close_clientlist, LCLIENT_LIST, dht->cur_time, nodes, max_num);
 }
 
+uint16_t dht_far_nodes(const DHT *dht, Node_format nodes[DHT_NUM_FAR_NODES])
+{
+    // The list starts with the nodes that are far away.
+    return list_nodes(dht->rng, dht->close_clientlist, DHT_NUM_FAR_NODES, dht->cur_time, nodes, DHT_NUM_FAR_NODES);
+}
+
 /*----------------------------------------------------------------------------------*/
 
 void cryptopacket_registerhandler(DHT *dht, uint8_t byte, cryptopacket_handler_cb *cb, void *object)
