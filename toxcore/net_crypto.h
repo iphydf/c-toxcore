@@ -369,6 +369,12 @@ uint32_t copy_connected_tcp_relays_index(const Net_Crypto *_Nonnull c, Node_form
  */
 int crypto_kill(Net_Crypto *_Nonnull c, int crypt_connection_id);
 
+/** @brief Return the time when we last received a new lossless packet from the peer.
+ *
+ * @retval 0 if there is no such connection.
+ */
+uint64_t crypto_last_received_time(const Net_Crypto *_Nonnull c, int crypt_connection_id);
+
 /**
  * @retval true if connection is valid, false otherwise
  *
