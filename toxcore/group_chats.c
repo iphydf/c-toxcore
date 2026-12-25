@@ -7661,6 +7661,14 @@ static bool realloc_groupchats(const Memory *_Nonnull mem, GC_Session *_Nonnull 
     return true;
 }
 
+/** @brief Forget which friends we invited. Friend numbers start at 0. */
+static void clear_saved_invites(GC_Chat *_Nonnull chat)
+{
+    for (uint32_t i = 0; i < MAX_GC_SAVED_INVITES; ++i) {
+        chat->saved_invites[i] = -1;
+    }
+}
+
 static int get_new_group_index(const Memory *_Nonnull mem, GC_Session *_Nonnull c)
 {
     if (c == nullptr) {
@@ -7688,10 +7696,7 @@ static int get_new_group_index(const Memory *_Nonnull mem, GC_Session *_Nonnull 
 
     c->chats[new_index] = empty_gc_chat;
     c->chats[new_index].secrets = secrets;
-
-    for (size_t i = 0; i < sizeof(c->chats[new_index].saved_invites) / sizeof(*c->chats[new_index].saved_invites); ++i) {
-        c->chats[new_index].saved_invites[i] = -1;
-    }
+    clear_saved_invites(&c->chats[new_index]);
 
     ++c->chats_index;
 
@@ -8728,8 +8733,9 @@ static void group_delete(GC_Session *c, GC_Chat *chat)
     // The entry keeps its secret key memory for the next group that uses it.
     GC_Chat_Secrets *const secrets = chat->secrets;
     crypto_memzero(secrets, sizeof(GC_Chat_Secrets));
-    c->chats[chat->group_number] = empty_gc_chat;
+    *chat = empty_gc_chat;
     chat->secrets = secrets;
+    clear_saved_invites(chat);
 
     uint32_t i;
 

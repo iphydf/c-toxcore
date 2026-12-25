@@ -583,6 +583,25 @@ TEST_F(GroupInviteAccepted, IgnoresAFriendWeDidNotInvite)
     EXPECT_EQ(chat_->numpeers, peers_before);
 }
 
+TEST_F(GroupInviteAccepted, IgnoresAFriendWeDidNotInviteToTheNextGroup)
+{
+    const auto *name = reinterpret_cast<const uint8_t *>("name");
+    const auto new_group = [&]() {
+        return tox_group_new(tox_, TOX_GROUP_PRIVACY_STATE_PRIVATE, name, 4, name, 4, nullptr);
+    };
+
+    // We only keep the place of a deleted group if it isn't the last one in the list.
+    ASSERT_EQ(friend_number_, 0);
+    ASSERT_EQ(new_group(), 1);
+    ASSERT_TRUE(tox_group_leave(tox_, 0, nullptr, 0, nullptr));
+    tox_iterate(tox_, nullptr);
+
+    ASSERT_EQ(new_group(), 0);
+    ASSERT_TRUE(tox_group_get_chat_id(tox_, 0, data_, nullptr));
+    EXPECT_FALSE(accept());
+    EXPECT_EQ(gc_get_group(tox_->m->group_handler, 0)->numpeers, 1);
+}
+
 TEST_F(GroupInviteAccepted, KeepsTheInvitedPeerUntilItsAddressIsKnown)
 {
     // Record the invite the way tox_group_invite_friend does.
