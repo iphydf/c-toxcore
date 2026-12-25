@@ -11,6 +11,7 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <queue>
 #include <set>
 #include <vector>
 
@@ -81,10 +82,10 @@ public:
     }
     const std::uint8_t *_Nonnull dht_secret_key() const { return dht_wrapper_.dht_secret_key(); }
     const Random *_Nonnull get_random() { return &dht_wrapper_.node().c_random; }
+    const Onion *_Nonnull get_onion() { return REQUIRE_NOT_NULL(onion_server_.get()); }
 
     IP_Port get_ip_port() const { return dht_wrapper_.get_ip_port(); }
     tox::test::ScopedToxSystem &node() { return dht_wrapper_.node(); }
-    const Onion *_Nonnull get_onion() { return REQUIRE_NOT_NULL(onion_server_.get()); }
     Onion_Announce *_Nonnull get_onion_announce()
     {
         return REQUIRE_NOT_NULL(onion_announce_.get());
@@ -1024,6 +1025,207 @@ TEST_F(OnionSearchTest, SendsOurDhtKeyAgainWhenItGetsLost)
     EXPECT_TRUE(run_until([&]() { return found_bob; }, 10000));
 }
 
+bool is_onion_request(const Packet &p)
+{
+    return !p.data.empty()
+        && (p.data[0] == NET_PACKET_ANNOUNCE_REQUEST || p.data[0] == NET_PACKET_ANNOUNCE_REQUEST_OLD
+            || p.data[0] == NET_PACKET_ONION_DATA_REQUEST);
+}
+
+// Record the paths of all onion packets that our clients send.
+class OnionPathTest : public OnionClientTest {
+protected:
+    static constexpr std::uint64_t kStepMs = 100;
+
+    explicit OnionPathTest(std::size_t num_nodes = 16, std::size_t num_clients = 3)
+        : num_nodes_(num_nodes)
+        , num_clients_(num_clients)
+    {
+    }
+
+    void SetUp() override
+    {
+        for (std::size_t i = 0; i < num_nodes_; ++i) {
+            add_node();
+        }
+        run(10000, []() {});
+        env.simulation().net().add_observer([this](const Packet &p) {
+            if (is_onion_request(p)) {
+                // Nodes send the packets in order.
+                auto &waiting = waiting_[p.from.ip.value.v4.uint32];
+                ASSERT_FALSE(waiting.empty());
+                destinations_[waiting.front()] = p.to.ip.value.v4.uint32;
+                waiting.pop();
+                return;
+            }
+            if (p.data.size() < 1 + CRYPTO_NONCE_SIZE || p.data[0] < NET_PACKET_ONION_SEND_INITIAL
+                || p.data[0] > NET_PACKET_ONION_SEND_2) {
+                return;
+            }
+            // Nodes don't change the nonce.
+            const std::vector<std::uint8_t> nonce(
+                p.data.begin() + 1, p.data.begin() + 1 + CRYPTO_NONCE_SIZE);
+            const std::uint32_t sender = p.from.ip.value.v4.uint32;
+            if ((p.data[0] == NET_PACKET_ONION_SEND_INITIAL && clients_.count(sender) != 0)
+                || paths_.count(nonce) != 0) {
+                paths_[nonce].push_back(p.to.ip.value.v4.uint32);
+            }
+            if (p.data[0] == NET_PACKET_ONION_SEND_2) {
+                waiting_[p.to.ip.value.v4.uint32].push(nonce);
+            }
+        });
+        for (std::size_t i = 0; i < num_clients_; ++i) {
+            add_node();
+            clients_.insert(nodes_.back()->get_ip_port().ip.value.v4.uint32);
+        }
+    }
+
+    void add_node()
+    {
+        nodes_.push_back(std::make_unique<OnionNode>(env, 33445));
+        const IP_Port ip_port = nodes_.front()->get_ip_port();
+        const std::uint8_t *public_key = nodes_.front()->dht_public_key();
+        dht_bootstrap(nodes_.back()->get_dht(), &ip_port, public_key);
+        onion_add_bs_path_node(nodes_.back()->get_onion_client(), &ip_port, public_key);
+    }
+
+    void run(std::uint64_t ms, const std::function<void()> &after_step)
+    {
+        for (std::uint64_t time = 0; time < ms; time += kStepMs) {
+            for (const auto &node : nodes_) {
+                node->poll();
+            }
+            env.advance_time(kStepMs);
+            after_step();
+        }
+    }
+
+    void check_paths(std::size_t min_paths)
+    {
+        std::size_t complete = 0;
+        for (const auto &path : paths_) {
+            const std::vector<std::uint32_t> &nodes = path.second;
+            if (nodes.size() == ONION_PATH_LENGTH) {
+                ++complete;
+                EXPECT_EQ(std::set<std::uint32_t>(nodes.begin(), nodes.end()).size(), nodes.size());
+            }
+        }
+        EXPECT_GT(complete, min_paths);
+    }
+
+    const std::size_t num_nodes_;
+    const std::size_t num_clients_;
+    std::vector<std::unique_ptr<OnionNode>> nodes_;
+    std::set<std::uint32_t> clients_;
+    // The nonce is the key.
+    std::map<std::vector<std::uint8_t>, std::vector<std::uint32_t>> paths_;
+    std::map<std::vector<std::uint8_t>, std::uint32_t> destinations_;
+    std::map<std::uint32_t, std::queue<std::vector<std::uint8_t>>> waiting_;
+};
+
+TEST_F(OnionPathTest, GoesThroughDifferentNodes)
+{
+    run(60000, []() {});
+    check_paths(100);
+}
+
+// This node sees our IP address. It must not see our public key.
+TEST_F(OnionPathTest, DoesNotStartAtItsDestination)
+{
+    for (std::size_t i = num_nodes_; i < nodes_.size(); ++i) {
+        std::uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE];
+        std::uint8_t secret_key[CRYPTO_SECRET_KEY_SIZE];
+        crypto_new_keypair(nodes_[i]->get_random(), public_key, secret_key);
+        ASSERT_NE(onion_addfriend(nodes_[i]->get_onion_client(), public_key), -1);
+    }
+    run(20000, []() {});
+
+    std::size_t complete = 0;
+    for (const auto &path : paths_) {
+        const auto destination = destinations_.find(path.first);
+        if (destination != destinations_.end()) {
+            ++complete;
+            EXPECT_NE(path.second.front(), destination->second);
+        }
+    }
+    EXPECT_GT(complete, 100);
+}
+
+// We announce ourselves to the nodes closest to our key, and anyone can run such a node.
+TEST_F(OnionPathTest, DoesNotStartAtNodesThatOnlyTheOnionKnows)
+{
+    // Half of the nodes don't answer the DHT packets of our clients.
+    std::set<std::uint32_t> hidden;
+    for (std::size_t i = num_nodes_ / 2; i < num_nodes_; ++i) {
+        hidden.insert(nodes_[i]->get_ip_port().ip.value.v4.uint32);
+    }
+    env.simulation().net().add_filter([&](const Packet &p) {
+        const std::uint32_t from = p.from.ip.value.v4.uint32;
+        const std::uint32_t to = p.to.ip.value.v4.uint32;
+        return hidden.count(from) == 0 || clients_.count(to) == 0
+            || p.data[0] > NET_PACKET_NODES_RESPONSE;
+    });
+    run(20000, []() {});
+
+    // Now they announce themselves. They need new paths to look for a friend.
+    paths_.clear();
+    for (std::size_t i = num_nodes_; i < nodes_.size(); ++i) {
+        std::uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE];
+        std::uint8_t secret_key[CRYPTO_SECRET_KEY_SIZE];
+        crypto_new_keypair(nodes_[i]->get_random(), public_key, secret_key);
+        ASSERT_NE(onion_addfriend(nodes_[i]->get_onion_client(), public_key), -1);
+    }
+    run(20000, []() {});
+    EXPECT_GT(paths_.size(), 50);
+    for (const auto &path : paths_) {
+        EXPECT_EQ(hidden.count(path.second.front()), 0);
+    }
+}
+
+// After that, the first node that answers must not be the only one in our paths.
+TEST_F(OnionPathTest, GoesThroughDifferentNodesAfterAnOutage)
+{
+    run(20000, []() {});
+    const std::uint32_t first_node = nodes_.front()->get_ip_port().ip.value.v4.uint32;
+    bool has_network = false;
+    env.simulation().net().add_filter([&](const Packet &p) {
+        const std::uint32_t from = p.from.ip.value.v4.uint32;
+        const std::uint32_t to = p.to.ip.value.v4.uint32;
+        if (clients_.count(from) == 0 && clients_.count(to) == 0) {
+            return true;
+        }
+        return has_network && (from == first_node || to == first_node);
+    });
+    run(BAD_NODE_TIMEOUT * 1000 + 10000, []() {});
+
+    has_network = true;
+    for (std::size_t i = num_nodes_; i < nodes_.size(); ++i) {
+        const IP_Port ip_port = nodes_.front()->get_ip_port();
+        dht_bootstrap(nodes_[i]->get_dht(), &ip_port, nodes_.front()->dht_public_key());
+    }
+    paths_.clear();
+    run(40000, []() {});
+    check_paths(5);
+}
+
+// We want to announce ourselves to 12 nodes, but there aren't that many.
+class OnionSmallNetworkTest : public OnionPathTest {
+protected:
+    OnionSmallNetworkTest()
+        : OnionPathTest(9, 1)
+    {
+    }
+};
+
+TEST_F(OnionSmallNetworkTest, DoesNotLookForMoreNodesAllTheTime)
+{
+    run(60000, []() {});
+    paths_.clear();
+    run(60000, []() {});
+    EXPECT_GT(paths_.size(), 10);
+    EXPECT_LT(paths_.size(), 100);
+}
+
 // A TCP relay for one client. The real one doesn't work with simulated sockets yet.
 class OnionRelay {
 public:
@@ -1139,7 +1341,13 @@ protected:
             add_tcp_relay(alice.get_net_crypto(), &ip_port, nodes[i]->dht_public_key());
         }
 
+        const IP_Port relay_ip_port = nodes[0]->get_ip_port();
         env.simulation().net().add_observer([&](const Packet &p) {
+            const bool is_end
+                = is_onion_request(p) || (!p.data.empty() && p.data[0] == NET_PACKET_ONION_SEND_2);
+            if (is_end && ip_equal(&p.to.ip, &relay_ip_port.ip)) {
+                ++num_paths_to_relay_;
+            }
             if (p.data.empty()
                 || (p.data[0] != NET_PACKET_ONION_SEND_1 && p.data[0] != NET_PACKET_ONION_SEND_2)) {
                 return;
@@ -1166,6 +1374,7 @@ protected:
 
     int num_packets_online_ = 0;
     int num_packets_offline_ = 0;
+    int num_paths_to_relay_ = 0;
 };
 
 TEST_F(OnionRelayTest, StartsPathsThroughNodesThatAreOnline)
@@ -1173,6 +1382,26 @@ TEST_F(OnionRelayTest, StartsPathsThroughNodesThatAreOnline)
     run(10, 3, 3, 30);
     EXPECT_GT(num_packets_online_, 20);
     EXPECT_EQ(num_packets_offline_, 0);
+}
+
+TEST_F(OnionRelayTest, IsNotTheEndOfAPath)
+{
+    run(6, 6, 1, 60);
+    EXPECT_GT(num_packets_online_, 50);
+    EXPECT_EQ(num_paths_to_relay_, 0);
+}
+
+TEST_F(OnionRelayTest, IsTheOnlyNodeOnline)
+{
+    run(3, 1, 1, 60);
+    EXPECT_GT(num_paths_to_relay_, 0);
+}
+
+// Some clients have an old list of nodes.
+TEST_F(OnionRelayTest, IsTheOnlyNodeOnlineInALongList)
+{
+    run(8, 1, 1, 300);
+    EXPECT_GT(num_paths_to_relay_, 0);
 }
 
 }  // namespace

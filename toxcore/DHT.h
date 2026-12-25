@@ -340,6 +340,17 @@ uint16_t randfriends_nodes(const DHT *_Nonnull dht, Node_format *_Nonnull nodes,
  */
 uint16_t closelist_nodes(const DHT *_Nonnull dht, Node_format *_Nonnull nodes, uint16_t max_num);
 
+/** The number of places in the close list for nodes far away from us. */
+#define DHT_NUM_FAR_NODES (2 * LCLIENT_NODES)
+
+/** @brief Get nodes that are far away from our DHT key.
+ *
+ * We keep these nodes for as long as they're online. This makes it hard to add new ones.
+ *
+ * @return the number of nodes.
+ */
+uint16_t dht_far_nodes(const DHT *_Nonnull dht, Node_format nodes[_Nonnull DHT_NUM_FAR_NODES]);
+
 /** Run this function at least a couple times per second (It's the main loop). */
 void do_dht(DHT *_Nonnull dht);
 
