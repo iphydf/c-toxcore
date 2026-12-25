@@ -147,6 +147,92 @@ TEST_F(FriendConnectionTest, AddKillConnection)
     EXPECT_EQ(kill_friend_connection(alice.get_friend_connections(), conn_id), 0);
 }
 
+// Alice and Bob are friends, and connected to each other.
+class ConnectedFriendsTest : public FriendConnectionTest {
+protected:
+    void SetUp() override
+    {
+        const IP_Port alice_ip_port = alice_.get_ip_port();
+        const IP_Port bob_ip_port = bob_.get_ip_port();
+        addto_lists(alice_.get_dht(), &bob_ip_port, bob_.dht_public_key());
+        addto_lists(bob_.get_dht(), &alice_ip_port, alice_.dht_public_key());
+        set_dht_temp_pk(
+            alice_.get_friend_connections(), alice_conn_id_, bob_.dht_public_key(), nullptr);
+        set_dht_temp_pk(
+            bob_.get_friend_connections(), bob_conn_id_, alice_.dht_public_key(), nullptr);
+        run_until([this]() { return connected(bob_, bob_conn_id_); }, 5000);
+        ASSERT_TRUE(connected(alice_, alice_conn_id_));
+        ASSERT_TRUE(connected(bob_, bob_conn_id_));
+    }
+
+    static bool connected(FriendConnNode &node, int conn_id)
+    {
+        return friend_con_connected(node.get_friend_connections(), conn_id)
+            == FRIENDCONN_STATUS_CONNECTED;
+    }
+
+    void run_until(const std::function<bool()> &condition, std::uint64_t timeout_ms)
+    {
+        for (std::uint64_t time = 0; time < timeout_ms && !condition(); time += 50) {
+            alice_.poll();
+            if (!bob_is_gone_) {
+                bob_.poll();
+            }
+            env.advance_time(50);
+        }
+    }
+
+    static constexpr std::uint64_t kLongTimeMs = 2 * FRIEND_CONNECTION_TIMEOUT * 1000;
+
+    FriendConnNode alice_{env, 33445};
+    FriendConnNode bob_{env, 33446};
+    int alice_conn_id_
+        = new_friend_connection(alice_.get_friend_connections(), bob_.real_public_key());
+    int bob_conn_id_
+        = new_friend_connection(bob_.get_friend_connections(), alice_.real_public_key());
+    bool bob_is_gone_ = false;
+};
+
+// Pings wait behind lost packets. That takes a while if a phone sends a file with a weak signal.
+TEST_F(ConnectedFriendsTest, StayConnectedWhileOtherPacketsArrive)
+{
+    env.simulation().net().add_filter(
+        [](const Packet &p) { return p.data.size() < MAX_CRYPTO_DATA_SIZE; });
+    const std::vector<std::uint8_t> data(
+        MAX_CRYPTO_DATA_SIZE, PACKET_ID_RANGE_LOSSLESS_CUSTOM_START);
+    ASSERT_NE(
+        write_cryptpacket(alice_.get_net_crypto(),
+            friend_connection_crypt_connection_id(alice_.get_friend_connections(), alice_conn_id_),
+            data.data(), data.size(), false),
+        -1);
+    run_until([this]() { return !connected(bob_, bob_conn_id_); }, kLongTimeMs);
+    EXPECT_TRUE(connected(bob_, bob_conn_id_));
+}
+
+// A bad TCP relay could do this.
+TEST_F(ConnectedFriendsTest, NoticeWhenSomebodyRepeatsOldPackets)
+{
+    std::vector<Packet> old_packets;
+    const IP_Port bob_ip_port = bob_.get_ip_port();
+    env.simulation().net().add_observer([&](const Packet &p) {
+        if (!bob_is_gone_ && ipport_equal(&p.from, &bob_ip_port)
+            && p.data[0] == NET_PACKET_CRYPTO_DATA) {
+            old_packets.push_back(p);
+        }
+    });
+    run_until([]() { return false; }, 10000);
+    bob_is_gone_ = true;
+    ASSERT_FALSE(old_packets.empty());
+
+    for (std::uint64_t time = 0; time < kLongTimeMs; time += 1000) {
+        for (const Packet &p : old_packets) {
+            env.simulation().net().send_packet(p);
+        }
+        run_until([]() { return false; }, 1000);
+    }
+    EXPECT_FALSE(connected(alice_, alice_conn_id_));
+}
+
 TEST_F(FriendConnectionTest, ConnectTwoNodes)
 {
     FriendConnNode alice(env, 33445);
