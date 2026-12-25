@@ -337,6 +337,37 @@ TEST(Request, CreateAndParse)
     }
 }
 
+// Alice can only find Bob because he contacts her.
+TEST(FriendSearch, FindsAFriendWhoContactsUs)
+{
+    SimulatedEnvironment env{12345};
+    WrappedDHT alice(env, 33445);
+    WrappedDHT bob(env, 33445);
+    const IP_Port alice_ip_port = alice.get_ip_port();
+    const IP_Port bob_ip_port = bob.get_ip_port();
+
+    // Alice already knows enough nodes that are as close to her as Bob.
+    const Random *rng = &alice.node().c_random;
+    while (node_addable_to_close_list(alice.get_dht(), bob.dht_public_key(), &bob_ip_port)) {
+        const Node_format node = random_node_format(rng);
+        addto_lists(alice.get_dht(), &node.ip_port, node.public_key);
+    }
+
+    std::uint32_t token;
+    ASSERT_EQ(dht_addfriend(alice.get_dht(), bob.dht_public_key(), nullptr, nullptr, 0, &token), 0);
+    dht_bootstrap(bob.get_dht(), &alice_ip_port, alice.dht_public_key());
+
+    for (int i = 0; i < 10; ++i) {
+        alice.poll();
+        bob.poll();
+        env.advance_time(100);
+    }
+
+    IP_Port found;
+    ASSERT_EQ(dht_getfriendip(alice.get_dht(), bob.dht_public_key(), &found), 1);
+    EXPECT_TRUE(ipport_equal(&found, &bob_ip_port));
+}
+
 TEST(AnnounceNodes, SetAndTest)
 {
     SimulatedEnvironment env{12345};
