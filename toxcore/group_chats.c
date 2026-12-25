@@ -6093,7 +6093,7 @@ static int handle_gc_handshake_response(const GC_Chat *_Nonnull chat, const IP_P
 
     // Resetting the id again would make us wait for messages we already received.
     if (!again) {
-        gcc_set_recv_message_id(gconn, 2);  // handshake response is always second packet
+        gcc_set_recv_message_id(chat->mem, gconn, 2);  // handshake response is always second packet
     }
 
     gconn->handshaked = true;
@@ -6276,7 +6276,7 @@ static int handle_gc_handshake_request(GC_Chat *_Nonnull chat, const IP_Port *_N
         return -1;
     }
 
-    gcc_set_recv_message_id(gconn, 1);  // handshake request is always first packet
+    gcc_set_recv_message_id(chat->mem, gconn, 1);  // handshake request is always first packet
 
     gconn->is_pending_handshake_response = true;
     gconn->pending_handshake_type = request_type;

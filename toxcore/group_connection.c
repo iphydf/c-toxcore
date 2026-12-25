@@ -111,9 +111,13 @@ void gcc_set_send_message_id(const Memory *mem, GC_Connection *gconn, uint64_t i
     gconn->send_array_start = id % GCC_BUFFER_SIZE;
 }
 
-void gcc_set_recv_message_id(GC_Connection *gconn, uint64_t id)
+void gcc_set_recv_message_id(const Memory *mem, GC_Connection *gconn, uint64_t id)
 {
+    // The ids start again. Forget the old messages that came too early.
+    clear_array(mem, gconn->recv_array);
+
     gconn->received_message_id = id;
+    gconn->last_chunk_id = 0;
 }
 
 /** @brief Puts packet data in array_entry.
@@ -482,7 +486,7 @@ int gcc_handle_packet_fragment(const GC_Session *c, GC_Chat *chat, uint32_t peer
             return -1;
         }
 
-        gcc_set_recv_message_id(gconn, gconn->received_message_id + 1);
+        ++gconn->received_message_id;
         gconn->last_chunk_id = message_id;
 
         return 1;
@@ -497,7 +501,7 @@ int gcc_handle_packet_fragment(const GC_Session *c, GC_Chat *chat, uint32_t peer
     }
 
     /* We can't handle a rejected packet again without its fragments. */
-    gcc_set_recv_message_id(gconn, gconn->received_message_id + 1);
+    ++gconn->received_message_id;
     gconn->last_chunk_id = 0;
 
     const bool handled = handle_gc_lossless_helper(c, chat, peer_number, payload + 1, processed_len - 1, payload[0], userdata);
@@ -537,7 +541,7 @@ int gcc_handle_received_message(const Logger *log, const Memory *mem, const Mono
         }
     }
 
-    gcc_set_recv_message_id(gconn, gconn->received_message_id + 1);
+    ++gconn->received_message_id;
 
     return 2;
 }
@@ -575,7 +579,7 @@ static bool process_recv_array_entry(const GC_Session *_Nonnull c, GC_Chat *_Non
 
     gc_send_message_ack(chat, gconn, message_id, GR_ACK_RECV);
 
-    gcc_set_recv_message_id(gconn, gconn->received_message_id + 1);
+    ++gconn->received_message_id;
 
     return true;
 }
