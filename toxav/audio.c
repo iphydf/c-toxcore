@@ -160,6 +160,94 @@ void ac_kill(ACSession *ac)
     free(ac);
 }
 
+/** @brief Check the header of a packet and prepare the decoder for it. */
+static bool prepare_audio_decoder(ACSession *_Nonnull ac, const struct RTPMessage *_Nonnull msg)
+{
+    const uint8_t *msg_data = rtp_message_data(msg);
+    const uint32_t msg_length = rtp_message_len(msg);
+
+    if (msg_length <= 4) {
+        LOGGER_WARNING(ac->log, "Packet too short: %u", msg_length);
+        return false;
+    }
+
+    /* Pick up sampling rate from packet */
+    uint32_t sampling_rate;
+    net_unpack_u32(msg_data, &sampling_rate);
+
+    const int channels = opus_packet_get_nb_channels(msg_data + 4);
+
+    if (channels < 1 || channels > AUDIO_MAX_CHANNEL_COUNT ||
+            sampling_rate == 0 || sampling_rate > AUDIO_MAX_SAMPLE_RATE) {
+        LOGGER_WARNING(ac->log, "Invalid packet parameters: sr %u, cc %d", sampling_rate, channels);
+        return false;
+    }
+
+    /** NOTE: even though OPUS supports decoding mono frames with stereo decoder and vice versa,
+      * it didn't work quite well.
+      */
+    if (!reconfigure_audio_decoder(ac, sampling_rate, (uint8_t)channels)) {
+        LOGGER_WARNING(ac->log, "Failed to reconfigure decoder!");
+        return false;
+    }
+
+    ac->lp_sampling_rate = sampling_rate;
+    ac->lp_channel_count = (uint8_t)channels;
+    return true;
+}
+
+/** @brief Pass the result of `opus_decode` to the client. */
+static void handle_decoded_audio(ACSession *_Nonnull ac, int rc)
+{
+    if (rc < 0) {
+        LOGGER_WARNING(ac->log, "Decoding error: %s", opus_strerror(rc));
+    } else if (ac->acb != nullptr && ac->lp_sampling_rate != 0) {
+        ac->lp_frame_duration = (rc * 1000) / ac->lp_sampling_rate;
+
+        ac->acb(ac->friend_number, ac->decode_buffer, (size_t)rc, ac->lp_channel_count,
+                ac->lp_sampling_rate, ac->user_data);
+    }
+}
+
+static void decode_packet(ACSession *_Nonnull ac, const struct RTPMessage *_Nonnull msg)
+{
+    /*
+     * frame_size = opus_decode(dec, packet, len, decoded, max_size, 0);
+     *   where
+     * packet is the byte array containing the compressed data
+     * len is the exact number of bytes contained in the packet
+     * decoded is the decoded audio data in opus_int16 (or float for opus_decode_float())
+     * max_size is the max duration of the frame in samples (per channel) that can fit
+     * into the decoded_frame array
+     */
+    handle_decoded_audio(ac, opus_decode(ac->decoder, rtp_message_data(msg) + 4, rtp_message_len(msg) - 4,
+                                         ac->decode_buffer, AUDIO_MAX_BUFFER_SIZE_PCM16, 0));
+}
+
+/** @brief Replace a lost packet.
+ *
+ * @param next Contains the lost packet in a lower quality. Without it, Opus
+ *   guesses the sound.
+ */
+static void decode_lost_packet(ACSession *_Nonnull ac, const struct RTPMessage *_Nullable next)
+{
+    LOGGER_DEBUG(ac->log, "OPUS correction");
+
+    /* Use safe defaults or last known good values */
+    const uint32_t sampling_rate = ac->lp_sampling_rate;
+    const uint32_t frame_duration = ac->lp_frame_duration;
+
+    if (sampling_rate == 0 || sampling_rate > AUDIO_MAX_SAMPLE_RATE || frame_duration > AUDIO_MAX_FRAME_DURATION_MS) {
+        LOGGER_WARNING(ac->log, "Invalid PLC parameters: sr %u, dur %u", sampling_rate, frame_duration);
+        return;
+    }
+
+    const uint8_t *data = next == nullptr ? nullptr : rtp_message_data(next) + 4;
+    const uint32_t length = next == nullptr ? 0 : rtp_message_len(next) - 4;
+    const int fs = (sampling_rate * frame_duration) / 1000;
+    handle_decoded_audio(ac, opus_decode(ac->decoder, data, length, ac->decode_buffer, fs, 1));
+}
+
 void ac_iterate(ACSession *ac)
 {
     if (ac == nullptr) {
@@ -168,93 +256,32 @@ void ac_iterate(ACSession *ac)
 
     /* TODO: fix this and jitter buffering */
 
-    int rc = 0;
+    bool lost = false;  // whether the packet before this one got lost
 
     pthread_mutex_lock(ac->queue_mutex);
 
     while (true) {
-        struct JitterBuffer *const j_buf = (struct JitterBuffer *)ac->j_buf;
-        struct RTPMessage *msg = jbuf_read(j_buf, &rc);
+        int rc = 0;
+        struct RTPMessage *msg = jbuf_read((struct JitterBuffer *)ac->j_buf, &rc);
 
-        if (msg == nullptr && rc != 2) {
+        if (msg == nullptr && rc != 2 && !lost) {
             break;
         }
 
         pthread_mutex_unlock(ac->queue_mutex);
 
-        if (rc == 2) {
-            /* Packet Loss Concealment (PLC) */
-            LOGGER_DEBUG(ac->log, "OPUS correction");
+        const bool valid = msg != nullptr && prepare_audio_decoder(ac, msg);
 
-            /* Use safe defaults or last known good values */
-            const uint32_t sampling_rate = ac->lp_sampling_rate;
-            const uint32_t frame_duration = ac->lp_frame_duration;
-
-            if (sampling_rate == 0 || sampling_rate > AUDIO_MAX_SAMPLE_RATE || frame_duration > AUDIO_MAX_FRAME_DURATION_MS) {
-                LOGGER_WARNING(ac->log, "Invalid PLC parameters: sr %u, dur %u", sampling_rate, frame_duration);
-            } else {
-                const int fs = (sampling_rate * frame_duration) / 1000;
-                rc = opus_decode(ac->decoder, nullptr, 0, ac->decode_buffer, fs, 1);
-            }
-        } else {
-            const uint8_t *msg_data = rtp_message_data(msg);
-            const uint32_t msg_length = rtp_message_len(msg);
-
-            if (msg_length <= 4) {
-                LOGGER_WARNING(ac->log, "Packet too short: %u", msg_length);
-                free(msg);
-                pthread_mutex_lock(ac->queue_mutex);
-                continue;
-            }
-
-            /* Pick up sampling rate from packet */
-            uint32_t sampling_rate;
-            net_unpack_u32(msg_data, &sampling_rate);
-
-            const int channels = opus_packet_get_nb_channels(msg_data + 4);
-
-            if (channels < 1 || channels > AUDIO_MAX_CHANNEL_COUNT ||
-                    sampling_rate == 0 || sampling_rate > AUDIO_MAX_SAMPLE_RATE) {
-                LOGGER_WARNING(ac->log, "Invalid packet parameters: sr %u, cc %d", sampling_rate, channels);
-                free(msg);
-                pthread_mutex_lock(ac->queue_mutex);
-                continue;
-            }
-
-            /** NOTE: even though OPUS supports decoding mono frames with stereo decoder and vice versa,
-              * it didn't work quite well.
-              */
-            if (!reconfigure_audio_decoder(ac, sampling_rate, (uint8_t)channels)) {
-                LOGGER_WARNING(ac->log, "Failed to reconfigure decoder!");
-                free(msg);
-                pthread_mutex_lock(ac->queue_mutex);
-                continue;
-            }
-
-            ac->lp_sampling_rate = sampling_rate;
-            ac->lp_channel_count = (uint8_t)channels;
-
-            /*
-             * frame_size = opus_decode(dec, packet, len, decoded, max_size, 0);
-             *   where
-             * packet is the byte array containing the compressed data
-             * len is the exact number of bytes contained in the packet
-             * decoded is the decoded audio data in opus_int16 (or float for opus_decode_float())
-             * max_size is the max duration of the frame in samples (per channel) that can fit
-             * into the decoded_frame array
-             */
-            rc = opus_decode(ac->decoder, msg_data + 4, msg_length - 4, ac->decode_buffer, AUDIO_MAX_BUFFER_SIZE_PCM16, 0);
-            free(msg);
+        if (lost) {
+            decode_lost_packet(ac, valid ? msg : nullptr);
         }
 
-        if (rc < 0) {
-            LOGGER_WARNING(ac->log, "Decoding error: %s", opus_strerror(rc));
-        } else if (ac->acb != nullptr && ac->lp_sampling_rate != 0) {
-            ac->lp_frame_duration = (rc * 1000) / ac->lp_sampling_rate;
-
-            ac->acb(ac->friend_number, ac->decode_buffer, (size_t)rc, ac->lp_channel_count,
-                    ac->lp_sampling_rate, ac->user_data);
+        if (valid) {
+            decode_packet(ac, msg);
         }
+
+        free(msg);
+        lost = rc == 2;
 
         pthread_mutex_lock(ac->queue_mutex);
     }
