@@ -367,6 +367,146 @@ TEST_F(NetCryptoTest, DataLossAndRetransmission)
     EXPECT_TRUE(data_received) << "Bob failed to receive data after retransmission";
 }
 
+// Alice sends as much as she can to Bob. Her router keeps packets until the line is free, but not
+// many of them.
+class NetCryptoSpeedTest : public NetCryptoTest {
+protected:
+    static constexpr std::uint64_t kStepMs = 5;
+
+    void SetUp() override
+    {
+        alice_conn_id_ = alice_.connect_to(bob_);
+        ASSERT_NE(alice_conn_id_, -1);
+        for (int i = 0; i < 100; ++i) {
+            step();
+        }
+        ASSERT_TRUE(alice_.is_connected(alice_conn_id_));
+
+        env.simulation().net().set_latency(50);
+        env.simulation().net().add_filter([this](Packet &p) {
+            if (net_ntohs(p.to.port) != 33446) {
+                return true;
+            }
+            ++packets_sent_;
+            const double now = env.clock().current_time_ms();
+            const double start = std::max(now, line_free_at_);
+            if (start - now > max_wait_ms_) {
+                ++packets_dropped_;
+                return false;
+            }
+            total_wait_ms_ += start - now;
+            line_free_at_ = start + p.data.size() / line_bytes_per_ms_;
+            p.delivery_time += static_cast<std::uint64_t>(line_free_at_ - now);
+            return true;
+        });
+    }
+
+    void step()
+    {
+        alice_.poll();
+        bob_.poll();
+        env.advance_time(kStepMs);
+    }
+
+    // Return how much of the line we use for new data.
+    double send(double line_bytes_per_ms, std::uint64_t duration_ms, bool in_call = false)
+    {
+        // File transfers keep these free for packets that have to be sent again.
+        constexpr std::uint32_t kReservedSlots = CRYPTO_MIN_QUEUE_LENGTH / 4;
+
+        line_bytes_per_ms_ = line_bytes_per_ms;
+        packets_sent_ = 0;
+        packets_dropped_ = 0;
+        total_wait_ms_ = 0;
+        const std::uint32_t received_before = num_received();
+        Net_Crypto *net_crypto = alice_.get_net_crypto();
+        std::vector<std::uint8_t> packet(MAX_CRYPTO_DATA_SIZE);
+        packet[0] = PACKET_ID_RANGE_LOSSLESS_CUSTOM_START;
+        std::vector<std::uint8_t> sound(100);
+        sound[0] = PACKET_ID_RANGE_LOSSY_AV_START;
+        for (std::uint64_t time = 0; time < duration_ms; time += kStepMs) {
+            while (crypto_num_free_sendqueue_slots(net_crypto, alice_conn_id_) > kReservedSlots) {
+                net_pack_u32(&packet[1], ++num_sent_);
+                write_cryptpacket(net_crypto, alice_conn_id_, packet.data(), packet.size(), true);
+            }
+            if (in_call && time % 20 == 0) {
+                send_lossy_cryptpacket(net_crypto, alice_conn_id_, sound.data(), sound.size());
+            }
+            step();
+        }
+        return (num_received() - received_before) * packet.size()
+            / (line_bytes_per_ms * duration_ms);
+    }
+
+    // Packets contain a number. They arrive in order.
+    std::uint32_t num_received()
+    {
+        const int conn_id = bob_.get_connection_id_by_pk(alice_.real_public_key());
+        const std::vector<std::uint8_t> &last = bob_.get_last_received_data(conn_id);
+        std::uint32_t number = 0;
+        if (!last.empty()) {
+            net_unpack_u32(&last[1], &number);
+        }
+        return number;
+    }
+
+    NetCryptoNode alice_{env, 33445};
+    NetCryptoNode bob_{env, 33446};
+    int alice_conn_id_ = -1;
+    std::uint32_t num_sent_ = 0;
+    double line_bytes_per_ms_ = 0;
+    double max_wait_ms_ = 200;
+    double line_free_at_ = 0;
+    int packets_sent_ = 0;
+    int packets_dropped_ = 0;
+    double total_wait_ms_ = 0;
+};
+
+TEST_F(NetCryptoSpeedTest, UsesMostOfASlowLine) { EXPECT_GT(send(125, 20000), 0.5); }
+
+TEST_F(NetCryptoSpeedTest, LeavesRoomForCalls)
+{
+    max_wait_ms_ = 1000;
+    send(250, 5000, true);
+    EXPECT_GT(send(250, 20000, true), 0.5);
+    EXPECT_LT(total_wait_ms_ / packets_sent_, 200);
+}
+
+// Bob leaves home and uses a satellite phone.
+TEST_F(NetCryptoSpeedTest, UsesTheLineAfterAChangeToALongerOne)
+{
+    env.simulation().net().set_latency(10);
+    send(1250, 5000);
+
+    const IP_Port old_address = bob_.get_ip_port();
+    IP_Port new_address = old_address;
+    new_address.ip.value.v4.uint32 = net_htonl(0x0a010101);
+    env.simulation().net().add_filter([=](Packet &p) {
+        if (ip_equal(&p.from.ip, &old_address.ip)) {
+            p.from.ip = new_address.ip;
+        }
+        if (ip_equal(&p.to.ip, &new_address.ip)) {
+            p.to.ip = old_address.ip;
+        }
+        return true;
+    });
+    set_direct_ip_port(alice_.get_net_crypto(), alice_conn_id_, &new_address, true);
+    env.simulation().net().set_latency(300);
+    send(1250, 10000);
+    EXPECT_GT(send(1250, 20000), 0.5);
+}
+
+TEST_F(NetCryptoSpeedTest, DoesNotFloodALineThatGetsSlower)
+{
+    env.simulation().net().set_latency(10);
+    max_wait_ms_ = 50;
+    send(1250, 10000);
+    // It takes some time to find out.
+    send(125, 5000);
+    EXPECT_GT(send(125, 20000), 0.5);
+    EXPECT_LT(packets_dropped_, packets_sent_ / 4);
+}
+
 TEST_F(NetCryptoTest, CookieRequestCPUExhaustion)
 {
     NetCryptoNode victim(env, 33445);
