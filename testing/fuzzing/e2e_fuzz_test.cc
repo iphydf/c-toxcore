@@ -147,15 +147,14 @@ void TestEndToEnd(Fuzz_Data &input)
 {
     SimulatedEnvironment env{12345};
     env.fake_clock().advance(1000000000);  // Match legacy behavior
-    auto node = env.create_node(33445);
+    auto node = env.create_node();
     configure_fuzz_memory_source(env.fake_memory(), input);
-    // TODO(Gree-Sky): make api better
-    // configure_fuzz_packet_source(*node->endpoint, input);
+    configure_fuzz_packet_source(*node->node, input);
     configure_fuzz_random_source(env.fake_random(), input);
 
     // Null system replacement for event comparison
     SimulatedEnvironment null_env{12346};
-    auto null_node = null_env.create_node(0);
+    auto null_node = null_env.create_node();
 
     Ptr<Tox_Options> opts(tox_options_new(nullptr), tox_options_free);
     assert(opts != nullptr);
@@ -205,11 +204,6 @@ void TestEndToEnd(Fuzz_Data &input)
     assert(error_new == TOX_ERR_NEW_OK);
     assert(error_new_testing == TOX_ERR_NEW_TESTING_OK);
 
-    // HACK: toxcore creates itself a new socket/node.
-    for (auto sockets : node->node->fake_network().get_bound_udp_sockets()) {
-        configure_fuzz_packet_source(*sockets, input);
-    }
-
     Tox_Dispatch *dispatch = tox_dispatch_new(nullptr);
     assert(dispatch != nullptr);
     setup_callbacks(dispatch);
@@ -226,7 +220,9 @@ void TestEndToEnd(Fuzz_Data &input)
         Tox_Events *events = tox_events_iterate(tox, iterate_opts.get(), &error_iterate);
         assert(tox_events_equal(&null_node->system, events, events));
 
-        tox_dispatch_invoke(dispatch, events, tox);
+        if (events != nullptr) {
+            tox_dispatch_invoke(dispatch, events, tox);
+        }
         tox_events_free(events);
 
         uint32_t rand_val = env.fake_random().uniform(256);

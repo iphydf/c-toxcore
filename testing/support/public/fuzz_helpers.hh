@@ -3,14 +3,15 @@
 
 #include "../doubles/fake_memory.hh"
 #include "../doubles/fake_random.hh"
-#include "../doubles/fake_sockets.hh"
 #include "fuzz_data.hh"
+#include "simulation.hh"
 
 namespace tox::test {
 
-// Configures the socket to pull packets from the Fuzz_Data stream
+// Configures all sockets of the node to pull packets from the Fuzz_Data stream
 // mimicking the legacy Fuzz_System behavior (2-byte length prefix).
-void configure_fuzz_packet_source(FakeUdpSocket &socket, Fuzz_Data &input);
+// Call this before toxcore opens its sockets.
+void configure_fuzz_packet_source(SimulatedNode &node, Fuzz_Data &input);
 
 // Configures memory allocator to consume failure decisions from Fuzz_Data.
 void configure_fuzz_memory_source(FakeMemory &memory, Fuzz_Data &input);

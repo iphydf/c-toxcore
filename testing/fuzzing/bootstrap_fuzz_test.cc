@@ -113,13 +113,13 @@ void TestBootstrap(Fuzz_Data &input)
 {
     SimulatedEnvironment env{12345};
     env.fake_clock().advance(1000000000);  // Match legacy behavior
-    auto node = env.create_node(33445);
+    auto node = env.create_node();
     configure_fuzz_memory_source(env.fake_memory(), input);
-    configure_fuzz_packet_source(*node->endpoint, input);
+    configure_fuzz_packet_source(*node->node, input);
 
     // Create a second null system for tox_events_equal check
     SimulatedEnvironment null_env{12346};
-    auto null_node = null_env.create_node(0);  // Port 0 (unbound/irrelevant)
+    auto null_node = null_env.create_node();
 
     Ptr<Tox_Options> opts(tox_options_new(nullptr), tox_options_free);
     assert(opts != nullptr);
@@ -205,7 +205,9 @@ void TestBootstrap(Fuzz_Data &input)
         Tox_Err_Events_Iterate error_iterate;
         Tox_Events *events = tox_events_iterate(tox, iterate_opts.get(), &error_iterate);
         assert(tox_events_equal(&null_node->system, events, events));
-        tox_dispatch_invoke(dispatch, events, tox);
+        if (events != nullptr) {
+            tox_dispatch_invoke(dispatch, events, tox);
+        }
         tox_events_free(events);
 
         env.advance_time(200);

@@ -33,7 +33,7 @@ void TestSaveDataLoading(Fuzz_Data &input)
 
     Tox_Options_Testing tox_options_testing;
     SimulatedEnvironment env{12345};
-    auto node = env.create_node(33445);
+    auto node = env.create_node();
     tox_options_testing.operating_system = &node->system;
 
     Tox_Err_New_Testing err_testing;

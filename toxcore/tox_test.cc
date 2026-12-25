@@ -230,7 +230,7 @@ TEST(Tox, FriendPublicKeyIntoNullStillSaysWhetherTheFriendExists)
 TEST(Tox, NodeNamesAreNotLookedUpWithAProxy)
 {
     SimulatedEnvironment env{12345};
-    const auto node = env.create_node(0);
+    const auto node = env.create_node();
     const Tox_Options_Testing testing = {&node->system};
     const uint8_t key[TOX_PUBLIC_KEY_SIZE] = {1};
 
@@ -262,7 +262,7 @@ TEST(Tox, ConferenceLossyPacketTooLongIsRejected)
     SimulatedEnvironment env{12345};
     struct Tox_Options *options = tox_options_new(nullptr);
     ASSERT_NE(options, nullptr);
-    auto node = env.create_node(33545);
+    auto node = env.create_node();
     Tox_Options_Testing testing_opts = {};
     testing_opts.operating_system = &node->system;
     Tox *tox = tox_new_testing(options, nullptr, &testing_opts, nullptr);
@@ -288,7 +288,7 @@ TEST(Tox, LengthTooLargeForItsTypeIsRejected)
     SimulatedEnvironment env{12345};
     struct Tox_Options *options = tox_options_new(nullptr);
     ASSERT_NE(options, nullptr);
-    auto node = env.create_node(33545);
+    auto node = env.create_node();
     Tox_Options_Testing testing_opts = {};
     testing_opts.operating_system = &node->system;
     Tox *tox = tox_new_testing(options, nullptr, &testing_opts, nullptr);
@@ -341,7 +341,7 @@ TEST(Tox, OneTest)
     std::vector<std::uint8_t> name2(tox_max_name_length());
     std::vector<std::uint8_t> status_message2(tox_max_status_message_length());
 
-    auto node1 = env.create_node(33545);
+    auto node1 = env.create_node();
     Tox_Options_Testing testing_opts1 = {};
     testing_opts1.operating_system = &node1->system;
 
@@ -350,7 +350,7 @@ TEST(Tox, OneTest)
     const Random *rng = &node1->c_random;
     set_random_name_and_status_message(tox1, rng, name.data(), status_message.data());
 
-    auto node2 = env.create_node(33546);
+    auto node2 = env.create_node();
     Tox_Options_Testing testing_opts2 = {};
     testing_opts2.operating_system = &node2->system;
 
@@ -546,7 +546,7 @@ TEST(Tox, NullArgumentsGetTheirDocumentedErrors)
 TEST(Tox, PrivateNullArgumentsGetTheirDocumentedErrors)
 {
     SimulatedEnvironment env{12345};
-    const auto node = env.create_node(0);
+    const auto node = env.create_node();
     Tox_Options_Testing testing{};
     testing.operating_system = &node->system;
 

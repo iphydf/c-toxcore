@@ -109,8 +109,15 @@ struct Network FakeNetworkStack::c_network() { return Network{&kNetworkVtable, t
 
 Socket FakeNetworkStack::socket(int domain, int type, int protocol)
 {
-    std::lock_guard<std::mutex> lock(mutex_);
-    int fd = next_fd_++;
+    int fd;
+    IP node_ip;
+    FakeSocket::PacketSource packet_source;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        fd = next_fd_++;
+        node_ip = node_ip_;
+        packet_source = packet_source_;
+    }
 
     std::unique_ptr<FakeSocket> sock;
     if (type == SOCK_DGRAM) {
@@ -128,8 +135,13 @@ Socket FakeNetworkStack::socket(int domain, int type, int protocol)
         return net_socket_from_native(-1);
     }
 
-    sockets_[fd] = std::move(sock);
-    sockets_[fd]->set_ip(node_ip_);
+    sock->set_ip(node_ip);
+    sock->set_packet_source(std::move(packet_source));
+
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        sockets_[fd] = std::move(sock);
+    }
     return net_socket_from_native(fd);
 }
 
@@ -145,15 +157,19 @@ FakeSocket *FakeNetworkStack::get_sock(Socket sock)
 
 int FakeNetworkStack::close(Socket sock)
 {
-    std::lock_guard<std::mutex> lock(mutex_);
-    int fd = net_socket_to_native(sock);
-    auto it = sockets_.find(fd);
-    if (it == sockets_.end()) {
-        errno = EBADF;
-        return -1;
+    std::unique_ptr<FakeSocket> to_close;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        int fd = net_socket_to_native(sock);
+        auto it = sockets_.find(fd);
+        if (it == sockets_.end()) {
+            errno = EBADF;
+            return -1;
+        }
+        to_close = std::move(it->second);
+        sockets_.erase(it);
     }
-    it->second->close();
-    sockets_.erase(it);
+    to_close->close();
     return 0;
 }
 
@@ -290,6 +306,12 @@ FakeUdpSocket *FakeNetworkStack::get_udp_socket(Socket sock)
         }
     }
     return nullptr;
+}
+
+void FakeNetworkStack::set_packet_source(FakeSocket::PacketSource source)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    packet_source_ = std::move(source);
 }
 
 std::vector<FakeUdpSocket *> FakeNetworkStack::get_bound_udp_sockets()
