@@ -38,8 +38,11 @@
 /** Interval in seconds between punching attempts*/
 #define PUNCH_INTERVAL 3
 
+/** Maximum interval in seconds between punching attempts. */
+#define MAX_PUNCH_INTERVAL 120
+
 /** Time in seconds after which punching parameters will be reset */
-#define PUNCH_RESET_TIME 40
+#define PUNCH_RESET_TIME (2 * MAX_PUNCH_INTERVAL)
 
 #define MAX_NORMAL_PUNCHING_TRIES 5
 
@@ -56,12 +59,19 @@
 #define MAX_KEYS_PER_SLOT 4
 #define KEYS_TIMEOUT 600
 
+/** The last addresses of a computer that we know. */
+typedef struct Last_Addresses {
+    IP ipv4;
+    IP ipv6;
+} Last_Addresses;
+
 typedef struct NAT {
     /* true if currently hole punching */
     bool        hole_punching;
     uint32_t    punching_index;
     uint32_t    tries;
     uint32_t    punching_index2;
+    Last_Addresses last_addresses;  // of the friend
 
     uint64_t    punching_timestamp;
     uint64_t    recv_nat_ping_timestamp;
@@ -115,6 +125,7 @@ struct DHT {
 
     bool hole_punching_enabled;
     bool lan_discovery_enabled;
+    Last_Addresses last_self_addresses;
 
     Client_data    close_clientlist[LCLIENT_LIST];
     uint64_t       close_last_nodes_request;
@@ -2322,46 +2333,95 @@ static void punch_holes(DHT *_Nonnull dht, const IP *_Nonnull ip, const uint16_t
     ++dht->friends_list[friend_num].nat.tries;
 }
 
+/** @brief Return the time in seconds between two punching attempts.
+ *
+ * If the first few didn't work, the next ones most likely won't either. Each of them sends packets
+ * to many ports, and small routers can't handle that.
+ */
+static uint32_t punch_interval(const NAT *_Nonnull nat)
+{
+    if (nat->tries <= MAX_NORMAL_PUNCHING_TRIES) {
+        return PUNCH_INTERVAL;
+    }
+
+    const uint32_t doublings = min_u32(nat->tries - MAX_NORMAL_PUNCHING_TRIES, 8);
+    return min_u32(PUNCH_INTERVAL << doublings, MAX_PUNCH_INTERVAL);
+}
+
+static void reset_punching(NAT *_Nonnull nat)
+{
+    nat->tries = 0;
+    nat->punching_index = 0;
+    nat->punching_index2 = 0;
+}
+
+/** @brief Return true if a computer has a new address. */
+static bool update_last_addresses(Last_Addresses *_Nonnull last, const IP *_Nonnull ip)
+{
+    IP *const last_ip = ip->type == IP_TYPE_V6 ? &last->ipv6 : &last->ipv4;
+
+    if (!ip_isset(ip) || ip_equal(ip, last_ip)) {
+        return false;
+    }
+
+    *last_ip = *ip;
+    return true;
+}
+
 static void do_nat(DHT *_Nonnull dht)
 {
     const uint64_t temp_time = mono_time_get(dht->mono_time);
+    IP_Port self;
+
+    if (ipport_self_copy(dht, &self) == 1 && update_last_addresses(&dht->last_self_addresses, &self.ip)) {
+        // We're in another network now, so it may work.
+        for (uint32_t i = 0; i < dht->num_friends; ++i) {
+            reset_punching(&dht->friends_list[i].nat);
+        }
+    }
 
     for (uint32_t i = 0; i < dht->num_friends; ++i) {
+        NAT *const nat = &dht->friends_list[i].nat;
         IP_Port ip_list[MAX_FRIEND_CLIENTS];
         const int num = friend_iplist(dht, ip_list, i);
+
+        if (num == 0) {
+            reset_punching(nat);
+        }
 
         /* If already connected or friend is not online don't try to hole punch. */
         if (num < MAX_FRIEND_CLIENTS / 2) {
             continue;
         }
 
-        if (dht->friends_list[i].nat.nat_ping_timestamp + PUNCH_INTERVAL < temp_time) {
-            send_nat_ping(dht, dht->friends_list[i].public_key, dht->friends_list[i].nat.nat_ping_id, NAT_PING_REQUEST);
-            dht->friends_list[i].nat.nat_ping_timestamp = temp_time;
+        const IP ip = nat_commonip(ip_list, num, MAX_FRIEND_CLIENTS / 2);
+
+        if (update_last_addresses(&nat->last_addresses, &ip)) {
+            // Our friend is in another network now.
+            reset_punching(nat);
         }
 
-        if (dht->friends_list[i].nat.hole_punching &&
-                dht->friends_list[i].nat.punching_timestamp + PUNCH_INTERVAL < temp_time &&
-                dht->friends_list[i].nat.recv_nat_ping_timestamp + PUNCH_INTERVAL * 2 >= temp_time) {
+        // It only works if both sides do it at the same time. If our friend starts, join them.
+        const bool friend_is_punching = nat->recv_nat_ping_timestamp + PUNCH_INTERVAL * 2 >= temp_time;
+        const uint32_t interval = punch_interval(nat);
+        const uint32_t join_interval = max_u32(PUNCH_INTERVAL, interval / 2);
 
-            const IP ip = nat_commonip(ip_list, num, MAX_FRIEND_CLIENTS / 2);
+        if (nat->nat_ping_timestamp + (friend_is_punching ? join_interval : interval) < temp_time) {
+            send_nat_ping(dht, dht->friends_list[i].public_key, nat->nat_ping_id, NAT_PING_REQUEST);
+            nat->nat_ping_timestamp = temp_time;
+        }
 
-            if (!ip_isset(&ip)) {
-                continue;
-            }
-
-            if (dht->friends_list[i].nat.punching_timestamp + PUNCH_RESET_TIME < temp_time) {
-                dht->friends_list[i].nat.tries = 0;
-                dht->friends_list[i].nat.punching_index = 0;
-                dht->friends_list[i].nat.punching_index2 = 0;
+        if (nat->hole_punching && friend_is_punching && ip_isset(&ip) && nat->punching_timestamp + join_interval < temp_time) {
+            if (nat->punching_timestamp + PUNCH_RESET_TIME < temp_time) {
+                reset_punching(nat);
             }
 
             uint16_t port_list[MAX_FRIEND_CLIENTS];
             const uint16_t numports = nat_getports(port_list, ip_list, num, &ip);
             punch_holes(dht, &ip, port_list, numports, i);
 
-            dht->friends_list[i].nat.punching_timestamp = temp_time;
-            dht->friends_list[i].nat.hole_punching = false;
+            nat->punching_timestamp = temp_time;
+            nat->hole_punching = false;
         }
     }
 }
