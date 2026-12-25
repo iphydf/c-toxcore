@@ -1570,6 +1570,51 @@ uint32_t tcp_copy_connected_relays_index(const TCP_Connections *tcp_c, Node_form
     return copied;
 }
 
+bool tcp_keep_relay(TCP_Connections *tcp_c, const uint8_t relay_pk[CRYPTO_PUBLIC_KEY_SIZE])
+{
+    TCP_con *tcp_con = get_tcp_connection(tcp_c, find_tcp_connection_relay(tcp_c, relay_pk));
+
+    if (tcp_con == nullptr) {
+        return false;
+    }
+
+    if (tcp_con->status == TCP_CONN_SLEEPING) {
+        tcp_con->unsleep = true;
+    }
+
+    if (tcp_con->status != TCP_CONN_CONNECTED) {
+        return false;
+    }
+
+    if (!tcp_con->onion) {
+        tcp_con->onion = true;
+        ++tcp_c->onion_num_conns;
+    }
+
+    return true;
+}
+
+uint32_t tcp_copy_known_relays(const TCP_Connections *tcp_c, Node_format *tcp_relays, uint16_t max_num)
+{
+    uint32_t copied = 0;
+
+    for (uint32_t i = 0; i < tcp_c->tcp_connections_length && copied < max_num; ++i) {
+        const TCP_con *tcp_con = &tcp_c->tcp_connections[i];
+        Node_format *tcp_relay = &tcp_relays[copied];
+
+        if (tcp_con->status == TCP_CONN_SLEEPING) {
+            memcpy(tcp_relay->public_key, tcp_con->relay_pk, CRYPTO_PUBLIC_KEY_SIZE);
+            tcp_relay->ip_port = tcp_con->ip_port;
+            tcp_relay->transport = TRANSPORT_TCP;
+            ++copied;
+        } else if (copy_tcp_relay_conn(tcp_c, tcp_relay, i)) {
+            ++copied;
+        }
+    }
+
+    return copied;
+}
+
 /** @brief Set if we want TCP_connection to allocate some connection for onion use.
  *
  * If status is 1, allocate some connections. if status is 0, don't.

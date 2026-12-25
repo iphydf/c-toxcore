@@ -428,7 +428,21 @@ int pack_gc_saved_peers(const GC_Chat *chat, uint8_t *data, uint16_t length, uin
     uint16_t packed_len = 0;
     uint16_t count = 0;
 
-    for (uint32_t i = 0; i < GC_MAX_SAVED_PEERS; ++i) {
+    for (uint16_t i = 0; i < chat->num_own_relays; ++i) {
+        const int relay_len = pack_nodes(chat->log, data + packed_len, length - packed_len, &chat->own_relays[i], 1);
+
+        if (relay_len <= 0 || packed_len + relay_len + ENC_PUBLIC_KEY_SIZE > length) {
+            return -1;
+        }
+
+        packed_len += relay_len;
+        memcpy(data + packed_len, chat->self_public_key.enc, ENC_PUBLIC_KEY_SIZE);
+        packed_len += ENC_PUBLIC_KEY_SIZE;
+        ++count;
+    }
+
+    // Leave out the last few peers if there isn't enough space.
+    for (uint32_t i = 0; i < GC_MAX_SAVED_PEERS && count < GC_MAX_SAVED_PEERS; ++i) {
         const GC_SavedPeerInfo *saved_peer = &chat->saved_peers[i];
 
         if (!saved_peer_is_valid(saved_peer)) {
@@ -522,6 +536,19 @@ int unpack_gc_saved_peers(GC_Chat *chat, const uint8_t *data, uint16_t length)
         } else {
             LOGGER_ERROR(chat->log, "Unpacked peer with bad connection info");
             return -1;
+        }
+
+        if (pk_equal(saved_peer->public_key, chat->self_public_key.enc)) {
+            if (chat->num_own_relays < NUM_ONION_TCP_CONNECTIONS) {
+                chat->own_relays[chat->num_own_relays] = saved_peer->tcp_relay;
+                ++chat->num_own_relays;
+            }
+
+            *saved_peer = (GC_SavedPeerInfo) {
+                {
+                    0
+                }
+            };
         }
     }
 
@@ -2245,29 +2272,18 @@ static bool send_gc_peer_info_request(const GC_Chat *_Nonnull chat, GC_Connectio
 
 /** @brief Shares our TCP relays with peer and adds shared relays to our connection with them.
  *
- * Returns true on success or if we're not connected to any TCP relays.
+ * Returns true on success.
  */
 static bool send_gc_tcp_relays(const GC_Chat *_Nonnull chat, GC_Connection *_Nonnull gconn)
 {
+    uint8_t data[NUM_ONION_TCP_CONNECTIONS * PACKED_NODE_SIZE_IP6];
 
-    Node_format tcp_relays[GCC_MAX_TCP_SHARED_RELAYS];
-    uint8_t data[GCC_MAX_TCP_SHARED_RELAYS * PACKED_NODE_SIZE_IP6];
-
-    const uint32_t n = tcp_copy_connected_relays_index(chat->tcp_conn, tcp_relays, GCC_MAX_TCP_SHARED_RELAYS,
-                       gconn->tcp_relay_share_index);
-
-    if (n == 0) {
-        return true;
+    for (uint16_t i = 0; i < chat->num_own_relays; ++i) {
+        add_tcp_relay_connection(chat->tcp_conn, gconn->tcp_connection_num, &chat->own_relays[i].ip_port,
+                                 chat->own_relays[i].public_key);
     }
 
-    gconn->tcp_relay_share_index += GCC_MAX_TCP_SHARED_RELAYS;
-
-    for (uint32_t i = 0; i < n; ++i) {
-        add_tcp_relay_connection(chat->tcp_conn, gconn->tcp_connection_num, &tcp_relays[i].ip_port,
-                                 tcp_relays[i].public_key);
-    }
-
-    const int nodes_len = pack_nodes(chat->log, data, sizeof(data), tcp_relays, n);
+    const int nodes_len = pack_nodes(chat->log, data, sizeof(data), chat->own_relays, chat->num_own_relays);
 
     if (nodes_len <= 0 || (uint32_t)nodes_len > sizeof(data)) {
         LOGGER_ERROR(chat->log, "Failed to pack tcp relays (nodes_len: %d)", nodes_len);
@@ -2301,18 +2317,17 @@ static int handle_gc_tcp_relays(GC_Chat *_Nonnull chat, GC_Connection *_Nonnull 
         return -2;
     }
 
+    // The others in our list may be old, or relays that only we use.
+    gconn->tcp_relays_count = 0;
+
     for (int i = 0; i < num_nodes; ++i) {
         const Node_format *tcp_node = &tcp_relays[i];
 
-        if (add_tcp_relay_connection(chat->tcp_conn, gconn->tcp_connection_num, &tcp_node->ip_port,
-                                     tcp_node->public_key) == 0) {
-            gcc_save_tcp_relay(chat->rng, gconn, tcp_node);
-
-            if (gconn->tcp_relays_count == 1) {
-                add_gc_saved_peers(chat, gconn);  // make sure we save at least one tcp relay
-            }
-        }
+        add_tcp_relay_connection(chat->tcp_conn, gconn->tcp_connection_num, &tcp_node->ip_port, tcp_node->public_key);
+        gcc_save_tcp_relay(chat->rng, gconn, tcp_node);
     }
+
+    add_gc_saved_peers(chat, gconn);
 
     return 0;
 }
@@ -7411,12 +7426,10 @@ static void do_peer_connections(const GC_Session *_Nonnull c, GC_Chat *_Nonnull 
             }
         }
 
-        if (gconn->tcp_relays_count > 0 &&
-                mono_time_is_timeout(chat->mono_time, gconn->last_sent_tcp_relays_time, GC_TCP_RELAY_SEND_INTERVAL)) {
-            if (gconn->confirmed) {
-                send_gc_tcp_relays(chat, gconn);
-                gconn->last_sent_tcp_relays_time = mono_time_get(chat->mono_time);
-            }
+        if (gconn->confirmed && chat->num_own_relays > 0
+                && mono_time_is_timeout(chat->mono_time, gconn->last_sent_tcp_relays_time, GC_TCP_RELAY_SEND_INTERVAL)) {
+            send_gc_tcp_relays(chat, gconn);
+            gconn->last_sent_tcp_relays_time = mono_time_get(chat->mono_time);
         }
 
         gcc_check_recv_array(c, chat, gconn, i, userdata);   // may change peer numbers
@@ -7634,6 +7647,96 @@ static void do_new_connection_cooldown(GC_Chat *_Nonnull chat)
 }
 
 #define TCP_RELAYS_CHECK_INTERVAL 10
+/** After this many checks without some of our own relays, we replace them by others. */
+#define OWN_RELAYS_MAX_CHECKS 6
+
+static void connect_own_relays(GC_Chat *_Nonnull chat)
+{
+    for (uint16_t i = 0; i < chat->num_own_relays; ++i) {
+        add_tcp_relay_global(chat->tcp_conn, &chat->own_relays[i].ip_port, chat->own_relays[i].public_key);
+    }
+}
+
+/** @brief Make this relay one of our own, if we need another one.
+ *
+ * It only replaces a relay that we couldn't connect to for a while.
+ */
+static void add_own_relay(GC_Chat *_Nonnull chat, const Node_format *_Nonnull relay)
+{
+    for (uint16_t i = 0; i < chat->num_own_relays; ++i) {
+        if (pk_equal(chat->own_relays[i].public_key, relay->public_key)) {
+            return;
+        }
+    }
+
+    if (chat->num_own_relays < NUM_ONION_TCP_CONNECTIONS) {
+        chat->own_relays[chat->num_own_relays] = *relay;
+        ++chat->num_own_relays;
+        return;
+    }
+
+    if (chat->own_relays_checks < OWN_RELAYS_MAX_CHECKS) {
+        return;
+    }
+
+    for (uint16_t i = 0; i < chat->num_own_relays; ++i) {
+        if (!tcp_keep_relay(chat->tcp_conn, chat->own_relays[i].public_key)) {
+            chat->own_relays[i] = *relay;
+            return;
+        }
+    }
+}
+
+/** @brief Stays connected to a few relays, so that the others can always find us.
+ *
+ * We may get a new address while someone else is offline. They still find us on the same relays.
+ */
+static void do_own_relays(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat)
+{
+    uint16_t num_connected = 0;
+
+    for (uint16_t i = 0; i < chat->num_own_relays; ++i) {
+        if (tcp_keep_relay(chat->tcp_conn, chat->own_relays[i].public_key)) {
+            ++num_connected;
+        }
+    }
+
+    // The relays may be fine if our whole network is down.
+    if (num_connected == chat->num_own_relays
+            || (num_connected == 0 && onion_connection_status(c->messenger->onion_c) == ONION_CONNECTION_STATUS_NONE)) {
+        chat->own_relays_checks = 0;
+    }
+
+    const bool need_others = chat->num_own_relays < NUM_ONION_TCP_CONNECTIONS
+                             || chat->own_relays_checks == OWN_RELAYS_MAX_CHECKS;
+
+    if (need_others) {
+        Node_format relays[2 * NUM_ONION_TCP_CONNECTIONS];
+        const uint32_t num_relays = tcp_copy_connected_relays(chat->tcp_conn, relays, 2 * NUM_ONION_TCP_CONNECTIONS);
+
+        for (uint32_t i = 0; i < num_relays; ++i) {
+            add_own_relay(chat, &relays[i]);
+        }
+    }
+
+    if (num_connected == NUM_ONION_TCP_CONNECTIONS
+            || !mono_time_is_timeout(chat->mono_time, chat->last_checked_tcp_relays, TCP_RELAYS_CHECK_INTERVAL)) {
+        return;
+    }
+
+    chat->last_checked_tcp_relays = mono_time_get(chat->mono_time);
+    connect_own_relays(chat);
+
+    // This isn't a timeout, because we don't try to connect while we're asleep.
+    if (chat->own_relays_checks < OWN_RELAYS_MAX_CHECKS) {
+        ++chat->own_relays_checks;
+    }
+
+    if (need_others) {
+        add_tcp_relays_to_chat(c, chat);
+    }
+}
+
 static void do_gc_tcp(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat, void *_Nullable userdata)
 {
     if (chat->tcp_conn == nullptr || !group_can_handle_packets(chat)) {
@@ -7650,14 +7753,7 @@ static void do_gc_tcp(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat, void
         set_tcp_connection_to_status(chat->tcp_conn, gconn->tcp_connection_num, tcp_set);
     }
 
-    const uint32_t main_tcp_connected_count = tcp_connected_relays_count(nc_get_tcp_c(c->messenger->net_crypto));
-
-    if (mono_time_is_timeout(chat->mono_time, chat->last_checked_tcp_relays, TCP_RELAYS_CHECK_INTERVAL)
-            && main_tcp_connected_count != chat->connected_tcp_relays) {
-        add_tcp_relays_to_chat(c, chat);
-        chat->connected_tcp_relays = main_tcp_connected_count;
-        chat->last_checked_tcp_relays = mono_time_get(chat->mono_time);
-    }
+    do_own_relays(c, chat);
 }
 
 /*
@@ -7908,7 +8004,7 @@ static void add_tcp_relays_to_chat(const GC_Session *c, GC_Chat *chat)
         return;
     }
 
-    const uint32_t num_copied = tcp_copy_connected_relays(nc_get_tcp_c(m->net_crypto), tcp_relays, (uint16_t)num_relays);
+    const uint32_t num_copied = tcp_copy_known_relays(nc_get_tcp_c(m->net_crypto), tcp_relays, (uint16_t)num_relays);
 
     for (uint32_t i = 0; i < num_copied; ++i) {
         add_tcp_relay_global(chat->tcp_conn, &tcp_relays[i].ip_port, tcp_relays[i].public_key);
@@ -7929,8 +8025,9 @@ static bool init_gc_tcp_connection(const GC_Session *_Nonnull c, GC_Chat *_Nonnu
     }
 
     chat->tcp_conn = tcp_conn;
+    chat->own_relays_checks = 0;
 
-    add_tcp_relays_to_chat(c, chat);
+    connect_own_relays(chat);
 
     set_packet_tcp_connection_callback(chat->tcp_conn, &handle_gc_tcp_packet, c->messenger);
     set_oob_packet_tcp_connection_callback(chat->tcp_conn, &handle_gc_tcp_oob_packet, c->messenger);

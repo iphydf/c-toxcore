@@ -143,6 +143,20 @@ int tcp_send_onion_request(TCP_Connections *_Nonnull tcp_c, TCP_Connections_Numb
  */
 int set_tcp_onion_status(TCP_Connections *_Nonnull tcp_c, bool status);
 
+/** @brief Stay connected to a TCP relay, even if nobody uses it.
+ *
+ * Call this again after losing the connection.
+ *
+ * @retval true if we're connected to it.
+ */
+bool tcp_keep_relay(TCP_Connections *_Nonnull tcp_c, const uint8_t relay_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE]);
+
+/** @brief Copies TCP relays that we're connected to, or that are sleeping because we don't need them.
+ *
+ * Return number of relays copied (at most `max_num`).
+ */
+uint32_t tcp_copy_known_relays(const TCP_Connections *_Nonnull tcp_c, Node_format *_Nonnull tcp_relays, uint16_t max_num);
+
 /**
  * Send a forward request to the TCP relay with IP_Port tcp_forwarder,
  * requesting to forward data via a chain of dht nodes starting with dht_node.

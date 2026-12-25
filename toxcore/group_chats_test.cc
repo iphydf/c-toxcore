@@ -12,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -1396,6 +1397,34 @@ TEST(UnpackGcSavedPeers, DoesNotOverflowSavedPeersArray)
     logger_kill(log);
 }
 
+TEST(UnpackGcSavedPeers, RestoresOurOwnRelays)
+{
+    Logger *log = logger_new(os_memory());
+
+    auto src = std::make_unique<GC_Chat>();
+    src->log = log;
+    src->self_public_key.enc[0] = 1;
+    fill_saved_peer(&src->saved_peers[0]);
+    src->own_relays[0] = src->saved_peers[0].tcp_relay;
+    src->own_relays[0].transport = TRANSPORT_TCP;
+    src->num_own_relays = 1;
+
+    std::array<uint8_t, 512> data{};
+    uint16_t length = 0;
+    ASSERT_EQ(pack_gc_saved_peers(src.get(), data.data(), data.size(), &length), 2);
+
+    auto dst = std::make_unique<GC_Chat>();
+    dst->log = log;
+    dst->self_public_key = src->self_public_key;
+    ASSERT_EQ(unpack_gc_saved_peers(dst.get(), data.data(), length), 2);
+
+    ASSERT_EQ(dst->num_own_relays, 1);
+    EXPECT_TRUE(pk_equal(dst->own_relays[0].public_key, src->own_relays[0].public_key));
+    EXPECT_TRUE(ipport_equal(&dst->own_relays[0].ip_port, &src->own_relays[0].ip_port));
+
+    logger_kill(log);
+}
+
 // Peers and topic are the same here, so any sync flag we get is GF_STATE.
 uint16_t state_sync_flags(const GC_Chat *chat, const GC_Connection *gconn, uint32_t sstate_version,
     uint16_t roles_checksum)
@@ -2478,15 +2507,21 @@ protected:
         Tox *tox = toxes_.back().get();
 
         if (relay_ != nullptr) {
-            uint8_t relay_pk[TOX_PUBLIC_KEY_SIZE];
-            tox_self_get_dht_id(relay_, relay_pk);
-            char ip[TOX_INET_ADDRSTRLEN];
-            ip_parse_addr(&nodes_[0]->ip, ip, sizeof(ip));
-            const uint16_t port = tox_self_get_udp_port(relay_, nullptr);
-            EXPECT_TRUE(tox_add_tcp_relay(tox, ip, kRelayPort, relay_pk, nullptr));
-            EXPECT_TRUE(tox_bootstrap(tox, ip, port, relay_pk, nullptr));
+            add_relay(tox, 0);
         }
         return tox;
+    }
+
+    void add_relay(Tox *tox, size_t index)
+    {
+        const Tox *relay = toxes_[index].get();
+        uint8_t relay_pk[TOX_PUBLIC_KEY_SIZE];
+        tox_self_get_dht_id(relay, relay_pk);
+        char ip[TOX_INET_ADDRSTRLEN];
+        ip_parse_addr(&nodes_[index]->ip, ip, sizeof(ip));
+        const uint16_t port = tox_self_get_udp_port(relay, nullptr);
+        EXPECT_TRUE(tox_add_tcp_relay(tox, ip, kRelayPort, relay_pk, nullptr));
+        EXPECT_TRUE(tox_bootstrap(tox, ip, port, relay_pk, nullptr));
     }
 
     bool run_until(std::function<bool()> condition, uint64_t timeout_ms)
@@ -2495,7 +2530,9 @@ protected:
         sim_.run_until(
             [&]() {
                 for (const auto &tox : toxes_) {
-                    tox_iterate(tox.get(), nullptr);
+                    if (tox.get() != asleep_) {
+                        tox_iterate(tox.get(), nullptr);
+                    }
                 }
                 return done = condition();
             },
@@ -2512,6 +2549,8 @@ protected:
 
     static constexpr uint8_t kName[] = {'t', 'e', 's', 't'};
 
+    bool outage_ = false;
+    const Tox *asleep_ = nullptr;
     tox::test::Simulation sim_{1};
     std::vector<std::unique_ptr<tox::test::SimulatedNode>> nodes_;
     std::vector<tox::test::SimulatedNode::ToxPtr> toxes_;
@@ -2536,6 +2575,149 @@ TEST_F(GroupOverRelay, PeersConnectRightAfterTheHandshake)
             return gconn != nullptr && gconn->confirmed;
         },
         1000));
+}
+
+// Bob and Carol can't send UDP packets to each other.
+TEST_F(GroupOverRelay, ConnectsPeersWhoCantReachEachOtherDirectly)
+{
+    Tox *alice = create_tox(true);
+    Tox *bob = create_tox(true);
+    Tox *carol = create_tox(true);
+    const IP bob_ip = nodes_[2]->ip;
+    const IP carol_ip = nodes_[3]->ip;
+    sim_.net().add_filter([=](tox::test::Packet &p) {
+        const bool is_bob_to_carol = ip_equal(&p.from.ip, &bob_ip) && ip_equal(&p.to.ip, &carol_ip);
+        const bool is_carol_to_bob = ip_equal(&p.from.ip, &carol_ip) && ip_equal(&p.to.ip, &bob_ip);
+        return p.is_tcp || !(is_bob_to_carol || is_carol_to_bob);
+    });
+
+    tox_group_new(alice, TOX_GROUP_PRIVACY_STATE_PRIVATE, kName, sizeof(kName), kName,
+        sizeof(kName), nullptr);
+    uint8_t alice_pk[TOX_PUBLIC_KEY_SIZE];
+    tox_self_get_public_key(alice, alice_pk);
+    for (Tox *tox : {bob, carol}) {
+        uint8_t friend_pk[TOX_PUBLIC_KEY_SIZE];
+        tox_self_get_public_key(tox, friend_pk);
+        tox_friend_add_norequest(alice, friend_pk, nullptr);
+        tox_friend_add_norequest(tox, alice_pk, nullptr);
+        tox_callback_group_invite(tox,
+            [](Tox *invited, uint32_t friend_number, const uint8_t *data, size_t length,
+                const uint8_t *, size_t, void *) {
+                tox_group_invite_accept(invited, friend_number, data, length, kName, sizeof(kName),
+                    nullptr, 0, nullptr);
+            });
+    }
+    ASSERT_TRUE(run_until(
+        [&]() {
+            return tox_friend_get_connection_status(alice, 0, nullptr) != TOX_CONNECTION_NONE
+                && tox_friend_get_connection_status(alice, 1, nullptr) != TOX_CONNECTION_NONE;
+        },
+        60000));
+    // Nobody uses the relay when Carol joins.
+    ASSERT_TRUE(tox_group_invite_friend(alice, 0, 0, nullptr));
+    run_until([]() { return false; }, 60000);
+    ASSERT_TRUE(tox_group_invite_friend(alice, 0, 1, nullptr));
+
+    const auto is_connected_to_both = [](const Tox *tox) {
+        return conn(tox, 1) != nullptr && conn(tox, 1)->confirmed && conn(tox, 2) != nullptr
+            && conn(tox, 2)->confirmed;
+    };
+    EXPECT_TRUE(run_until(
+        [&]() { return is_connected_to_both(bob) && is_connected_to_both(carol); }, 120000));
+}
+
+// Others only know the relays that Alice had before.
+class GroupOwnRelays : public GroupOverRelay {
+protected:
+    static constexpr size_t kRelays = 6;
+
+    void SetUp() override
+    {
+        GroupOverRelay::SetUp();
+        for (size_t i = 1; i < kRelays; ++i) {
+            create_tox(true, kRelayPort);
+        }
+        alice_ = create_tox(true);
+        connect();
+        tox_group_new(alice_, TOX_GROUP_PRIVACY_STATE_PRIVATE, kName, sizeof(kName), kName,
+            sizeof(kName), nullptr);
+        ASSERT_TRUE(
+            run_until([&]() { return own_relays().size() == NUM_ONION_TCP_CONNECTIONS; }, 60000));
+        before_ = own_relays();
+
+        // She looks for someone who was on another relay. She connects to that one right away.
+        for (size_t i = 0; i < kRelays; ++i) {
+            if (before_.count(net_ntohl(nodes_[i]->ip.value.v4.uint32)) == 0) {
+                GC_SavedPeerInfo &bob = chat()->saved_peers[0];
+                bob.public_key[0] = 1;
+                bob.tcp_relay.ip_port.ip = nodes_[i]->ip;
+                bob.tcp_relay.ip_port.port = net_htons(kRelayPort);
+                bob.tcp_relay.transport = TRANSPORT_TCP;
+                tox_self_get_dht_id(toxes_[i].get(), bob.tcp_relay.public_key);
+            }
+        }
+
+        // The other relays are faster now.
+        const IP alice_ip = nodes_.back()->ip;
+        sim_.net().add_filter([this, alice_ip](tox::test::Packet &p) {
+            if (p.is_tcp
+                && (before_.count(net_ntohl(p.from.ip.value.v4.uint32)) != 0
+                    || before_.count(net_ntohl(p.to.ip.value.v4.uint32)) != 0)) {
+                p.delivery_time += 500;
+            }
+            return !outage_ || !(ip_equal(&p.from.ip, &alice_ip) || ip_equal(&p.to.ip, &alice_ip));
+        });
+    }
+
+    GC_Chat *chat() { return gc_get_group(alice_->m->group_handler, 0); }
+
+    std::set<uint32_t> own_relays()
+    {
+        std::set<uint32_t> ips;
+        for (uint16_t i = 0; i < chat()->num_own_relays; ++i) {
+            ips.insert(net_ntohl(chat()->own_relays[i].ip_port.ip.value.v4.uint32));
+        }
+        return ips;
+    }
+
+    void connect()
+    {
+        for (size_t i = 0; i < kRelays; ++i) {
+            add_relay(alice_, i);
+        }
+    }
+
+    // Clients try to connect every few seconds until they're online.
+    void run_for(int seconds)
+    {
+        for (int i = 0; i < seconds; i += 5) {
+            if (alice_ != asleep_) {
+                connect();
+            }
+            run_until([]() { return false; }, 5000);
+        }
+    }
+
+    Tox *alice_ = nullptr;
+    std::set<uint32_t> before_;
+};
+
+TEST_F(GroupOwnRelays, StayTheSameAfterAnOutage)
+{
+    outage_ = true;
+    run_for(120);
+    outage_ = false;
+    run_for(30);
+    EXPECT_EQ(own_relays(), before_);
+}
+
+TEST_F(GroupOwnRelays, StayTheSameAfterSleeping)
+{
+    asleep_ = alice_;
+    run_for(120);
+    asleep_ = nullptr;
+    run_for(30);
+    EXPECT_EQ(own_relays(), before_);
 }
 
 }  // namespace

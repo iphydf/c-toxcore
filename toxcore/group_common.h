@@ -129,7 +129,6 @@ typedef struct GC_Connection {
     int         tcp_connection_num;
     int32_t     friend_number; /* The messenger friend number associated with this group connection. Used to discover the peer's IP/port if it wasn't available during the initial invite. */
     uint64_t    last_sent_tcp_relays_time;  /* the last time we attempted to send this peer our tcp relays */
-    uint16_t    tcp_relay_share_index;
     uint64_t    last_received_direct_time;   /* the last time we received a direct UDP packet from this connection */
     bool        addr_confirmed;   /* true if a new packet came from `addr.ip_port` */
     uint64_t    last_sent_direct_try_time;   /* the last time we tried sending a direct UDP packet */
@@ -315,7 +314,6 @@ typedef struct GC_Chat {
     const Memory    *_Nonnull secure_mem;
     const Random    *_Nonnull rng;
 
-    uint32_t        connected_tcp_relays;
     Self_UDP_Status self_udp_status;
     IP_Port         self_ip_port;
 
@@ -370,6 +368,9 @@ typedef struct GC_Chat {
      * present in the list can be added.
      */
     GC_SavedPeerInfo saved_peers[GC_MAX_SAVED_PEERS];
+    Node_format own_relays[NUM_ONION_TCP_CONNECTIONS];  /* where the others can always find us */
+    uint16_t    num_own_relays;
+    uint8_t     own_relays_checks;  /* how often we checked them since we lost one */
 
     GC_TimedOutPeer timeout_list[MAX_GC_SAVED_TIMEOUTS];
     size_t      timeout_list_index;
@@ -454,14 +455,16 @@ typedef struct GC_Session {
  * Return -2 if a peer with public_key is already in our peerlist.
  */
 int peer_add(GC_Chat *_Nonnull chat, const IP_Port *_Nullable ipp, const uint8_t *_Nonnull public_key);
-/** @brief Unpacks saved peers from `data` of size `length` into `chat`.
+/** @brief Unpacks saved peers and our own relays from `data` of size `length` into `chat`.
  *
  * Returns the number of unpacked peers on success.
  * Returns -1 on failure.
  */
 int unpack_gc_saved_peers(GC_Chat *_Nonnull chat, const uint8_t *_Nonnull data, uint16_t length);
 
-/** @brief Packs all valid entries from saved peerlist into `data`.
+/** @brief Packs our own relays and all valid entries from saved peerlist into `data`.
+ *
+ * The relays are saved like peers, but with our own public key. Older versions ignore them.
  *
  * If `processed` is non-null it will be set to the length of the packed data
  * on success, and will be untouched on error.
