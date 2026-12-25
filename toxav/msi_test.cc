@@ -409,6 +409,49 @@ TEST_F(MsiTest, FriendRecall)
     EXPECT_EQ(mock.sent_packets.back()[2], 1);  // REQU_PUSH
 }
 
+TEST_F(MsiTest, BothCallAtTheSameTime)
+{
+    MSICall *call = nullptr;
+    ASSERT_EQ(msi_invite(log, session, &call, 123, MSI_CAP_S_AUDIO), 0);
+    mock.sent_packets.clear();
+
+    // The friend sent this before our invite arrived.
+    const std::vector<std::uint8_t> invite = {1, 1, 0, 3, 1, MSI_CAP_S_VIDEO, 0};
+    msi_handle_packet(session, log, 123, invite.data(), invite.size());
+    EXPECT_EQ(mock.stats.start, 1);
+    EXPECT_EQ(mock.stats.error, 0);
+    EXPECT_EQ(call->state, MSI_CALL_ACTIVE);
+    EXPECT_EQ(call->peer_capabilities, MSI_CAP_S_VIDEO);
+    const std::vector<std::uint8_t> answer = {1, 1, 1, 3, 1, MSI_CAP_S_AUDIO, 0};
+    ASSERT_EQ(mock.sent_packets.size(), 1u);
+    EXPECT_EQ(mock.sent_packets[0], answer);
+    mock.sent_packets.clear();
+
+    // The friend may get the invite after hanging up. Stop the ringing.
+    const std::vector<std::uint8_t> hangup = {1, 1, 2, 0};
+    msi_handle_packet(session, log, 123, hangup.data(), hangup.size());
+    EXPECT_EQ(mock.stats.end, 1);
+    ASSERT_EQ(mock.sent_packets.size(), 1u);
+    EXPECT_EQ(mock.sent_packets[0], hangup);
+}
+
+TEST_F(MsiTest, CallAgainAfterBothCalledAtTheSameTime)
+{
+    MSICall *call = nullptr;
+    ASSERT_EQ(msi_invite(log, session, &call, 123, MSI_CAP_S_AUDIO), 0);
+    const std::vector<std::uint8_t> invite = {1, 1, 0, 3, 1, MSI_CAP_S_VIDEO, 0};
+    msi_handle_packet(session, log, 123, invite.data(), invite.size());
+    const std::vector<std::uint8_t> answer = {1, 1, 1, 3, 1, MSI_CAP_S_VIDEO, 0};
+    msi_handle_packet(session, log, 123, answer.data(), answer.size());
+    mock.sent_packets.clear();
+
+    // The friend already got our invite. If we sent a hangup now, it could end their next call.
+    const std::vector<std::uint8_t> hangup = {1, 1, 2, 0};
+    msi_handle_packet(session, log, 123, hangup.data(), hangup.size());
+    EXPECT_EQ(mock.stats.end, 1);
+    EXPECT_TRUE(mock.sent_packets.empty());
+}
+
 TEST_F(MsiTest, GapInFriendNumbers)
 {
     MSICall *call1 = nullptr;

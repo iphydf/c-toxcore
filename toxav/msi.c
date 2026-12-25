@@ -693,6 +693,17 @@ CLEAR_CONTAINER:
 }
 
 
+static void send_answer(const Logger *_Nonnull log, const MSICall *_Nonnull call)
+{
+    MSIMessage msg;
+    msg_init(&msg, REQU_PUSH);
+
+    msg.capabilities.exists = true;
+    msg.capabilities.value = call->self_capabilities;
+
+    send_message(log, call->session, call->friend_number, &msg);
+}
+
 static bool try_handle_init(const Logger *_Nonnull log, MSICall *_Nonnull call, const MSIMessage *_Nonnull msg)
 {
     if (!msg->capabilities.exists) {
@@ -734,13 +745,7 @@ static bool try_handle_init(const Logger *_Nonnull log, MSICall *_Nonnull call, 
                 }
             }
 
-            MSIMessage out_msg;
-            msg_init(&out_msg, REQU_PUSH);
-
-            out_msg.capabilities.exists = true;
-            out_msg.capabilities.value = call->self_capabilities;
-
-            send_message(log, call->session, call->friend_number, &out_msg);
+            send_answer(log, call);
 
             /* If peer changed capabilities during re-call they will
              * be handled accordingly during the next step
@@ -748,8 +753,23 @@ static bool try_handle_init(const Logger *_Nonnull log, MSICall *_Nonnull call, 
             break;
         }
 
-        case MSI_CALL_REQUESTED: // fall-through
         case MSI_CALL_REQUESTING: {
+            LOGGER_INFO(log, "Friend called us at the same time");
+
+            // They want to talk to us, so we answer right away.
+            call->peer_capabilities = msg->capabilities.value;
+            call->state = MSI_CALL_ACTIVE;
+            call->crossed = true;
+            send_answer(log, call);
+
+            if (!invoke_callback(log, call, MSI_ON_START)) {
+                return false;
+            }
+
+            break;
+        }
+
+        case MSI_CALL_REQUESTED: {
             LOGGER_WARNING(log, "Session: %p Invalid state on 'init'", (void *)call->session);
             call->error = MSI_E_INVALID_STATE;
             return false;
@@ -787,6 +807,8 @@ static void handle_push(const Logger *log, MSICall *call, const MSIMessage *msg)
 
     switch (call->state) {
         case MSI_CALL_ACTIVE: {
+            call->crossed = false;
+
             if (call->peer_capabilities != msg->capabilities.value) {
                 LOGGER_INFO(log, "Friend is changing capabilities to: %u", msg->capabilities.value);
 
@@ -870,6 +892,13 @@ static void handle_pop(const Logger *log, MSICall *call, const MSIMessage *msg)
                 break;
             }
         }
+    }
+
+    if (call->crossed) {
+        // The friend may get the invite after hanging up. Stop the ringing.
+        MSIMessage out_msg;
+        msg_init(&out_msg, REQU_POP);
+        send_message(log, call->session, call->friend_number, &out_msg);
     }
 
     kill_call(log, call);
