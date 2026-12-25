@@ -3,13 +3,16 @@
 #include <gtest/gtest.h>
 
 #include <memory>
+#include <vector>
 
 #include "../testing/support/public/simulation.hh"
+#include "../testing/support/public/tox_network.hh"
 #include "Messenger.h"
 #include "crypto_core.h"
 #include "net_crypto.h"
 #include "network.h"
 #include "tox.h"
+#include "tox_options.h"
 #include "tox_struct.h"
 
 namespace {
@@ -93,5 +96,85 @@ INSTANTIATE_TEST_SUITE_P(Addresses, TcpLanRelays,
         LanAddress{"169.254.169.254", false}, LanAddress{"::ffff:169.254.169.254", false},
         LanAddress{"fe80::1", false}, LanAddress{"0.0.0.0", false}, LanAddress{"0.0.0.1", false},
         LanAddress{"::ffff:0.0.0.0", false}, LanAddress{"::", false}));
+
+// All of our clients use the same relay.
+class TcpFriends : public ::testing::Test {
+protected:
+    static constexpr uint16_t kRelayPort = 443;
+
+    void SetUp() override
+    {
+        relay_ = create_tox(true, kRelayPort);
+        relay_ip_port_ = {nodes_[0]->ip, net_htons(kRelayPort)};
+        tox_self_get_dht_id(relay_, relay_public_key_);
+    }
+
+    Tox *create_tox(bool udp_enabled, uint16_t tcp_port)
+    {
+        std::unique_ptr<Tox_Options, decltype(&tox_options_free)> opts(
+            tox_options_new(nullptr), tox_options_free);
+        tox_options_set_ipv6_enabled(opts.get(), false);
+        tox_options_set_udp_enabled(opts.get(), udp_enabled);
+        tox_options_set_local_discovery_enabled(opts.get(), false);
+        tox_options_set_tcp_port(opts.get(), tcp_port);
+        nodes_.push_back(sim_.create_node());
+        toxes_.push_back(nodes_.back()->create_tox(opts.get()));
+        return toxes_.back().get();
+    }
+
+    TCP_Connections *create_client()
+    {
+        Tox *tox = create_tox(false, 0);
+        EXPECT_TRUE(tox::test::bootstrap(tox, *nodes_[0], relay_, kRelayPort));
+        return nc_get_tcp_c(tox->m->net_crypto);
+    }
+
+    int add_friend(TCP_Connections *tcp_c, const TCP_Connections *other)
+    {
+        const int id = new_tcp_connection_to(tcp_c, tcp_connections_public_key(other), 0);
+        add_tcp_relay_connection(tcp_c, id, &relay_ip_port_, relay_public_key_);
+        return id;
+    }
+
+    void run_for(uint64_t ms)
+    {
+        sim_.run_until(
+            [this]() {
+                for (const auto &tox : toxes_) {
+                    tox_iterate(tox.get(), nullptr);
+                }
+                return false;
+            },
+            ms);
+    }
+
+    tox::test::Simulation sim_{1};
+    std::vector<std::unique_ptr<tox::test::SimulatedNode>> nodes_;
+    std::vector<tox::test::SimulatedNode::ToxPtr> toxes_;
+    Tox *relay_ = nullptr;
+    IP_Port relay_ip_port_{};
+    uint8_t relay_public_key_[TOX_PUBLIC_KEY_SIZE];
+};
+
+TEST_F(TcpFriends, OnlyLosesTheFriendWeKill)
+{
+    TCP_Connections *us = create_client();
+    TCP_Connections *alice = create_client();
+    TCP_Connections *bob = create_client();
+    run_for(2000);
+    const int alice_id = add_friend(us, alice);
+    const int id_for_alice = add_friend(alice, us);
+    run_for(1000);
+    ASSERT_EQ(tcp_connection_to_online_tcp_relays(alice, id_for_alice), 1);
+
+    // Alice is number 0 on the relay. We don't know Bob's number yet.
+    EXPECT_EQ(kill_tcp_connection_to(us, add_friend(us, bob)), 0);
+    const int id_for_bob = add_friend(bob, us);
+    run_for(1000);
+    EXPECT_EQ(tcp_connection_to_online_tcp_relays(us, alice_id), 1);
+    EXPECT_EQ(tcp_connection_to_online_tcp_relays(alice, id_for_alice), 1);
+    // The relay must not tell Bob that we're online.
+    EXPECT_EQ(tcp_connection_to_online_tcp_relays(bob, id_for_bob), 0);
+}
 
 }  // namespace
