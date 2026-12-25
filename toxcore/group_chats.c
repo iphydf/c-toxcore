@@ -2738,7 +2738,7 @@ static int handle_gc_ping(GC_Chat *_Nonnull chat, GC_Connection *_Nonnull gconn,
 
     do_gc_peer_state_sync(chat, gconn, data, length);
 
-    if (length > GC_PING_PACKET_MIN_DATA_SIZE) {
+    if (length > GC_PING_PACKET_MIN_DATA_SIZE && !gcc_conn_is_direct(chat->mono_time, gconn)) {
         IP_Port ip_port = {{IP_TYPE_UNSPEC}};
 
         if (unpack_ip_port(&ip_port, data + GC_PING_PACKET_MIN_DATA_SIZE,
@@ -6048,11 +6048,6 @@ static int handle_gc_handshake_response(const GC_Chat *_Nonnull chat, const IP_P
         return -1;
     }
 
-    if (ipp != nullptr) {
-        gcc_set_ip_port(gconn, ipp);
-        gconn->last_received_direct_time = mono_time_get(chat->mono_time);
-    }
-
     const uint8_t *sender_session_pk = data;
 
     // With the same session key, we handled this response before: it's a copy, or the peer sent
@@ -6068,6 +6063,10 @@ static int handle_gc_handshake_response(const GC_Chat *_Nonnull chat, const IP_P
     if (!validate_sig_pk(gconn->addr.public_key.enc, sig_pk)) {
         LOGGER_ERROR(chat->log, "Signature key did not match encryption key.");
         return -1;
+    }
+
+    if (ipp != nullptr) {
+        gcc_set_direct_source(chat->mono_time, gconn, ipp, !again);
     }
 
     set_sig_pk(&gconn->addr.public_key, sig_pk);
@@ -6196,6 +6195,7 @@ static int handle_gc_handshake_request(GC_Chat *_Nonnull chat, const IP_Port *_N
 
     if (ipp != nullptr) {
         gcc_set_ip_port(gconn, ipp);
+        gconn->addr_confirmed = true;
         gconn->last_received_direct_time = mono_time_get(chat->mono_time);
     }
 
@@ -6446,13 +6446,21 @@ bool handle_gc_lossless_helper(const GC_Session *c, GC_Chat *chat, uint32_t peer
  */
 static bool handle_gc_packet_fragment(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat, uint32_t peer_number, GC_Connection *_Nonnull gconn,
                                       const uint8_t *_Nullable data, uint16_t length, uint8_t packet_type, uint64_t message_id,
-                                      const uint8_t *_Nonnull sender_pk, void *_Nullable userdata)
+                                      const uint8_t *_Nonnull sender_pk, const IP_Port *_Nullable source, void *_Nullable userdata)
 {
     if (gconn->last_chunk_id != 0 && message_id != gconn->last_chunk_id + 1) {
+        if (source != nullptr) {
+            gcc_set_direct_source(chat->mono_time, gconn, source, false);
+        }
+
         return gc_send_message_ack(chat, gconn, gconn->last_chunk_id + 1, GR_ACK_REQ);
     }
 
     if (gconn->last_chunk_id == 0 && message_id != gconn->received_message_id + 1) {
+        if (source != nullptr) {
+            gcc_set_direct_source(chat->mono_time, gconn, source, false);
+        }
+
         return gc_send_message_ack(chat, gconn, gconn->received_message_id + 1, GR_ACK_REQ);
     }
 
@@ -6471,6 +6479,11 @@ static bool handle_gc_packet_fragment(const GC_Session *_Nonnull c, GC_Chat *_No
         return false;
     }
 
+    if (source != nullptr && gcc_set_direct_source(chat->mono_time, gconn, source, true)
+            && gconn->confirmed) {
+        add_gc_saved_peers(chat, gconn);
+    }
+
     if (frag_ret == 0) {
         gc_send_message_ack(chat, gconn, message_id, GR_ACK_RECV);
     }
@@ -6487,7 +6500,7 @@ static bool handle_gc_packet_fragment(const GC_Session *_Nonnull c, GC_Chat *_No
  * Returns true if packet is successfully handled.
  */
 static bool handle_gc_lossless_packet(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat, const uint8_t *_Nonnull sender_pk,
-                                      const uint8_t *_Nonnull packet, uint16_t length, bool direct_conn, void *_Nullable userdata)
+                                      const uint8_t *_Nonnull packet, uint16_t length, const IP_Port *_Nullable source, void *_Nullable userdata)
 {
     if (length < GC_MIN_LOSSLESS_PAYLOAD_SIZE) {
         return false;
@@ -6541,7 +6554,7 @@ static bool handle_gc_lossless_packet(const GC_Session *_Nonnull c, GC_Chat *_No
         return false;
     }
 
-    const int lossless_ret = gcc_handle_received_message(chat->log, chat->mem, chat->mono_time, gconn, data, (uint16_t) len, packet_type, message_id, direct_conn);
+    const int lossless_ret = gcc_handle_received_message(chat->log, chat->mem, chat->mono_time, gconn, data, (uint16_t) len, packet_type, message_id);
 
     /* peer number can change from peer add operations in packet handlers */
     peer_number = get_peer_number_of_enc_pk(chat, sender_pk, false);
@@ -6566,12 +6579,20 @@ static bool handle_gc_lossless_packet(const GC_Session *_Nonnull c, GC_Chat *_No
 
     /* Duplicate packet */
     if (lossless_ret == 0) {
+        if (source != nullptr) {
+            gcc_set_direct_source(chat->mono_time, gconn, source, false);
+        }
+
         mem_delete(chat->mem, data);
         return gc_send_message_ack(chat, gconn, message_id, GR_ACK_RECV);
     }
 
     /* request missing packet */
     if (lossless_ret == 1) {
+        if (source != nullptr && gcc_set_direct_source(chat->mono_time, gconn, source, true) && gconn->confirmed) {
+            add_gc_saved_peers(chat, gconn);
+        }
+
         LOGGER_TRACE(chat->log, "received out of order packet from peer %d. expected %llu, got %llu", peer_number,
                      (unsigned long long)gconn->received_message_id + 1, (unsigned long long)message_id);
         mem_delete(chat->mem, data);
@@ -6581,9 +6602,13 @@ static bool handle_gc_lossless_packet(const GC_Session *_Nonnull c, GC_Chat *_No
     /* handle packet fragment */
     if (lossless_ret == 3) {
         const bool frag_ret = handle_gc_packet_fragment(c, chat, peer_number, gconn, data, (uint16_t)len, packet_type,
-                              message_id, sender_pk, userdata);
+                              message_id, sender_pk, source, userdata);
         mem_delete(chat->mem, data);
         return frag_ret;
+    }
+
+    if (source != nullptr && gcc_set_direct_source(chat->mono_time, gconn, source, true) && gconn->confirmed) {
+        add_gc_saved_peers(chat, gconn);
     }
 
     const bool ret = handle_gc_lossless_helper(c, chat, peer_number, data, (uint16_t)len, packet_type, userdata);
@@ -6644,7 +6669,7 @@ static int handle_gc_lossy_packet_decoded(
  * Return true if packet is handled successfully.
  */
 static bool handle_gc_lossy_packet(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat, const uint8_t *_Nonnull sender_pk,
-                                   const uint8_t *_Nonnull packet, uint16_t length, bool direct_conn, void *_Nullable userdata)
+                                   const uint8_t *_Nonnull packet, uint16_t length, const IP_Port *_Nullable source, void *_Nullable userdata)
 {
     if (length < GC_MIN_LOSSY_PAYLOAD_SIZE) {
         return false;
@@ -6699,13 +6724,12 @@ static bool handle_gc_lossy_packet(const GC_Session *_Nonnull c, GC_Chat *_Nonnu
         return false;
     }
 
-    const uint64_t tm = mono_time_get(chat->mono_time);
-
-    if (direct_conn) {
-        gconn->last_received_direct_time = tm;
+    // The peer may have told us another address in this packet, but this is the one we can use.
+    if (source != nullptr) {
+        gcc_set_direct_source(chat->mono_time, gconn, source, false);
     }
 
-    gconn->last_received_packet_time = tm;
+    gconn->last_received_packet_time = mono_time_get(chat->mono_time);
 
     return true;
 }
@@ -6778,7 +6802,7 @@ static int handle_gc_tcp_packet(void *_Nonnull object, int crypt_connection_id, 
 
     switch (packet_type) {
         case NET_PACKET_GC_LOSSLESS: {
-            if (!handle_gc_lossless_packet(c, chat, sender_pk, payload, payload_len, false, userdata)) {
+            if (!handle_gc_lossless_packet(c, chat, sender_pk, payload, payload_len, nullptr, userdata)) {
                 return -1;
             }
 
@@ -6786,7 +6810,7 @@ static int handle_gc_tcp_packet(void *_Nonnull object, int crypt_connection_id, 
         }
 
         case NET_PACKET_GC_LOSSY: {
-            if (!handle_gc_lossy_packet(c, chat, sender_pk, payload, payload_len, false, userdata)) {
+            if (!handle_gc_lossy_packet(c, chat, sender_pk, payload, payload_len, nullptr, userdata)) {
                 return -1;
             }
 
@@ -6911,12 +6935,12 @@ static int handle_gc_udp_packet(void *_Nonnull object, const IP_Port *_Nonnull s
 
     switch (packet_type) {
         case NET_PACKET_GC_LOSSLESS: {
-            ret = handle_gc_lossless_packet(c, chat, sender_pk, payload, payload_len, true, userdata);
+            ret = handle_gc_lossless_packet(c, chat, sender_pk, payload, payload_len, source, userdata);
             break;
         }
 
         case NET_PACKET_GC_LOSSY: {
-            ret = handle_gc_lossy_packet(c, chat, sender_pk, payload, payload_len, true, userdata);
+            ret = handle_gc_lossy_packet(c, chat, sender_pk, payload, payload_len, source, userdata);
             break;
         }
 
