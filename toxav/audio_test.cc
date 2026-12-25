@@ -482,6 +482,62 @@ TEST_F(AudioTest, PacketLossConcealment)
     ac_kill(ac);
 }
 
+// Lose the packet where the sound starts. Opus can't guess that.
+TEST_F(AudioTest, RepairsALostPacketWithTheNextOne)
+{
+    using Frames = std::vector<std::vector<std::int16_t>>;
+    Frames frames;
+    ACSession *ac = ac_new(
+        mono_time, log, 123,
+        [](std::uint32_t, const std::int16_t *_Nonnull pcm, std::size_t sample_count,
+            std::uint8_t channels, std::uint32_t, void *_Nullable user_data) {
+            static_cast<Frames *>(user_data)->emplace_back(pcm, pcm + sample_count * channels);
+        },
+        &frames);
+    ASSERT_NE(ac, nullptr);
+
+    RtpMock rtp_mock;
+    rtp_mock.auto_forward = false;
+    RTPSession *send_rtp = rtp_new(log, RTP_TYPE_AUDIO, mono_time, RtpMock::send_packet, &rtp_mock,
+        nullptr, nullptr, nullptr, ac, RtpMock::audio_cb);
+    RTPSession *recv_rtp = rtp_new(log, RTP_TYPE_AUDIO, mono_time, RtpMock::send_packet, &rtp_mock,
+        nullptr, nullptr, nullptr, ac, RtpMock::audio_cb);
+
+    constexpr std::uint32_t kSamplingRate = 48000;
+    constexpr int kPackets = 16;
+    constexpr int kStart = 10;
+    ASSERT_EQ(ac_reconfigure_encoder(ac, 48000, kSamplingRate, 1), 0);
+    for (int i = 0; i < kPackets; ++i) {
+        std::vector<std::int16_t> pcm(960);
+        if (i >= kStart) {
+            fill_audio_frame(kSamplingRate, 1, i, pcm.size(), pcm);
+        }
+        std::vector<std::uint8_t> payload(2000);
+        const std::uint32_t net_sr = net_htonl(kSamplingRate);
+        std::memcpy(payload.data(), &net_sr, 4);
+        const int length = ac_encode(ac, pcm.data(), pcm.size(), payload.data() + 4, 1000);
+        ASSERT_GT(length, 0);
+        rtp_send_data(log, send_rtp, payload.data(), 4 + static_cast<std::uint32_t>(length), false);
+        // We lose two in a row. Only the second one is in the next packet.
+        if (i != kStart - 1 && i != kStart) {
+            const std::vector<std::uint8_t> &packet = rtp_mock.captured_packets.back();
+            rtp_receive_packet(recv_rtp, packet.data(), packet.size());
+        }
+        ac_iterate(ac);
+    }
+
+    ASSERT_EQ(frames.size(), static_cast<std::size_t>(kPackets));
+    const auto loudest = [&](int packet) {
+        return *std::max_element(frames[packet].begin(), frames[packet].end());
+    };
+    EXPECT_LT(loudest(kStart - 1), 100);
+    EXPECT_GT(loudest(kStart), 2000);
+
+    rtp_kill(log, send_rtp);
+    rtp_kill(log, recv_rtp);
+    ac_kill(ac);
+}
+
 TEST_F(AudioTest, JitterBufferReset)
 {
     AudioTestData data;
