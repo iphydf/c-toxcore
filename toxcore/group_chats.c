@@ -1064,8 +1064,8 @@ static bool topic_is_by_observer(const GC_Chat *_Nonnull chat)
 /** @brief Iterates through the peerlist and updates group roles according to the
  * current group state.
  *
- * Also updates the roles checksum. If any role conflicts exist the shared state
- * version is set to zero in order to force a sync update.
+ * Also updates the roles checksum. If a peer is in both lists, only the moderator
+ * list counts.
  *
  * This should be called every time the moderator list or sanctions list changes,
  * and after a new peer is marked as confirmed.
@@ -1073,7 +1073,6 @@ static bool topic_is_by_observer(const GC_Chat *_Nonnull chat)
 static void update_gc_peer_roles(GC_Chat *_Nonnull chat)
 {
     chat->roles_checksum = 0;
-    bool conflicts = false;
 
     for (uint32_t i = 0; i < chat->numpeers; ++i) {
         const GC_Connection *gconn = get_gc_connection(chat, i);
@@ -1099,10 +1098,6 @@ static void update_gc_peer_roles(GC_Chat *_Nonnull chat)
         const bool is_moderator = peer_is_moderator(chat, i);
         const bool is_user = !(is_founder || is_moderator || is_observer);
 
-        if (is_observer && is_moderator) {
-            conflicts = true;
-        }
-
         if (is_user) {
             chat->group[i].role = GR_USER;
             chat->roles_checksum += GR_USER + first_byte;
@@ -1120,10 +1115,6 @@ static void update_gc_peer_roles(GC_Chat *_Nonnull chat)
             chat->roles_checksum += GR_OBSERVER + first_byte;
             continue;
         }
-    }
-
-    if (conflicts && !self_gc_is_founder(chat)) {
-        set_gc_shared_state_version(chat, 0);  // need a new shared state
     }
 
     // New peers don't accept the topic of an observer.
