@@ -84,6 +84,10 @@ typedef Socket net_accept_cb(void *_Nullable obj, Socket sock);
 typedef int net_bind_cb(void *_Nullable obj, Socket sock, const IP_Port *_Nonnull addr);
 typedef int net_listen_cb(void *_Nullable obj, Socket sock, int backlog);
 typedef int net_connect_cb(void *_Nullable obj, Socket sock, const IP_Port *_Nonnull addr);
+/** @brief Return how many bytes we can read from a TCP socket.
+ *
+ * @retval -1 if there's nothing left to read, and the connection is closed.
+ */
 typedef int net_recvbuf_cb(void *_Nullable obj, Socket sock);
 typedef int net_recv_cb(void *_Nullable obj, Socket sock, uint8_t *_Nonnull buf, size_t len);
 typedef int net_recvfrom_cb(void *_Nullable obj, Socket sock, uint8_t *_Nonnull buf, size_t len, IP_Port *_Nonnull addr);

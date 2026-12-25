@@ -411,6 +411,17 @@ static int sys_recvbuf(void *_Nullable obj, Socket sock)
     ioctl(net_socket_to_native(sock), FIONREAD, &count);
 #endif /* OS_WIN32 */
 
+    if (count == 0) {
+        // This is the only way to find out that the connection is closed. `should_ignore_recv_error`
+        // is for UDP. It would ignore this on Windows.
+        uint8_t byte;
+        const int res = recv(net_socket_to_native(sock), (char *)&byte, sizeof(byte), MSG_PEEK);
+
+        if (res == 0 || (res < 0 && !should_ignore_connect_error(net_error()))) {
+            return -1;
+        }
+    }
+
     return count;
 }
 

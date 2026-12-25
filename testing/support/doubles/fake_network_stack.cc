@@ -235,8 +235,10 @@ int FakeNetworkStack::recv(Socket sock, uint8_t *buf, std::size_t len)
 
 int FakeNetworkStack::recvbuf(Socket sock)
 {
-    if (auto *s = get_sock(sock))
-        return s->recv_buffer_size();
+    if (auto *s = get_sock(sock)) {
+        const int size = s->recv_buffer_size();
+        return size == 0 && s->is_readable() ? -1 : size;
+    }
     errno = EBADF;
     return -1;
 }

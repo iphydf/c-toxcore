@@ -1332,6 +1332,7 @@ static int tcp_relay_on_online(TCP_Connections *_Nonnull tcp_c, int tcp_connecti
 
     tcp_relay_set_callbacks(tcp_c, tcp_connections_number);
     tcp_con->status = TCP_CONN_CONNECTED;
+    tcp_con->online_time = mono_time_get(tcp_c->mono_time);
 
     /* If this connection isn't used by any connection, we don't need to wait for them to come online. */
     if (sent_any) {
@@ -1387,7 +1388,20 @@ int add_tcp_relay_global(TCP_Connections *tcp_c, const IP_Port *ip_port, const u
     const int tcp_connections_number = find_tcp_connection_relay(tcp_c, relay_pk);
 
     if (tcp_connections_number != -1) {
-        return -1;
+        const TCP_con *tcp_con = &tcp_c->tcp_connections[tcp_connections_number];
+
+        if (tcp_con->status != TCP_CONN_VALID || tcp_con->lost_time == 0) {
+            return -1;
+        }
+
+        const IP_Port old_ip_port = tcp_con_ip_port(tcp_con->connection);
+
+        if (ipport_equal(&old_ip_port, ip_port)) {
+            return -1;
+        }
+
+        // We lost this relay. After a change of the network, the new address may work.
+        kill_tcp_relay_connection(tcp_c, tcp_connections_number_from_int(tcp_connections_number));
     }
 
     if (add_tcp_relay_instance(tcp_c, ip_port, relay_pk) == -1) {
@@ -1721,6 +1735,37 @@ TCP_Connections *new_tcp_connections(const Logger *logger, const Memory *mem, co
     return temp;
 }
 
+/** @brief Try to get back to a relay that we lost.
+ *
+ * A phone may need some seconds to find another network. If we forgot all relays by then, it would
+ * stay offline.
+ */
+static void handle_disconnected_relay(TCP_Connections *_Nonnull tcp_c, int tcp_connections_number)
+{
+    TCP_con *tcp_con = &tcp_c->tcp_connections[tcp_connections_number];
+
+    if (tcp_con->status == TCP_CONN_CONNECTED) {
+        const bool worked = mono_time_is_timeout(tcp_c->mono_time, tcp_con->online_time, TCP_CONNECTION_TIMEOUT);
+        tcp_con->num_quick_losses = worked ? 0 : tcp_con->num_quick_losses + 1;
+        tcp_con->lost_time = mono_time_get(tcp_c->mono_time);
+    }
+
+    if (tcp_con->lost_time == 0 || mono_time_is_timeout(tcp_c->mono_time, tcp_con->lost_time, TCP_RECONNECT_TIMEOUT)
+            || tcp_con->num_quick_losses > MAX_QUICK_LOSSES) {
+        kill_tcp_relay_connection(tcp_c, tcp_connections_number_from_int(tcp_connections_number));
+        return;
+    }
+
+    const bool no_answer = mono_time_is_timeout(tcp_c->mono_time, tcp_con->last_try_time, TCP_CONNECTION_TIMEOUT);
+
+    if (mono_time_is_timeout(tcp_c->mono_time, tcp_con->last_try_time, no_answer ? tcp_con->try_interval : 1)) {
+        tcp_con->last_try_time = mono_time_get(tcp_c->mono_time);
+        // Relays can't handle all clients at once after a restart.
+        tcp_con->try_interval = TCP_CONNECTION_TIMEOUT + random_range_u32(tcp_c->rng, TCP_CONNECTION_TIMEOUT);
+        reconnect_tcp_relay_connection(tcp_c, tcp_connections_number);
+    }
+}
+
 static void do_tcp_conns(const Logger *_Nonnull logger, TCP_Connections *_Nonnull tcp_c, void *_Nullable userdata)
 {
     for (uint32_t i = 0; i < tcp_c->tcp_connections_length; ++i) {
@@ -1747,12 +1792,7 @@ static void do_tcp_conns(const Logger *_Nonnull logger, TCP_Connections *_Nonnul
                 continue;
             }
             if (tcp_con_status(tcp_con->connection) == TCP_CLIENT_DISCONNECTED) {
-                if (tcp_con->status == TCP_CONN_CONNECTED) {
-                    reconnect_tcp_relay_connection(tcp_c, i);
-                } else {
-                    kill_tcp_relay_connection(tcp_c, tcp_connections_number_from_int(i));
-                }
-
+                handle_disconnected_relay(tcp_c, i);
                 continue;
             }
 

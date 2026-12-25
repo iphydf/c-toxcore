@@ -109,15 +109,14 @@ void tcp_con_set_custom_uint(TCP_Client_Connection *con, uint32_t value)
  * @retval false on failure
  */
 static bool connect_sock_to(const Network *_Nonnull ns, const Logger *_Nonnull logger, const Memory *_Nonnull mem, Socket sock, const IP_Port *_Nonnull ip_port,
-                            const TCP_Proxy_Info *_Nonnull proxy_info)
+                            const TCP_Proxy_Info *_Nonnull proxy_info, Net_Err_Connect *_Nonnull err)
 {
-    Net_Err_Connect err;
     if (proxy_info->proxy_type != TCP_PROXY_NONE) {
-        net_connect(ns, mem, logger, sock, &proxy_info->ip_port, &err);
+        net_connect(ns, mem, logger, sock, &proxy_info->ip_port, err);
     } else {
-        net_connect(ns, mem, logger, sock, ip_port, &err);
+        net_connect(ns, mem, logger, sock, ip_port, err);
     }
-    switch (err) {
+    switch (*err) {
         case NET_ERR_CONNECT_OK:
         case NET_ERR_CONNECT_FAILED: {
             /* nonblocking socket, connect will never return success */
@@ -126,7 +125,7 @@ static bool connect_sock_to(const Network *_Nonnull ns, const Logger *_Nonnull l
         case NET_ERR_CONNECT_INVALID_FAMILY:
             return false;
     }
-    LOGGER_ERROR(logger, "unexpected error code %s from net_connect", net_err_connect_to_string(err));
+    LOGGER_ERROR(logger, "unexpected error code %s from net_connect", net_err_connect_to_string(*err));
     return false;
 }
 
@@ -671,7 +670,9 @@ TCP_Client_Connection *new_tcp_connection(
         return nullptr;
     }
 
-    if (!connect_sock_to(ns, logger, mem, sock, ip_port, proxy_info)) {
+    Net_Err_Connect err;
+
+    if (!connect_sock_to(ns, logger, mem, sock, ip_port, proxy_info, &err)) {
         Ip_Ntoa ip_ntoa;
         LOGGER_WARNING(logger, "Failed to connect TCP socket to %s:%u",
                        net_ip_ntoa(&ip_port->ip, &ip_ntoa), net_ntohs(ip_port->port));
@@ -731,7 +732,8 @@ TCP_Client_Connection *new_tcp_connection(
         }
     }
 
-    temp->kill_at = mono_time_get(mono_time) + TCP_CONNECTION_TIMEOUT;
+    // We don't need to wait if we have no network.
+    temp->kill_at = err == NET_ERR_CONNECT_FAILED ? 0 : mono_time_get(mono_time) + TCP_CONNECTION_TIMEOUT;
 
     return temp;
 }

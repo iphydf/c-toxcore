@@ -48,6 +48,11 @@ extern "C" {
 /** Time until connection to friend gets killed (if it doesn't get locked within that time) */
 #define TCP_CONNECTION_ANNOUNCE_TIMEOUT TCP_CONNECTION_TIMEOUT
 
+/** How long we try to get back to a relay that we lost, in seconds. */
+#define TCP_RECONNECT_TIMEOUT 60
+/** How often a relay may close the connection right after we connect, until we forget it. */
+#define MAX_QUICK_LOSSES 5
+
 /** @brief The amount of recommended connections for each friend
  * NOTE: Must be at most (MAX_FRIEND_TCP_CONNECTIONS / 2)
  */
@@ -75,6 +80,11 @@ typedef struct TCP_con {
     uint8_t status;
     TCP_Client_Connection *_Nullable connection;
     uint64_t connected_time;
+    uint64_t online_time; /* When we last connected to the relay. */
+    uint64_t lost_time; /* When we lost it, 0 if we didn't. */
+    uint64_t last_try_time; /* When we last tried to get back to it. */
+    uint32_t try_interval; /* How long we wait for the next try if the relay doesn't answer. */
+    uint32_t num_quick_losses; /* How often in a row we lost it right after we connected. */
     uint32_t lock_count;
     uint32_t sleep_count;
     bool onion;

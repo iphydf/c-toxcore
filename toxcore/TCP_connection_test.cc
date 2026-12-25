@@ -3,10 +3,12 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdint>
 #include <memory>
 #include <vector>
 
+#include "../testing/support/doubles/fake_network_stack.hh"
 #include "../testing/support/public/simulated_environment.hh"
 #include "../testing/support/public/simulation.hh"
 #include "Messenger.h"
@@ -273,6 +275,199 @@ TEST_F(TcpFriendsTest, OnlyDisconnectsTheFriendWeKill)
     EXPECT_EQ(kill_tcp_connection_to(tcp_c_, alice), 0);
     run();
     EXPECT_EQ(disconnected_, (std::vector<int>{1, 0}));
+}
+
+class PhoneNetworkStack : public FakeNetworkStack {
+public:
+    using FakeNetworkStack::FakeNetworkStack;
+
+    int connect(Socket sock, const IP_Port *_Nonnull addr) override
+    {
+        ++num_tries;
+        if (!has_network) {
+            errno = ENETUNREACH;
+            return -1;
+        }
+        return FakeNetworkStack::connect(sock, addr);
+    }
+
+    bool has_network = true;
+    int num_tries = 0;
+};
+
+// A phone, and a relay that only answers handshakes. The real relay doesn't work with simulated
+// sockets yet.
+class TcpRelayTest : public ::testing::Test {
+protected:
+    static constexpr std::uint16_t kPort = 443;
+
+    void SetUp() override
+    {
+        mono_time_set_current_time_callback(
+            mono_time_,
+            [](void *_Nullable user_data) -> std::uint64_t {
+                return static_cast<FakeClock *>(user_data)->current_time_ms();
+            },
+            &env_.fake_clock());
+
+        listen(kPort);
+
+        std::uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE];
+        std::uint8_t secret_key[CRYPTO_SECRET_KEY_SIZE];
+        crypto_new_keypair(&phone_->c_random, public_key, secret_key);
+        const TCP_Proxy_Info proxy_info = {{}, TCP_PROXY_NONE};
+        tcp_c_ = new_tcp_connections(log_, &phone_->c_memory, &phone_->c_random, &phone_ns_,
+            mono_time_, secret_key, &proxy_info, net_profile_);
+        ASSERT_NE(tcp_c_, nullptr);
+
+        crypto_new_keypair(&relay_->c_random, relay_public_key_, relay_secret_key_);
+        ASSERT_EQ(add_relay(kPort), 0);
+        run(1000);
+        ASSERT_EQ(tcp_connected_relays_count(tcp_c_), 1);
+    }
+
+    void TearDown() override
+    {
+        kill_tcp_connections(tcp_c_);
+        netprof_kill(&phone_->c_memory, net_profile_);
+        mono_time_free(&phone_->c_memory, mono_time_);
+        logger_kill(log_);
+    }
+
+    void listen(std::uint16_t port)
+    {
+        listening_ = net_socket(relay_ns_, IP_TYPE_V4, TOX_SOCK_STREAM, TOX_PROTO_TCP);
+        set_socket_nonblock(relay_ns_, listening_);
+        bind_to_port(relay_ns_, listening_, IP_TYPE_V4, port);
+        net_listen(relay_ns_, listening_, 1);
+    }
+
+    int add_relay(std::uint16_t port)
+    {
+        const IP_Port ip_port = {relay_->node->ip, net_htons(port)};
+        return add_tcp_relay_global(tcp_c_, &ip_port, relay_public_key_);
+    }
+
+    void run(std::uint64_t ms)
+    {
+        for (std::uint64_t time = 0; time < ms; time += 50) {
+            mono_time_update(mono_time_);
+            do_tcp_connections(log_, tcp_c_, nullptr);
+            const Socket sock = net_accept(relay_ns_, listening_);
+            if (sock_valid(sock)) {
+                connection_ = sock;
+                ++num_connections_;
+            }
+            answer_handshake();
+            env_.advance_time(50);
+        }
+    }
+
+    void answer_handshake()
+    {
+        std::uint8_t request[TCP_CLIENT_HANDSHAKE_SIZE];
+        IP_Port address{};
+        if (read_tcp_packet(
+                log_, &relay_->c_memory, relay_ns_, connection_, request, sizeof(request), &address)
+            != sizeof(request)) {
+            return;
+        }
+
+        std::uint8_t secret_key[CRYPTO_SECRET_KEY_SIZE];
+        std::uint8_t plain[TCP_HANDSHAKE_PLAIN_SIZE];
+        crypto_new_keypair(&relay_->c_random, plain, secret_key);
+        random_nonce(&relay_->c_random, plain + CRYPTO_PUBLIC_KEY_SIZE);
+
+        std::uint8_t response[TCP_SERVER_HANDSHAKE_SIZE];
+        random_nonce(&relay_->c_random, response);
+        encrypt_data(&relay_->c_memory, request, relay_secret_key_, response, plain, sizeof(plain),
+            response + CRYPTO_NONCE_SIZE);
+        net_send(relay_ns_, log_, connection_, response, sizeof(response), &address, nullptr);
+    }
+
+    SimulatedEnvironment env_{12345};
+    std::unique_ptr<ScopedToxSystem> phone_ = env_.create_node();
+    std::unique_ptr<ScopedToxSystem> relay_ = env_.create_node();
+    Logger *_Nonnull log_ = REQUIRE_NOT_NULL(logger_new(&phone_->c_memory));
+    Mono_Time *_Nonnull mono_time_
+        = REQUIRE_NOT_NULL(mono_time_new(&phone_->c_memory, nullptr, nullptr));
+    Net_Profile *_Nonnull net_profile_ = REQUIRE_NOT_NULL(netprof_new(log_, &phone_->c_memory));
+    PhoneNetworkStack phone_network_{env_.simulation().net(), phone_->node->ip};
+    Network phone_ns_ = phone_network_.c_network();
+    TCP_Connections *_Nullable tcp_c_ = nullptr;
+
+    const Network *relay_ns_ = &relay_->c_network;
+    std::uint8_t relay_public_key_[CRYPTO_PUBLIC_KEY_SIZE];
+    std::uint8_t relay_secret_key_[CRYPTO_SECRET_KEY_SIZE];
+    Socket listening_ = net_invalid_socket();
+    Socket connection_ = net_invalid_socket();
+    int num_connections_ = 0;
+};
+
+TEST_F(TcpRelayTest, ConnectsAgainWhenTheConnectionIsClosed)
+{
+    kill_sock(relay_ns_, connection_);
+    run(1000);
+    EXPECT_EQ(num_connections_, 2);
+    EXPECT_EQ(tcp_connected_relays_count(tcp_c_), 1);
+}
+
+TEST_F(TcpRelayTest, ComesBackAfterAWhileWithoutNetwork)
+{
+    phone_network_.has_network = false;
+    kill_sock(relay_ns_, connection_);
+    run(30000);
+    EXPECT_EQ(tcp_connected_relays_count(tcp_c_), 0);
+
+    phone_network_.has_network = true;
+    run(2000);
+    EXPECT_EQ(tcp_connected_relays_count(tcp_c_), 1);
+}
+
+// After a restart of the relay, all clients would come back at the same time.
+TEST_F(TcpRelayTest, TriesAgainAtRandomTimes)
+{
+    kill_sock(relay_ns_, connection_);
+    kill_sock(relay_ns_, listening_);
+    run(1000);
+
+    std::vector<int> waits = {0};
+    for (int i = 0; i < 58; ++i) {
+        const int num_tries = phone_network_.num_tries;
+        run(1000);
+        ++waits.back();
+        if (phone_network_.num_tries != num_tries) {
+            waits.push_back(0);
+        }
+    }
+    ASSERT_GE(waits.size(), 4);
+    EXPECT_FALSE(waits[0] == waits[1] && waits[1] == waits[2]);
+}
+
+TEST_F(TcpRelayTest, TriesANewAddressAfterItLostTheRelay)
+{
+    EXPECT_EQ(add_relay(kPort + 1), -1);
+
+    kill_sock(relay_ns_, connection_);
+    kill_sock(relay_ns_, listening_);
+    listen(kPort + 1);
+    run(3000);
+    EXPECT_EQ(tcp_connected_relays_count(tcp_c_), 0);
+
+    EXPECT_EQ(add_relay(kPort + 1), 0);
+    run(1000);
+    EXPECT_EQ(tcp_connected_relays_count(tcp_c_), 1);
+}
+
+TEST_F(TcpRelayTest, ForgetsARelayThatAlwaysClosesTheConnection)
+{
+    for (int i = 0; i < 60; ++i) {
+        if (tcp_connected_relays_count(tcp_c_) == 1) {
+            kill_sock(relay_ns_, connection_);
+        }
+        run(1000);
+    }
+    EXPECT_LT(num_connections_, 10);
 }
 
 }  // namespace
