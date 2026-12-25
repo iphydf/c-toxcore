@@ -157,6 +157,21 @@ TEST_F(Announces, AnnouncesGetAndCleanup)
 #endif
 }
 
+TEST_F(Announces, GetsTheLatestAnnouncementOfAPeer)
+{
+    GC_Public_Announce ann{};
+    ann.base_announce.peer_public_key[0] = 0x7f;
+    const std::uint8_t empty_pk[ENC_PUBLIC_KEY_SIZE] = {0};
+
+    for (std::uint8_t i = 1; i <= GCA_MAX_SAVED_ANNOUNCES_PER_GC + 1; ++i) {
+        ann.base_announce.ip_port.port = i;
+        ASSERT_NE(gca_add_announce(&c_mem_, mono_time_, gca_, &ann), nullptr);
+        GC_Announce announces[2];
+        ASSERT_EQ(gca_get_announces(gca_, announces, 2, ann.chat_public_key, empty_pk), 1);
+        EXPECT_EQ(announces[0].ip_port.port, i);
+    }
+}
+
 struct AnnouncesPack : ::testing::Test {
 protected:
     SimulatedEnvironment env{12345};

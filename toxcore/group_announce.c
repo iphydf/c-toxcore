@@ -75,8 +75,9 @@ int gca_get_announces(const GC_Announces_List *gc_announces_list, GC_Announce *g
 
     uint16_t added_count = 0;
 
+    // Start with the latest one. Peers may have a new address or another TCP relay.
     for (size_t i = 0; i < announces->index && i < GCA_MAX_SAVED_ANNOUNCES_PER_GC && added_count < max_nodes; ++i) {
-        const size_t index = i % GCA_MAX_SAVED_ANNOUNCES_PER_GC;
+        const size_t index = (announces->index - 1 - i) % GCA_MAX_SAVED_ANNOUNCES_PER_GC;
 
         if (memcmp(except_public_key, announces->peer_announces[index].base_announce.peer_public_key,
                    ENC_PUBLIC_KEY_SIZE) == 0) {

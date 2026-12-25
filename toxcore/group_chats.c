@@ -7497,6 +7497,13 @@ static uint16_t get_gc_self_announce_refresh_interval(const GC_Chat *_Nonnull ch
     return (uint16_t)min_u32(GC_MAX_SELF_ANNOUNCE_INTERVAL, interval);
 }
 
+/** @brief Return true if our last announcement doesn't have a relay that we're connected to. */
+static bool announced_tcp_relay_changed(const GC_Chat *_Nonnull chat)
+{
+    return !tcp_relay_is_valid(chat->tcp_conn, chat->announced_tcp_relay_pk)
+           && tcp_connected_relays_count(chat->tcp_conn) > 0;
+}
+
 /**
  * Updates our TCP and UDP connection status and flags a new announcement if we need one.
  */
@@ -7515,7 +7522,7 @@ static void do_self_connection(const GC_Session *_Nonnull c, GC_Chat *_Nonnull c
     // relay is no longer valid. Additionally, we will always flag an announce in the specified interval
     // regardless of the prior conditions. Private groups are never announced.
     if (is_public_chat(chat) &&
-            ((udp_change || !tcp_relay_is_valid(chat->tcp_conn, chat->announced_tcp_relay_pk))
+            ((udp_change || announced_tcp_relay_changed(chat))
              || mono_time_is_timeout(chat->mono_time, chat->last_time_self_announce, refresh_interval))) {
         chat->update_self_announces = true;
     }

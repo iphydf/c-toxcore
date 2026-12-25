@@ -114,6 +114,7 @@ struct Onion_Friend {
     uint8_t  gc_data[GCA_PUBLIC_ANNOUNCE_MAX_SIZE];
     uint8_t  gc_public_key[ENC_PUBLIC_KEY_SIZE];
     uint16_t gc_data_length;
+    bool     gc_data_is_new;  // whether we still have to send `gc_data` to the nodes
     bool     is_groupchat;
 };
 
@@ -212,12 +213,27 @@ void onion_friend_set_gc_data(Onion_Friend *const onion_friend, const uint8_t *g
     }
 
     onion_friend->gc_data_length = gc_data_length;
+    onion_friend->gc_data_is_new = gc_data_length > 0;
     onion_friend->is_groupchat = true;
 }
 
 bool onion_friend_is_groupchat(const Onion_Friend *const onion_friend)
 {
     return onion_friend->is_groupchat;
+}
+
+/** @brief Return the key that we look for in the DHT.
+ *
+ * All members of a group look for its chat ID. Otherwise they ask different nodes, and don't find
+ * each other.
+ */
+static const uint8_t *_Nonnull onion_friend_search_key(const Onion_Friend *_Nonnull onion_friend)
+{
+    if (onion_friend->is_groupchat) {
+        return onion_friend->gc_public_key;
+    }
+
+    return onion_friend->real_public_key;
 }
 
 /** @brief Add a node to the path_nodes bootstrap array.
@@ -809,14 +825,14 @@ static int client_send_announce_request(Onion_Client *_Nonnull onion_c, uint32_t
         if (onion_friend->gc_data_length == 0) { // contact is a friend
             len = create_announce_request(
                       onion_c->mem, onion_c->rng, request, sizeof(request), dest_pubkey, onion_friend->temp_public_key,
-                      onion_friend->temp_secret_key, ping_id, onion_friend->real_public_key,
+                      onion_friend->temp_secret_key, ping_id, onion_friend_search_key(onion_friend),
                       zero_ping_id, sendback);
         } else { // contact is a gc
             onion_friend->is_groupchat = true;
 
             len = create_gca_announce_request(
                       onion_c->mem, onion_c->rng, request, sizeof(request), dest_pubkey, onion_friend->temp_public_key,
-                      onion_friend->temp_secret_key, ping_id, onion_friend->real_public_key,
+                      onion_friend->temp_secret_key, ping_id, onion_friend_search_key(onion_friend),
                       zero_ping_id, sendback, onion_friend->gc_data,
                       onion_friend->gc_data_length);
         }
@@ -966,7 +982,7 @@ static int client_add_to_list(Onion_Client *_Nonnull onion_c, uint32_t num, cons
         }
 
         node_list = onion_c->friends_list[num - 1].clients_list;
-        reference_id = onion_c->friends_list[num - 1].real_public_key;
+        reference_id = onion_friend_search_key(&onion_c->friends_list[num - 1]);
         list_length = MAX_ONION_CLIENTS;
     }
 
@@ -1072,7 +1088,7 @@ static int client_ping_nodes(Onion_Client *_Nonnull onion_c, uint32_t num, const
         last_pinged_index = &onion_c->last_pinged_index;
     } else {
         node_list = onion_c->friends_list[num - 1].clients_list;
-        reference_id = onion_c->friends_list[num - 1].real_public_key;
+        reference_id = onion_friend_search_key(&onion_c->friends_list[num - 1]);
         list_length = MAX_ONION_CLIENTS;
         last_pinged = onion_c->friends_list[num - 1].last_pinged;
         last_pinged_index = &onion_c->friends_list[num - 1].last_pinged_index;
@@ -1464,6 +1480,11 @@ int send_onion_data(Onion_Client *onion_c, int friend_num, const uint8_t *data, 
     }
 
     if (length == 0) {
+        return -1;
+    }
+
+    // Any node can get these packets. They contain our public key, but group members are anonymous.
+    if (onion_c->friends_list[friend_num].is_groupchat) {
         return -1;
     }
 
@@ -2058,6 +2079,10 @@ static void do_friend(Onion_Client *_Nonnull onion_c, uint32_t friendnum)
 
     Onion_Node *node_list = o_friend->clients_list;
 
+    // Nodes forget the announcement of a group after a minute. It can't wait for the interval.
+    const bool announce_now = o_friend->gc_data_is_new;
+    o_friend->gc_data_is_new = false;
+
     for (unsigned i = 0; i < MAX_ONION_CLIENTS; ++i) {
         if (onion_node_timed_out(&node_list[i], onion_c->mono_time)) {
             continue;
@@ -2077,11 +2102,12 @@ static void do_friend(Onion_Client *_Nonnull onion_c, uint32_t friendnum)
         }
 
         // space requests out between nodes
-        if (!mono_time_is_timeout(onion_c->mono_time, o_friend->time_last_pinged, interval / (MAX_ONION_CLIENTS / 2))) {
+        if (!announce_now
+                && !mono_time_is_timeout(onion_c->mono_time, o_friend->time_last_pinged, interval / (MAX_ONION_CLIENTS / 2))) {
             continue;
         }
 
-        if (!mono_time_is_timeout(onion_c->mono_time, node_list[i].last_pinged, interval)) {
+        if (!announce_now && !mono_time_is_timeout(onion_c->mono_time, node_list[i].last_pinged, interval)) {
             continue;
         }
 

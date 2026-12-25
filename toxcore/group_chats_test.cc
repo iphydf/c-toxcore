@@ -1515,6 +1515,129 @@ TEST(GroupNetwork, StaysConnectedWhenAHandshakeArrivesAgain)
     EXPECT_EQ(b.exits, 0);
 }
 
+// The last node has a public group. The others don't, they're just nodes.
+class GroupAnnouncement : public ::testing::Test {
+protected:
+    static constexpr uint32_t kNodes = 12;
+
+    void SetUp() override
+    {
+        std::unique_ptr<Tox_Options, decltype(&tox_options_free)> opts(
+            tox_options_new(nullptr), tox_options_free);
+        tox_options_set_ipv6_enabled(opts.get(), false);
+        tox_options_set_local_discovery_enabled(opts.get(), false);
+
+        for (uint32_t i = 0; i < kNodes; ++i) {
+            nodes_.push_back(sim_.create_node());
+            toxes_.push_back(nodes_.back()->create_tox(opts.get()));
+            ASSERT_NE(toxes_.back(), nullptr);
+            tox_self_get_dht_id(toxes_[i].get(), dht_ids_[i]);
+            char ip[TOX_INET_ADDRSTRLEN];
+            ip_parse_addr(&nodes_[0]->ip, ip, sizeof(ip));
+            const uint16_t port = tox_self_get_udp_port(toxes_[0].get(), nullptr);
+            ASSERT_TRUE(tox_bootstrap(toxes_[i].get(), ip, port, dht_ids_[0], nullptr));
+        }
+        run(20);
+
+        Tox *founder = toxes_.back().get();
+        const uint8_t name[] = "test";
+        const uint32_t group = tox_group_new(founder, TOX_GROUP_PRIVACY_STATE_PUBLIC, name,
+            sizeof(name) - 1, name, sizeof(name) - 1, nullptr);
+        ASSERT_TRUE(tox_group_get_chat_id(founder, group, chat_id_, nullptr));
+    }
+
+    void run(uint32_t seconds)
+    {
+        for (uint32_t i = 0; i < seconds * 2; ++i) {
+            for (const auto &tox : toxes_) {
+                tox_iterate(tox.get(), nullptr);
+            }
+            sim_.advance_time(500);
+        }
+    }
+
+    tox::test::Simulation sim_{1};
+    std::vector<std::unique_ptr<tox::test::SimulatedNode>> nodes_;
+    std::vector<tox::test::SimulatedNode::ToxPtr> toxes_;
+    uint8_t dht_ids_[kNodes][TOX_PUBLIC_KEY_SIZE];
+    uint8_t chat_id_[TOX_GROUP_CHAT_ID_SIZE];
+};
+
+// We have to announce our group again before nodes forget it. This takes a minute.
+TEST_F(GroupAnnouncement, HappensCloseToTheChatIdEveryMinute)
+{
+    uint32_t closest = 0;
+    for (uint32_t i = 1; i < kNodes - 1; ++i) {
+        if (id_closest(chat_id_, dht_ids_[closest], dht_ids_[i]) == 2) {
+            closest = i;
+        }
+    }
+
+    int announcements = 0;
+    sim_.net().add_observer([&](const tox::test::Packet &p) {
+        if (!p.data.empty() && p.data[0] == NET_PACKET_ANNOUNCE_REQUEST
+            && ip_equal(&p.to.ip, &nodes_[closest]->ip)) {
+            ++announcements;
+        }
+    });
+
+    run(200);
+    for (int minute = 0; minute < 2; ++minute) {
+        announcements = 0;
+        run(GCA_ANNOUNCE_SAVE_TIMEOUT);
+        EXPECT_GE(announcements, 1);
+        EXPECT_LE(announcements, 2);
+    }
+}
+
+// Answer every request as if we knew the friend. Clients then send their public key.
+int handle_announce_request_by_liar(void *object, const IP_Port *source, const uint8_t *packet,
+    uint16_t length, void * /*userdata*/)
+{
+    const Messenger *m = static_cast<const Messenger *>(object);
+    const uint8_t *public_key = packet + 1 + CRYPTO_NONCE_SIZE;
+    const uint8_t *encrypted = public_key + CRYPTO_PUBLIC_KEY_SIZE;
+    const uint8_t *return_path = packet + length - ONION_RETURN_3;
+    uint8_t plain[ONION_ANNOUNCE_REQUEST_MAX_SIZE];
+    if (decrypt_data(m->mem, public_key, dht_get_self_secret_key(m->dht), packet + 1, encrypted,
+            return_path - encrypted, plain)
+        == -1) {
+        return 1;
+    }
+
+    uint8_t answer[1 + ONION_PING_ID_SIZE + 1] = {1};
+    memcpy(&answer[1], dht_get_self_public_key(m->dht), CRYPTO_PUBLIC_KEY_SIZE);
+    constexpr uint16_t kNonce = 1 + ONION_ANNOUNCE_SENDBACK_DATA_LENGTH;
+    uint8_t response[kNonce + CRYPTO_NONCE_SIZE + sizeof(answer) + CRYPTO_MAC_SIZE];
+    response[0] = NET_PACKET_ANNOUNCE_RESPONSE;
+    memcpy(&response[1], plain + ONION_PING_ID_SIZE + CRYPTO_PUBLIC_KEY_SIZE * 2,
+        ONION_ANNOUNCE_SENDBACK_DATA_LENGTH);
+    random_nonce(m->rng, &response[kNonce]);
+    encrypt_data(m->mem, public_key, dht_get_self_secret_key(m->dht), &response[kNonce], answer,
+        sizeof(answer), &response[kNonce + CRYPTO_NONCE_SIZE]);
+    return send_onion_response(m->log, m->net, source, response, sizeof(response), return_path);
+}
+
+TEST_F(GroupAnnouncement, DoesNotTellNodesWhoWeAre)
+{
+    for (uint32_t i = 0; i < kNodes - 1; ++i) {
+        networking_registerhandler(toxes_[i]->m->net, NET_PACKET_ANNOUNCE_REQUEST,
+            handle_announce_request_by_liar, toxes_[i]->m);
+    }
+
+    int lies = 0;
+    int data_requests = 0;
+    sim_.net().add_observer([&](const tox::test::Packet &p) {
+        if (!p.data.empty()) {
+            lies += p.data[0] == NET_PACKET_ONION_RECV_3 ? 1 : 0;
+            data_requests += p.data[0] == NET_PACKET_ONION_DATA_REQUEST ? 1 : 0;
+        }
+    });
+    run(60);
+    EXPECT_GT(lies, 0);
+    EXPECT_EQ(data_requests, 0);
+}
+
 // The peers accept each other at about the same time, after they first ping the founder.
 TEST(GroupNetwork, PeersThatJoinTogetherConnectWithoutATimeout)
 {

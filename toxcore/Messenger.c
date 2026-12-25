@@ -2474,6 +2474,12 @@ static bool self_announce_group(const Messenger *_Nonnull m, GC_Chat *_Nonnull c
         return false;
     }
 
+    // Wait for a relay before the first one. Some nodes tell others about it for a long time, even if
+    // we announce the group again.
+    if (tcp_num == 0 && chat->last_time_self_announce == 0 && tcp_connections_count(chat->tcp_conn) > 0) {
+        return false;
+    }
+
     announce.base_announce.tcp_relays_count = (uint8_t)tcp_num;
     announce.base_announce.ip_port_is_set = ip_port_is_set;
 
