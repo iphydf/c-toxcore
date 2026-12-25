@@ -1934,4 +1934,73 @@ TEST_F(OnionRelayTest, SingleLiveNonRelayPathNodeUsedAsExitWithoutStalling)
     EXPECT_EQ(onion_connection_status(alice.get_onion_client()), ONION_CONNECTION_STATUS_TCP);
 }
 
+// New group announce data must not be lost while offline or skipped for newly added nodes whose
+// last_pinged == 0.
+TEST_F(OnionClientTest, GroupAnnounceSendsNewDataOnceOnline)
+{
+    std::vector<std::unique_ptr<OnionNode>> nodes;
+    for (int i = 0; i < 8; ++i) {
+        nodes.push_back(std::make_unique<OnionNode>(env, 33445));
+        if (i > 0) {
+            const IP_Port ip = nodes[0]->get_ip_port();
+            dht_bootstrap(nodes[i]->get_dht(), &ip, nodes[0]->dht_public_key());
+        }
+    }
+
+    OnionNode alice(env, 33445);
+    std::uint8_t chat_id[CRYPTO_PUBLIC_KEY_SIZE];
+    std::uint8_t dummy_sk[CRYPTO_SECRET_KEY_SIZE];
+    crypto_new_keypair(alice.get_random(), chat_id, dummy_sk);
+
+    const int gc_num = onion_addfriend(alice.get_onion_client(), chat_id);
+    ASSERT_NE(gc_num, -1);
+    Onion_Friend *gc_friend = onion_get_friend(alice.get_onion_client(), gc_num);
+    ASSERT_NE(gc_friend, nullptr);
+    onion_friend_set_gc_public_key(gc_friend, chat_id);
+
+    // Set initial gc_data while Alice is completely offline (path_nodes empty).
+    const std::uint8_t gc_data_v1[] = {0x11, 0x22, 0x33, 0x44};
+    onion_friend_set_gc_data(gc_friend, gc_data_v1, sizeof(gc_data_v1));
+    for (int i = 0; i < 20; ++i) {
+        alice.poll();
+        env.advance_time(500);
+    }
+
+    // Bring Alice online and wait for steady state (high backoff interval).
+    for (auto &n : nodes) {
+        const IP_Port ip = n->get_ip_port();
+        dht_bootstrap(alice.get_dht(), &ip, n->dht_public_key());
+        onion_add_bs_path_node(alice.get_onion_client(), &ip, n->dht_public_key());
+    }
+    for (int i = 0; i < 60 * 10; ++i) {
+        for (auto &n : nodes) {
+            n->poll(false);
+        }
+        alice.poll();
+        env.advance_time(100);
+    }
+    ASSERT_EQ(onion_connection_status(alice.get_onion_client()), ONION_CONNECTION_STATUS_UDP);
+
+    // Count new group announce requests triggered by updating gc_data after backoff has grown.
+    int new_gc_announces = 0;
+    env.simulation().net().add_observer([&](const Packet &p) {
+        if (!p.is_tcp && !p.data.empty() && p.data[0] == NET_PACKET_ANNOUNCE_REQUEST
+            && p.data.size() > ONION_ANNOUNCE_REQUEST_SIZE) {
+            ++new_gc_announces;
+        }
+    });
+
+    const std::uint8_t gc_data_v2[] = {0x55, 0x66, 0x77, 0x88, 0x99};
+    onion_friend_set_gc_data(gc_friend, gc_data_v2, sizeof(gc_data_v2));
+    for (int i = 0; i < 50; ++i) {
+        for (auto &n : nodes) {
+            n->poll(false);
+        }
+        alice.poll();
+        env.advance_time(100);
+    }
+
+    EXPECT_GT(new_gc_announces, 0);
+}
+
 }  // namespace
