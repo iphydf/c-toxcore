@@ -53,6 +53,8 @@ struct ToxAVCall {
     BWController *_Nullable bwc;
 
     bool active;
+    /** This call was started by the friend and hasn't been answered yet. */
+    bool incoming;
     MSICall *_Nullable msi_call;
     Tox_Friend_Number friend_number;
 
@@ -646,6 +648,7 @@ bool toxav_answer(ToxAV *av, Tox_Friend_Number friend_number, Toxav_Bit_Rate aud
 
     Toxav_Err_Answer rc = TOXAV_ERR_ANSWER_OK;
     ToxAVCall *call;
+    uint8_t capabilities;
 
     if (!tox_friend_exists(av->tox, friend_number)) {
         rc = TOXAV_ERR_ANSWER_FRIEND_NOT_FOUND;
@@ -661,7 +664,7 @@ bool toxav_answer(ToxAV *av, Tox_Friend_Number friend_number, Toxav_Bit_Rate aud
 
     call = call_get(av, friend_number);
 
-    if (call == nullptr || call->active) {
+    if (call == nullptr || !call->incoming || call->active) {
         rc = TOXAV_ERR_ANSWER_FRIEND_NOT_CALLING;
         goto RETURN;
     }
@@ -671,19 +674,21 @@ bool toxav_answer(ToxAV *av, Tox_Friend_Number friend_number, Toxav_Bit_Rate aud
         goto RETURN;
     }
 
-    call->audio_bit_rate = audio_bit_rate;
-    call->video_bit_rate = video_bit_rate;
+    capabilities = MSI_CAP_R_AUDIO | MSI_CAP_R_VIDEO;
+    capabilities |= audio_bit_rate > 0 ? MSI_CAP_S_AUDIO : 0;
+    capabilities |= video_bit_rate > 0 ? MSI_CAP_S_VIDEO : 0;
 
-    call->previous_self_capabilities = MSI_CAP_R_AUDIO | MSI_CAP_R_VIDEO;
-
-    call->previous_self_capabilities |= audio_bit_rate > 0 ? MSI_CAP_S_AUDIO : 0;
-    call->previous_self_capabilities |= video_bit_rate > 0 ? MSI_CAP_S_VIDEO : 0;
-
-    if (msi_answer(av->log, call->msi_call, call->previous_self_capabilities) != 0) {
+    if (msi_answer(av->log, call->msi_call, capabilities) != 0) {
         // Still ringing: answering again prepares it again.
         call_kill_transmission(call);
         rc = TOXAV_ERR_ANSWER_SYNC;
+        goto RETURN;
     }
+
+    call->incoming = false;
+    call->audio_bit_rate = audio_bit_rate;
+    call->video_bit_rate = video_bit_rate;
+    call->previous_self_capabilities = capabilities;
 
 RETURN:
     pthread_mutex_unlock(av->mutex);
@@ -1327,6 +1332,7 @@ static int callback_invite(void *object, MSICall *call)
 
     call->user_data = av_call;
     av_call->msi_call = call;
+    av_call->incoming = true;
 
     if (toxav->ccb != nullptr) {
         toxav->ccb(toxav, call->friend_number, (call->peer_capabilities & MSI_CAP_S_AUDIO) != 0,
