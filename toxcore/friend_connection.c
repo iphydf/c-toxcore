@@ -50,7 +50,6 @@ struct Friend_Conn {
     int onion_friendnum;
     int crypt_connection_id;
 
-    uint64_t ping_lastrecv;
     uint64_t ping_lastsent;
     uint64_t share_relays_lastsent;
 
@@ -409,7 +408,6 @@ static int handle_status(void *_Nonnull object, int id, bool status, void *_Null
     if (status) {  /* Went online. */
         status_changed = true;
         friend_con->status = FRIENDCONN_STATUS_CONNECTED;
-        friend_con->ping_lastrecv = mono_time_get(fr_c->mono_time);
         friend_con->share_relays_lastsent = 0;
         onion_set_friend_online(fr_c->onion_c, friend_con->onion_friendnum, status);
 
@@ -506,7 +504,6 @@ static int handle_packet(void *_Nonnull object, int id, const uint8_t *_Nonnull 
     }
 
     if (data[0] == PACKET_ID_ALIVE) {
-        friend_con->ping_lastrecv = mono_time_get(fr_c->mono_time);
         return 0;
     }
 
@@ -1028,8 +1025,8 @@ void do_friend_connections(Friend_Connections *fr_c, void *userdata)
                     send_relays(fr_c, i);
                 }
 
-                if (was_asleep || friend_con->ping_lastrecv + FRIEND_CONNECTION_TIMEOUT < temp_time) {
-                    /* If we stopped receiving ping packets, kill it. */
+                if (was_asleep || crypto_last_received_time(fr_c->net_crypto, friend_con->crypt_connection_id) + FRIEND_CONNECTION_TIMEOUT < temp_time) {
+                    /* If we stopped receiving packets, kill it. */
                     crypto_kill(fr_c->net_crypto, friend_con->crypt_connection_id);
                     friend_con->crypt_connection_id = -1;
                     handle_status(fr_c, i, false, userdata); /* Going offline. */
