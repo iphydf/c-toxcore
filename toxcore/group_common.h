@@ -324,6 +324,7 @@ typedef struct GC_Chat {
     GC_Conn_State   connection_state;
 
     GC_SharedState  shared_state;
+    GC_SharedState  signed_state;  // `shared_state` as the founder signed it. We may have typed another password.
     uint8_t         shared_state_sig[SIGNATURE_SIZE];  // signed by founder using the chat secret key
 
     GC_TopicInfo    topic_info;
