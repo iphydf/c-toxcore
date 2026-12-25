@@ -632,6 +632,8 @@ cc_test(
     size = "small",
     srcs = ["network_test.cc"],
     deps = [
+        ":logger",
+        ":net",
         ":network",
         ":network_test_util",
         "//c-toxcore/testing/support",
