@@ -2720,4 +2720,73 @@ TEST_F(GroupOwnRelays, StayTheSameAfterSleeping)
     EXPECT_EQ(own_relays(), before_);
 }
 
+class GroupReconnect : public GroupOverRelay {
+protected:
+    void SetUp() override
+    {
+        GroupOverRelay::SetUp();
+        for (Tox *&tox : members_) {
+            tox = create_tox(false);
+        }
+        tox_group_new(members_[0], TOX_GROUP_PRIVACY_STATE_PUBLIC, kName, sizeof(kName), kName,
+            sizeof(kName), nullptr);
+        ASSERT_TRUE(tox_group_get_chat_id(members_[0], 0, chat_id_, nullptr));
+        for (size_t i = 1; i < members_.size(); ++i) {
+            join(members_[i]);
+        }
+        ASSERT_TRUE(run_until(
+            [&]() {
+                return std::all_of(members_.begin(), members_.end(),
+                    [](const Tox *tox) { return sees_everyone(tox); });
+            },
+            120000));
+    }
+
+    void join(Tox *tox)
+    {
+        tox_group_join(tox, chat_id_, kName, sizeof(kName), nullptr, 0, nullptr);
+    }
+
+    static const GC_Chat *chat(const Tox *tox) { return gc_get_group(tox->m->group_handler, 0); }
+
+    static bool is_confirmed(const GC_Connection *gconn)
+    {
+        return gconn != nullptr && gconn->confirmed;
+    }
+
+    static bool sees_everyone(const Tox *tox)
+    {
+        return is_confirmed(conn(tox, 1)) && is_confirmed(conn(tox, 2));
+    }
+
+    void run_for(uint64_t ms)
+    {
+        run_until([]() { return false; }, ms);
+    }
+
+    uint8_t chat_id_[TOX_GROUP_CHAT_ID_SIZE] = {};
+    std::array<Tox *, 3> members_{};
+};
+
+TEST_F(GroupReconnect, FindsNobodyWhileDisconnected)
+{
+    ASSERT_TRUE(tox_group_disconnect(members_[2], 0, nullptr));
+    run_for(60000);
+    EXPECT_EQ(chat(members_[2])->numpeers, 1);
+}
+
+// Member 0 sends requests to member 2, but gives up before they reconnect.
+TEST_F(GroupReconnect, DoesNotAnswerOldRequests)
+{
+    ASSERT_TRUE(
+        tox_group_set_privacy_state(members_[0], 0, TOX_GROUP_PRIVACY_STATE_PRIVATE, nullptr));
+    run_for(2000);
+    ASSERT_TRUE(tox_group_disconnect(members_[2], 0, nullptr));
+    run_for(1000);
+    join(members_[0]);
+    run_for(60000);
+    join(members_[2]);
+    EXPECT_TRUE(run_until([&]() { return sees_everyone(members_[2]); }, 10000));
+}
+
 }  // namespace

@@ -8379,6 +8379,17 @@ int gc_rejoin_group(GC_Session *c, GC_Chat *chat, const uint8_t *passwd, uint16_
         gcc_mark_for_deletion(gconn, chat->tcp_conn, GC_EXIT_TYPE_SELF_DISCONNECTED, nullptr, 0);
     }
 
+    if (chat->connection_state == CS_DISCONNECTED) {
+        // Ignore old packets from the relays. We didn't read any while disconnected.
+        TCP_Connections *const old_tcp_conn = chat->tcp_conn;
+
+        if (!init_gc_tcp_connection(c, chat)) {
+            return -2;
+        }
+
+        kill_tcp_connections(old_tcp_conn);
+    }
+
     if (is_public_chat(chat)) {
         kill_group_friend_connection(c, chat);
 
@@ -8488,6 +8499,9 @@ bool gc_disconnect_from_group(const GC_Session *c, GC_Chat *chat)
 
         gcc_mark_for_deletion(gconn, chat->tcp_conn, GC_EXIT_TYPE_SELF_DISCONNECTED, nullptr, 0);
     }
+
+    // We don't want to find any peers now.
+    kill_group_friend_connection(c, chat);
 
     return true;
 }
