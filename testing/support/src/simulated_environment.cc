@@ -33,23 +33,10 @@ FakeClock &SimulatedEnvironment::fake_clock() { return sim_->clock(); }
 FakeRandom &SimulatedEnvironment::fake_random() { return *global_random_; }
 FakeMemory &SimulatedEnvironment::fake_memory() { return *global_memory_; }
 
-std::unique_ptr<ScopedToxSystem> SimulatedEnvironment::create_node(uint16_t port)
+std::unique_ptr<ScopedToxSystem> SimulatedEnvironment::create_node()
 {
     auto scoped = std::make_unique<ScopedToxSystem>();
     scoped->node = sim_->create_node();
-
-    // Bind port
-    if (port != 0) {
-        Socket s = scoped->node->fake_network().socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-        IP_Port addr;
-        ip_init(&addr.ip, false);
-        addr.ip.value.v4.uint32 = 0;
-        addr.port = net_htons(port);
-        scoped->node->fake_network().bind(s, &addr);
-    }
-
-    // Get Primary Endpoint for Fuzzer
-    scoped->endpoint = scoped->node->get_primary_socket();
 
     // Use global Random and Memory for legacy compatibility.
     scoped->c_random = global_random_->c_random();

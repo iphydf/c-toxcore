@@ -29,8 +29,8 @@ struct ScopedToxSystem {
     // The underlying node in the simulation
     std::unique_ptr<SimulatedNode> node;
 
-    // Direct access to primary socket (for fuzzer injection)
-    FakeUdpSocket *_Nullable endpoint;
+    // The first UDP socket that toxcore opened.
+    FakeUdpSocket *_Nullable endpoint() const { return node->get_primary_socket(); }
 
     // C structs
     struct Network c_network;
@@ -58,9 +58,9 @@ public:
     Simulation &simulation() { return *sim_; }
 
     /**
-     * @brief Creates a new virtual node in the simulation bound to the specified port.
+     * @brief Creates a new virtual node in the simulation.
      */
-    std::unique_ptr<ScopedToxSystem> create_node(uint16_t port);
+    std::unique_ptr<ScopedToxSystem> create_node();
 
     void advance_time(uint64_t ms);
 

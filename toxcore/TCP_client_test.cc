@@ -60,8 +60,8 @@ protected:
 
 TEST_F(TCPClientTest, ConnectsToRelay)
 {
-    auto server_node = env.create_node(33445);
-    auto client_node = env.create_node(0);  // Ephemeral port
+    auto server_node = env.create_node();
+    auto client_node = env.create_node();  // Ephemeral port
 
     Logger *server_log = logger_new(&server_node->c_memory);
     logger_callback_log(server_log, &TCPClientTest::log_cb, nullptr, nullptr);
@@ -211,8 +211,8 @@ TEST_F(TCPClientTest, ConnectsToRelay)
 
 TEST_F(TCPClientTest, SendDataIntegerOverflow)
 {
-    auto server_node = env.create_node(33446);
-    auto client_node = env.create_node(0);
+    auto server_node = env.create_node();
+    auto client_node = env.create_node();
 
     Logger *server_log = logger_new(&server_node->c_memory);
     logger_callback_log(server_log, &TCPClientTest::log_cb, nullptr, nullptr);
@@ -449,8 +449,8 @@ protected:
         return received;
     }
 
-    std::unique_ptr<ScopedToxSystem> proxy_ = env.create_node(kPort);
-    std::unique_ptr<ScopedToxSystem> node_ = env.create_node(0);
+    std::unique_ptr<ScopedToxSystem> proxy_ = env.create_node();
+    std::unique_ptr<ScopedToxSystem> node_ = env.create_node();
     Logger *log_ = logger_new(&node_->c_memory);
     Mono_Time *time_ = create_mono_time(&node_->c_memory);
     Socket listening_ = net_invalid_socket();

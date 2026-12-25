@@ -222,13 +222,8 @@ void RecordBootstrap(const char *init, const char *bootstrap)
     env1.fake_random().set_observer(
         [&](const uint8_t *data, std::size_t count) { recorder1.push(data, count); });
 
-    auto node1 = env1.create_node(33445);
-    auto node2 = env2.create_node(33446);
-
-    // Record received packets.
-    node1->endpoint->set_recv_observer([&](const std::vector<uint8_t> &data, const IP_Port &from) {
-        recorder1.push_packet(data.data(), data.size());
-    });
+    auto node1 = env1.create_node();
+    auto node2 = env2.create_node();
 
     // Bridge the two simulated networks.
     env1.simulation().net().add_observer(
@@ -248,6 +243,12 @@ void RecordBootstrap(const char *init, const char *bootstrap)
 
     Tox *tox1 = tox_new_testing(opts, &error_new, &opts_test1, &error_new_testing);
     assert(tox1 != nullptr);
+
+    // Record received packets.
+    node1->endpoint()->set_recv_observer(
+        [&](const std::vector<uint8_t> &data, const IP_Port &from) {
+            recorder1.push_packet(data.data(), data.size());
+        });
 
     Tox_Options_Testing opts_test2;
     opts_test2.operating_system = &node2->system;

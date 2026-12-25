@@ -50,7 +50,7 @@ const Net_Crypto_DHT_Funcs MockDHT::funcs = {
 // --- WrappedMockDHT Implementation ---
 
 WrappedMockDHT::WrappedMockDHT(tox::test::SimulatedEnvironment &env, std::uint16_t port)
-    : node_(env.create_node(0))
+    : node_(env.create_node())
     , logger_(logger_new(&node_->c_memory), [](Logger *l) { logger_kill(l); })
     , mono_time_(mono_time_new(
                      &node_->c_memory,
@@ -70,9 +70,7 @@ WrappedMockDHT::WrappedMockDHT(tox::test::SimulatedEnvironment &env, std::uint16
         logger_.get(), &node_->c_memory, &node_->c_network, &ip, port, port + 1, &error));
     assert(error == 0);
 
-    node_->endpoint = node_->node->get_primary_socket();
-    assert(node_->endpoint != nullptr);
-    assert(node_->endpoint->local_port() == port);
+    assert(REQUIRE_NOT_NULL(node_->endpoint())->local_port() == port);
 }
 
 WrappedMockDHT::~WrappedMockDHT() = default;
@@ -81,7 +79,7 @@ IP_Port WrappedMockDHT::get_ip_port() const
 {
     IP_Port ip_port;
     ip_port.ip = node_->node->ip;
-    ip_port.port = net_htons(node_->endpoint->local_port());
+    ip_port.port = net_htons(REQUIRE_NOT_NULL(node_->endpoint())->local_port());
     return ip_port;
 }
 
@@ -96,7 +94,7 @@ const Net_Crypto_DHT_Funcs WrappedMockDHT::funcs = MockDHT::funcs;
 // --- WrappedDHT Implementation ---
 
 WrappedDHT::WrappedDHT(tox::test::SimulatedEnvironment &env, std::uint16_t port)
-    : node_(env.create_node(0))
+    : node_(env.create_node())
     , logger_(logger_new(&node_->c_memory), [](Logger *l) { logger_kill(l); })
     , mono_time_(mono_time_new(
                      &node_->c_memory,
@@ -116,9 +114,7 @@ WrappedDHT::WrappedDHT(tox::test::SimulatedEnvironment &env, std::uint16_t port)
         logger_.get(), &node_->c_memory, &node_->c_network, &ip, port, port + 1, &error));
     assert(error == 0);
 
-    node_->endpoint = node_->node->get_primary_socket();
-    assert(node_->endpoint != nullptr);
-    assert(node_->endpoint->local_port() == port);
+    assert(REQUIRE_NOT_NULL(node_->endpoint())->local_port() == port);
 
     // Setup DHT
     dht_.reset(new_dht(logger_.get(), &node_->c_memory, &node_->c_memory, &node_->c_random,
@@ -141,7 +137,7 @@ IP_Port WrappedDHT::get_ip_port() const
 {
     IP_Port ip_port;
     ip_port.ip = node_->node->ip;
-    ip_port.port = net_htons(node_->endpoint->local_port());
+    ip_port.port = net_htons(REQUIRE_NOT_NULL(node_->endpoint())->local_port());
     return ip_port;
 }
 

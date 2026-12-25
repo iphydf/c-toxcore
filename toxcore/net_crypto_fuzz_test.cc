@@ -19,6 +19,7 @@
 namespace {
 
 using tox::test::configure_fuzz_memory_source;
+using tox::test::configure_fuzz_packet_source;
 using tox::test::FakeClock;
 using tox::test::Fuzz_Data;
 using tox::test::SimulatedEnvironment;
@@ -56,8 +57,9 @@ void TestNetCrypto(Fuzz_Data &input)
 
     SimulatedEnvironment env{12345};
     env.fake_clock().advance(1000000000);  // Start clock high to match legacy behavior
-    auto node = env.create_node(ipp.port);
+    auto node = env.create_node();
     configure_fuzz_memory_source(env.fake_memory(), input);
+    configure_fuzz_packet_source(*node->node, input);
 
     const Ptr<Logger> logger(logger_new(&node->c_memory), logger_kill);
     if (logger == nullptr) {

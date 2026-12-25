@@ -86,6 +86,33 @@ namespace {
         EXPECT_EQ(len2, strlen(msg2));
     }
 
+    TEST_F(FakeNetworkTcpTest, AcceptsAConnectionForEachPacketFromTheSource)
+    {
+        FakeTcpSocket server(universe);
+        server.set_ip(make_ip(10, 0, 0, 1));
+        const IP_Port server_addr{make_ip(10, 0, 0, 1), net_htons(12345)};
+        const IP_Port client_addr{make_ip(10, 0, 0, 2), net_htons(33445)};
+        ASSERT_EQ(server.bind(&server_addr), 0);
+        uint8_t next = 1;
+        server.set_packet_source([&](std::vector<uint8_t> &data, IP_Port &from) {
+            data = {next};
+            from = client_addr;
+            return ++next <= 3;
+        });
+        ASSERT_EQ(server.listen(5), 0);
+
+        for (uint8_t i = 1; i <= 2; ++i) {
+            IP_Port from;
+            const auto client = server.accept(&from);
+            ASSERT_NE(client, nullptr);
+            EXPECT_TRUE(ipport_equal(&from, &client_addr));
+            uint8_t received = 0;
+            EXPECT_EQ(client->recv(&received, 1), 1);
+            EXPECT_EQ(received, i);
+        }
+        EXPECT_EQ(server.accept(nullptr), nullptr);
+    }
+
     TEST_F(FakeNetworkTcpTest, DuplicateSynCreatesDuplicateConnections)
     {
         universe.set_verbose(true);
