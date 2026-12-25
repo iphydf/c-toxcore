@@ -38,6 +38,7 @@ struct TCP_Client_Connection {
     uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE]; /* public key of the server */
     IP_Port ip_port; /* The ip and port of the server */
     TCP_Proxy_Info proxy_info;
+    uint16_t proxy_answer_length; /* how much of the proxy's answer is in `con.last_packet` */
     uint8_t recv_nonce[CRYPTO_NONCE_SIZE]; /* Nonce of received packets. */
     uint16_t next_packet_length;
 
@@ -135,19 +136,19 @@ static bool connect_sock_to(const Network *_Nonnull ns, const Logger *_Nonnull l
  */
 static int proxy_http_generate_connection_request(TCP_Client_Connection *_Nonnull tcp_conn)
 {
-    const char one[] = "CONNECT ";
-    const char two[] = " HTTP/1.1\nHost: ";
-    const char three[] = "\r\n\r\n";
-
     char ip[TOX_INET6_ADDRSTRLEN];
 
     if (!ip_parse_addr(&tcp_conn->ip_port.ip, ip, sizeof(ip))) {
         return 0;
     }
 
+    const bool is_ipv6 = tcp_conn->ip_port.ip.type == IP_TYPE_V6;
+    const char *const begin = is_ipv6 ? "[" : "";
+    const char *const end = is_ipv6 ? "]" : "";
     const uint16_t port = net_ntohs(tcp_conn->ip_port.port);
-    const int written = snprintf((char *)tcp_conn->con.last_packet, MAX_PACKET_SIZE, "%s%s:%hu%s%s:%hu%s", one, ip, port,
-                                 two, ip, port, three);
+    const int written = snprintf((char *)tcp_conn->con.last_packet, MAX_PACKET_SIZE,
+                                 "CONNECT %s%s%s:%hu HTTP/1.1\r\nHost: %s%s%s:%hu\r\n\r\n",
+                                 begin, ip, end, port, begin, ip, end, port);
 
     if (written < 0 || MAX_PACKET_SIZE < written) {
         return 0;
@@ -158,47 +159,64 @@ static int proxy_http_generate_connection_request(TCP_Client_Connection *_Nonnul
     return 1;
 }
 
+/** @brief Read another byte of the proxy's answer into `last_packet`.
+ *
+ * We don't know its length in advance. After sending our request, we don't need that packet any more.
+ *
+ * @return true if there was one.
+ */
+static bool proxy_read_byte(const Logger *_Nonnull logger, TCP_Client_Connection *_Nonnull tcp_conn)
+{
+    TCP_Connection *const con = &tcp_conn->con;
+
+    if (tcp_conn->proxy_answer_length >= MAX_PACKET_SIZE) {
+        return false;
+    }
+
+    if (read_tcp_packet(logger, con->mem, con->ns, con->sock, con->last_packet + tcp_conn->proxy_answer_length, 1,
+                        &con->ip_port) == -1) {
+        return false;
+    }
+
+    ++tcp_conn->proxy_answer_length;
+    return true;
+}
+
+/** @brief Check whether we have the whole header of an HTTP answer.
+ *
+ * It ends with an empty line. Some proxies don't send the carriage return.
+ */
+static bool http_header_is_complete(const uint8_t *_Nonnull answer, uint16_t length)
+{
+    if (length < 3 || answer[length - 1] != '\n') {
+        return false;
+    }
+
+    return answer[length - 2] == '\n' || (answer[length - 2] == '\r' && answer[length - 3] == '\n');
+}
+
+/** The position of the status code in an HTTP answer. It comes after "HTTP/1.1 ". */
+#define HTTP_STATUS_POS 9
+#define HTTP_STATUS_SIZE 3
+
 /**
  * @retval 1 on success.
- * @retval 0 if no data received.
+ * @retval 0 if the answer isn't complete yet.
  * @retval -1 on failure (connection refused).
  */
-static int proxy_http_read_connection_response(const Logger *_Nonnull logger, const TCP_Client_Connection *_Nonnull tcp_conn)
+static int proxy_http_read_connection_response(const Logger *_Nonnull logger, TCP_Client_Connection *_Nonnull tcp_conn)
 {
-    const char success[] = "200";
-    uint8_t data[16]; // draining works the best if the length is a power of 2
+    while (proxy_read_byte(logger, tcp_conn)) {
+        const uint8_t *const answer = tcp_conn->con.last_packet;
+        const uint16_t length = tcp_conn->proxy_answer_length;
 
-    const TCP_Connection *con0 = &tcp_conn->con;
-    const int ret = read_tcp_packet(logger, con0->mem, con0->ns, con0->sock, data, sizeof(data) - 1, &con0->ip_port);
-
-    if (ret == -1) {
-        return 0;
-    }
-
-    data[sizeof(data) - 1] = 0;
-
-    if (strstr((const char *)data, success) != nullptr) {
-        // drain all data
-        uint16_t data_left = net_socket_data_recv_buffer(tcp_conn->con.ns, tcp_conn->con.sock);
-
-        while (data_left > 0) {
-            uint8_t temp_data[16];
-            const uint16_t temp_data_size = min_u16(data_left, sizeof(temp_data));
-            const TCP_Connection *con = &tcp_conn->con;
-
-            if (read_tcp_packet(logger, con->mem, con->ns, con->sock, temp_data, temp_data_size,
-                                &con->ip_port) == -1) {
-                LOGGER_ERROR(logger, "failed to drain TCP data (but ignoring failure)");
-                return 1;
-            }
-
-            data_left -= temp_data_size;
+        if (http_header_is_complete(answer, length)) {
+            return length >= HTTP_STATUS_POS + HTTP_STATUS_SIZE
+                   && memcmp(&answer[HTTP_STATUS_POS], "200", HTTP_STATUS_SIZE) == 0 ? 1 : -1;
         }
-
-        return 1;
     }
 
-    return -1;
+    return 0;
 }
 
 enum Tcp_Socks5_Proxy_Hs {
@@ -209,6 +227,7 @@ enum Tcp_Socks5_Proxy_Hs {
     TCP_SOCKS5_PROXY_HS_NO_AUTH                 = 0x00,
     TCP_SOCKS5_PROXY_HS_RESERVED                = 0x00,
     TCP_SOCKS5_PROXY_HS_ADDR_TYPE_IPV4          = 0x01,
+    TCP_SOCKS5_PROXY_HS_ADDR_TYPE_NAME          = 0x03,
     TCP_SOCKS5_PROXY_HS_ADDR_TYPE_IPV6          = 0x04,
 };
 
@@ -270,40 +289,52 @@ static void proxy_socks5_generate_connection_request(TCP_Client_Connection *_Non
     tcp_conn->con.last_packet_sent = 0;
 }
 
+/** @brief Get the size of a SOCKS5 answer.
+ *
+ * It depends on the type of address in there. If we can't know that yet, this is more than `length`.
+ */
+static uint16_t socks5_answer_size(const uint8_t *_Nonnull answer, uint16_t length)
+{
+    const uint16_t head_size = 4;
+
+    // Names start with their length.
+    if (length <= head_size) {
+        return head_size + 1;
+    }
+
+    switch (answer[3]) {
+        case TCP_SOCKS5_PROXY_HS_ADDR_TYPE_NAME: {
+            return head_size + 1 + answer[head_size] + sizeof(uint16_t);
+        }
+
+        case TCP_SOCKS5_PROXY_HS_ADDR_TYPE_IPV6: {
+            return head_size + sizeof(IP6) + sizeof(uint16_t);
+        }
+
+        default: {
+            return head_size + sizeof(IP4) + sizeof(uint16_t);
+        }
+    }
+}
+
 /**
  * @retval 1 on success.
- * @retval 0 if no data received.
+ * @retval 0 if the answer isn't complete yet.
  * @retval -1 on failure (connection refused).
  */
-static int proxy_socks5_read_connection_response(const Logger *_Nonnull logger, const TCP_Client_Connection *_Nonnull tcp_conn)
+static int proxy_socks5_read_connection_response(const Logger *_Nonnull logger, TCP_Client_Connection *_Nonnull tcp_conn)
 {
-    if (tcp_conn->ip_port.ip.type == IP_TYPE_V4) {
-        uint8_t data[4 + sizeof(IP4) + sizeof(uint16_t)];
-        const TCP_Connection *con = &tcp_conn->con;
-        const int ret = read_tcp_packet(logger, con->mem, con->ns, con->sock, data, sizeof(data), &con->ip_port);
+    while (proxy_read_byte(logger, tcp_conn)) {
+        const uint8_t *const answer = tcp_conn->con.last_packet;
+        const uint16_t length = tcp_conn->proxy_answer_length;
 
-        if (ret == -1) {
-            return 0;
-        }
-
-        if (data[0] == TCP_SOCKS5_PROXY_HS_VERSION_SOCKS5 && data[1] == TCP_SOCKS5_PROXY_HS_COMM_REQUEST_GRANTED) {
-            return 1;
-        }
-    } else {
-        uint8_t data[4 + sizeof(IP6) + sizeof(uint16_t)];
-        const TCP_Connection *con = &tcp_conn->con;
-        const int ret = read_tcp_packet(logger, con->mem, con->ns, con->sock, data, sizeof(data), &con->ip_port);
-
-        if (ret == -1) {
-            return 0;
-        }
-
-        if (data[0] == TCP_SOCKS5_PROXY_HS_VERSION_SOCKS5 && data[1] == TCP_SOCKS5_PROXY_HS_COMM_REQUEST_GRANTED) {
-            return 1;
+        if (length == socks5_answer_size(answer, length)) {
+            return answer[0] == TCP_SOCKS5_PROXY_HS_VERSION_SOCKS5
+                   && answer[1] == TCP_SOCKS5_PROXY_HS_COMM_REQUEST_GRANTED ? 1 : -1;
         }
     }
 
-    return -1;
+    return 0;
 }
 
 /**
