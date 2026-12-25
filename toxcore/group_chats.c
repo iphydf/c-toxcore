@@ -549,6 +549,16 @@ static bool chat_is_password_protected(const GC_Chat *_Nonnull chat)
     return chat->shared_state.password_length > 0;
 }
 
+/** @brief Checks whether we typed a password that isn't in the shared state from the founder.
+ *
+ * Other peers have a newer state then.
+ */
+static bool has_unconfirmed_password(const GC_Chat *_Nonnull chat)
+{
+    return chat->signed_state.password_length != chat->shared_state.password_length
+           || sodium_memcmp(chat->signed_state.password, chat->shared_state.password, chat->shared_state.password_length) != 0;
+}
+
 /** Returns true if `password` matches the current group password. */
 static bool validate_password(const GC_Chat *_Nonnull chat, const uint8_t *_Nonnull password, uint16_t length)
 {
@@ -1010,6 +1020,17 @@ static bool peer_is_founder(const GC_Chat *_Nonnull chat, uint32_t peer_number)
     return gconn_is_founder(chat, gconn);
 }
 
+/** @brief Checks whether a peer may know a newer password than we do.
+ *
+ * The founder always knows the newest one. If we're not connected to anyone, we may have been offline
+ * when it changed.
+ */
+static bool may_know_newer_password(const GC_Chat *_Nonnull chat, const GC_Connection *_Nonnull gconn)
+{
+    // One of the confirmed peers is ourselves.
+    return !self_gc_is_founder(chat) && (gconn_is_founder(chat, gconn) || get_gc_confirmed_numpeers(chat) <= 1);
+}
+
 /** Returns true if peer designated by `peer_number` is in the moderator list. */
 static bool peer_is_moderator(const GC_Chat *_Nonnull chat, uint32_t peer_number)
 {
@@ -1434,7 +1455,7 @@ static int make_gc_shared_state_packet(const GC_Chat *_Nonnull chat, uint8_t *_N
     memcpy(data, chat->shared_state_sig, SIGNATURE_SIZE);
     const uint16_t header_len = SIGNATURE_SIZE;
 
-    const uint16_t packed_len = pack_gc_shared_state(data + header_len, length - header_len, &chat->shared_state);
+    const uint16_t packed_len = pack_gc_shared_state(data + header_len, length - header_len, &chat->signed_state);
 
     if (packed_len != GC_PACKED_SHARED_STATE_SIZE) {
         return -1;
@@ -1490,6 +1511,8 @@ static bool sign_gc_shared_state(GC_Chat *chat)
         LOGGER_ERROR(chat->log, "Failed to sign shared state (%d)", ret);
         return false;
     }
+
+    chat->signed_state = chat->shared_state;
 
     return true;
 }
@@ -1950,6 +1973,9 @@ static int handle_gc_sync_response(const GC_Session *_Nonnull c, GC_Chat *_Nonnu
     }
 
     chat->connection_state = CS_CONNECTED;
+    // We're a member now. The group may become private while we're offline, and then nobody would
+    // let us in again.
+    chat->join_type = HJ_PRIVATE;
 
     gconn = get_gc_connection(chat, peer_number);
 
@@ -2076,7 +2102,7 @@ static bool sync_response_send_state(GC_Chat *_Nonnull chat, GC_Connection *_Non
     const bool first_sync = gconn->last_sync_response == 0;
 
     // Do not change the order of these four send calls. See: https://toktok.ltd/spec.html#sync_request-0xf8
-    if ((sync_flags & GF_STATE) > 0 && chat->shared_state.version > 0) {
+    if ((sync_flags & GF_STATE) > 0 && chat->signed_state.version > 0) {
         if (!send_peer_shared_state(chat, gconn)) {
             LOGGER_WARNING(chat->log, "Failed to send shared state");
             return false;
@@ -2378,15 +2404,11 @@ static int handle_gc_invite_response(GC_Chat *_Nonnull chat, GC_Connection *_Non
  * Return 0 if packet is handled correctly.
  * Return -1 if packet has invalid size.
  */
-static int handle_gc_invite_response_reject(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat,
-        const GC_Connection *_Nonnull gconn, const uint8_t *_Nonnull data, uint16_t length, void *_Nullable userdata)
+static int handle_gc_invite_response_reject(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat, const GC_Connection *_Nonnull gconn,
+        const uint8_t *_Nonnull data, uint16_t length, void *_Nullable userdata)
 {
     if (length < sizeof(uint8_t)) {
         return -1;
-    }
-
-    if (chat->connection_state == CS_CONNECTED) {
-        return 0;
     }
 
     if (gc_get_self_role(chat) == GR_FOUNDER) {
@@ -2399,12 +2421,25 @@ static int handle_gc_invite_response_reject(const GC_Session *_Nonnull c, GC_Cha
         type = GJ_INVITE_FAILED;
     }
 
-    // Other members may have been offline when the password changed. The founder is always right.
-    if (type == GJ_INVALID_PASSWORD && chat->shared_state.version > 0 && !gconn_is_founder(chat, gconn)) {
+    if (type == GJ_INVALID_PASSWORD && chat->shared_state.version > 0) {
+        // Other members may have an old one. The founder is always right.
+        if (!gconn_is_founder(chat, gconn)) {
+            return 0;
+        }
+    } else if (chat->connection_state == CS_CONNECTED) {
         return 0;
     }
 
     chat->connection_state = CS_DISCONNECTED;
+
+    for (uint32_t i = 1; i < chat->numpeers; ++i) {
+        GC_Connection *peer_gconn = get_gc_connection(chat, i);
+        assert(peer_gconn != nullptr);
+
+        gcc_mark_for_deletion(peer_gconn, chat->tcp_conn, GC_EXIT_TYPE_SELF_DISCONNECTED, nullptr, 0);
+    }
+
+    kill_group_friend_connection(c, chat);
 
     if (c->rejected != nullptr) {
         c->rejected(c->messenger, chat->group_number, type, userdata);
@@ -2478,7 +2513,11 @@ static int handle_gc_invite_request(GC_Chat *_Nonnull chat, uint32_t peer_number
 
 FAILED_INVITE:
     send_gc_invite_response_reject(chat, gconn, invite_error);
-    gcc_mark_for_deletion(gconn, chat->tcp_conn, GC_EXIT_TYPE_DISCONNECTED, nullptr, 0);
+
+    // The peer may know the new password. Then we need the answer to our own request.
+    if (invite_error != GJ_INVALID_PASSWORD || gconn->needs_password || !may_know_newer_password(chat, gconn)) {
+        gcc_mark_for_deletion(gconn, chat->tcp_conn, GC_EXIT_TYPE_DISCONNECTED, nullptr, 0);
+    }
 
     return ret;
 }
@@ -3077,7 +3116,7 @@ static int handle_gc_peer_info_response(const GC_Session *_Nonnull c, GC_Chat *_
  */
 static bool send_peer_shared_state(const GC_Chat *chat, GC_Connection *gconn)
 {
-    if (chat->shared_state.version == 0) {
+    if (chat->signed_state.version == 0) {
         return false;
     }
 
@@ -3119,12 +3158,10 @@ static void do_privacy_state_change(const GC_Session *_Nonnull c, GC_Chat *_Nonn
             LOGGER_ERROR(chat->log, "Failed to initialize group friend connection");
         } else {
             chat->update_self_announces = true;
-            chat->join_type = HJ_PUBLIC;
         }
     } else {
         kill_group_friend_connection(c, chat);
         cleanup_gca(c->announces_list, get_chat_id(&chat->chat_public_key));
-        chat->join_type = HJ_PRIVATE;
     }
 
     if (c->privacy_state != nullptr) {
@@ -3267,6 +3304,14 @@ static int handle_gc_shared_state(const GC_Session *_Nonnull c, GC_Chat *_Nonnul
     if (!validate_gc_shared_state(&new_shared_state)) {
         LOGGER_WARNING(chat->log, "Failed to validate shared state");
         return 0;
+    }
+
+    chat->signed_state = new_shared_state;
+
+    if (version == chat->shared_state.version) {
+        // Keep our password. We may have typed a newer one.
+        new_shared_state.password_length = chat->shared_state.password_length;
+        memcpy(new_shared_state.password, chat->shared_state.password, sizeof(new_shared_state.password));
     }
 
     if (chat->shared_state.version == 0) {  // init founder public sig key in moderation object
@@ -5128,13 +5173,11 @@ int gc_founder_set_privacy_state(const Messenger *m, int group_number, Group_Pri
     if (new_privacy_state == GI_PRIVATE) {
         cleanup_gca(c->announces_list, get_chat_id(&chat->chat_public_key));
         kill_group_friend_connection(c, chat);
-        chat->join_type = HJ_PRIVATE;
     } else {
         if (!m_create_group_connection(c->messenger, chat)) {
             LOGGER_ERROR(chat->log, "Failed to initialize group friend connection");
         } else {
             chat->update_self_announces = true;
-            chat->join_type = HJ_PUBLIC;
         }
     }
 
@@ -7398,7 +7441,7 @@ static void do_handshakes(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat)
         send_pending_handshake(chat, gconn);
     }
 
-    if (chat->numpeers <= 1) {
+    if (chat->numpeers <= 1 || has_unconfirmed_password(chat)) {
         const uint64_t tm = mono_time_get(chat->mono_time);
 
         if (mono_time_is_timeout(chat->mono_time, chat->last_time_peers_loaded, LOAD_PEERS_TIMEOUT)) {
@@ -8077,6 +8120,28 @@ void gc_group_save(const GC_Chat *chat, Bin_Pack *bp)
     gc_save_pack_group(chat, bp);
 }
 
+/** @brief Takes the shared state that we loaded as the one that the founder signed.
+ *
+ * If we typed another password before the restart, we need a new one from another peer.
+ */
+static void load_gc_signed_state(GC_Chat *_Nonnull chat)
+{
+    chat->signed_state = chat->shared_state;
+
+    if (shared_state_sig_is_valid(chat)) {
+        return;
+    }
+
+    // Older versions signed the end of a longer old password as well, but didn't save it.
+    if (self_gc_is_founder(chat) && sign_gc_shared_state(chat)) {
+        return;
+    }
+
+    chat->signed_state = (GC_SharedState) {
+        0
+    };
+}
+
 int gc_group_load(GC_Session *c, Bin_Unpack *bu)
 {
     const int group_number = get_new_group_index(c->messenger->mem, c);
@@ -8112,10 +8177,7 @@ int gc_group_load(GC_Session *c, Bin_Unpack *bu)
         return -1;
     }
 
-    // Older versions signed the end of a longer old password as well, but didn't save it.
-    if (self_gc_is_founder(chat) && !shared_state_sig_is_valid(chat) && !sign_gc_shared_state(chat)) {
-        LOGGER_ERROR(chat->log, "Failed to sign the shared state again");
-    }
+    load_gc_signed_state(chat);
 
     init_gc_moderation(chat);
 
@@ -8203,8 +8265,6 @@ int gc_group_add(GC_Session *c, Group_Privacy_State privacy_state,
             group_delete(c, chat);
             return -5;
         }
-
-        chat->join_type = HJ_PUBLIC;
     }
 
     update_gc_peer_roles(chat);
@@ -8884,6 +8944,7 @@ static void group_cleanup(const GC_Session *c, GC_Chat *chat)
     }
 
     crypto_memzero(chat->shared_state.password, sizeof(chat->shared_state.password));
+    crypto_memzero(chat->signed_state.password, sizeof(chat->signed_state.password));
 }
 
 /** Frees the secret keys of the groupchat list entries from `first` on, which are about to be removed. */
