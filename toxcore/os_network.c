@@ -205,6 +205,16 @@ static bool should_ignore_connect_error(int err)
     return err == EWOULDBLOCK || err == EINPROGRESS;
 }
 
+static bool should_ignore_peek_error(int err)
+{
+#if defined(EAGAIN) && EAGAIN != EWOULDBLOCK
+    if (err == EAGAIN) {
+        return true;
+    }
+#endif /* defined(EAGAIN) && EAGAIN != EWOULDBLOCK */
+    return should_ignore_connect_error(err) || err == EINTR;
+}
+
 static bool is_socket_lost(int err)
 {
     return err == ENOTCONN;
@@ -242,6 +252,11 @@ static bool should_ignore_recv_error(int err)
 static bool should_ignore_connect_error(int err)
 {
     return err == WSAEWOULDBLOCK || err == WSAEINPROGRESS;
+}
+
+static bool should_ignore_peek_error(int err)
+{
+    return should_ignore_connect_error(err) || err == WSAEINTR;
 }
 
 static bool is_socket_lost(int err)
@@ -410,6 +425,17 @@ static int sys_recvbuf(void *_Nullable obj, Socket sock)
     int count = 0;
     ioctl(net_socket_to_native(sock), FIONREAD, &count);
 #endif /* OS_WIN32 */
+
+    if (count == 0) {
+        // This is the only way to find out that the connection is closed. `should_ignore_recv_error`
+        // is for UDP. It would ignore this on Windows.
+        uint8_t byte;
+        const int res = recv(net_socket_to_native(sock), (char *)&byte, sizeof(byte), MSG_PEEK);
+
+        if (res == 0 || (res < 0 && !should_ignore_peek_error(net_error()))) {
+            return -1;
+        }
+    }
 
     return count;
 }

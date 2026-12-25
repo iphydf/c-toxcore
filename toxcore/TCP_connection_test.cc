@@ -2,15 +2,25 @@
 
 #include <gtest/gtest.h>
 
+#include <cerrno>
+#include <cstdint>
 #include <memory>
 #include <vector>
 
+#include "../testing/support/doubles/fake_network_stack.hh"
+#include "../testing/support/public/simulated_environment.hh"
 #include "../testing/support/public/simulation.hh"
 #include "../testing/support/public/tox_network.hh"
 #include "Messenger.h"
+#include "TCP_server.h"
+#include "attributes.h"
 #include "crypto_core.h"
+#include "logger.h"
+#include "mono_time.h"
 #include "net_crypto.h"
+#include "net_profile.h"
 #include "network.h"
+#include "test_util.hh"
 #include "tox.h"
 #include "tox_options.h"
 #include "tox_struct.h"
@@ -234,6 +244,314 @@ TEST_F(TcpFriends, DelayedRoutingResponseForUnboundFriendSendsDisconnect)
     ASSERT_NE(us_on_bob, -1);
     run_for(1000);
     EXPECT_EQ(tcp_connection_to_online_tcp_relays(bob, us_on_bob), 0u);
+}
+
+using namespace tox::test;
+
+class PhoneNetworkStack : public FakeNetworkStack {
+public:
+    using FakeNetworkStack::FakeNetworkStack;
+
+    int connect(Socket sock, const IP_Port *_Nonnull addr) override
+    {
+        ++num_tries;
+        if (!has_network) {
+            errno = ENETUNREACH;
+            return -1;
+        }
+        return FakeNetworkStack::connect(sock, addr);
+    }
+
+    bool has_network = true;
+    int num_tries = 0;
+};
+
+// A phone and a relay.
+class TcpRelayTest : public ::testing::Test {
+protected:
+    static constexpr std::uint16_t kPort = 443;
+
+    void SetUp() override
+    {
+        mono_time_set_current_time_callback(
+            mono_time_,
+            [](void *_Nullable user_data) -> std::uint64_t {
+                return static_cast<FakeClock *>(user_data)->current_time_ms();
+            },
+            &env_.fake_clock());
+
+        std::uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE];
+        std::uint8_t secret_key[CRYPTO_SECRET_KEY_SIZE];
+        crypto_new_keypair(&phone_->c_random, public_key, secret_key);
+        const TCP_Proxy_Info proxy_info = {{}, TCP_PROXY_NONE};
+        tcp_c_ = new_tcp_connections(log_, &phone_->c_memory, &phone_->c_random, &phone_ns_,
+            mono_time_, secret_key, &proxy_info, net_profile_);
+        ASSERT_NE(tcp_c_, nullptr);
+
+        crypto_new_keypair(&relay_node_->c_random, relay_public_key_, relay_secret_key_);
+        start_relay(kPort);
+        ASSERT_EQ(add_relay(kPort), 0);
+        run(1000);
+        ASSERT_EQ(tcp_connected_relays_count(tcp_c_), 1);
+    }
+
+    void TearDown() override
+    {
+        kill_tcp_connections(tcp_c_);
+        stop_relay();
+        netprof_kill(&phone_->c_memory, net_profile_);
+        mono_time_free(&phone_->c_memory, mono_time_);
+        logger_kill(log_);
+    }
+
+    void start_relay(std::uint16_t port)
+    {
+        relay_ = new_tcp_server(log_, &relay_node_->c_memory, &relay_node_->c_random,
+            &relay_node_->c_network, false, 1, &port, relay_secret_key_, nullptr, nullptr);
+        ASSERT_NE(relay_, nullptr);
+    }
+
+    void stop_relay()
+    {
+        kill_tcp_server(relay_);
+        relay_ = nullptr;
+    }
+
+    void restart_relay()
+    {
+        stop_relay();
+        start_relay(kPort);
+    }
+
+    int add_relay(std::uint16_t port)
+    {
+        const IP_Port ip_port = {relay_node_->node->ip, net_htons(port)};
+        return add_tcp_relay_global(tcp_c_, &ip_port, relay_public_key_);
+    }
+
+    void run(std::uint64_t ms)
+    {
+        for (std::uint64_t time = 0; time < ms; time += 50) {
+            mono_time_update(mono_time_);
+            do_tcp_connections(log_, tcp_c_, nullptr);
+            if (relay_ != nullptr) {
+                do_tcp_server(relay_, mono_time_);
+            }
+            env_.advance_time(50);
+        }
+    }
+
+    SimulatedEnvironment env_{12345};
+    std::unique_ptr<ScopedToxSystem> phone_ = env_.create_node();
+    std::unique_ptr<ScopedToxSystem> relay_node_ = env_.create_node();
+    Logger *_Nonnull log_ = REQUIRE_NOT_NULL(logger_new(&phone_->c_memory));
+    Mono_Time *_Nonnull mono_time_
+        = REQUIRE_NOT_NULL(mono_time_new(&phone_->c_memory, nullptr, nullptr));
+    Net_Profile *_Nonnull net_profile_ = REQUIRE_NOT_NULL(netprof_new(log_, &phone_->c_memory));
+    PhoneNetworkStack phone_network_{env_.simulation().net(), phone_->node->ip};
+    Network phone_ns_ = phone_network_.c_network();
+    TCP_Connections *_Nullable tcp_c_ = nullptr;
+
+    TCP_Server *_Nullable relay_ = nullptr;
+    std::uint8_t relay_public_key_[CRYPTO_PUBLIC_KEY_SIZE];
+    std::uint8_t relay_secret_key_[CRYPTO_SECRET_KEY_SIZE];
+};
+
+TEST_F(TcpRelayTest, ConnectsAgainWhenTheConnectionIsClosed)
+{
+    restart_relay();
+    run(1000);
+    EXPECT_EQ(phone_network_.num_tries, 2);
+    EXPECT_EQ(tcp_connected_relays_count(tcp_c_), 1);
+}
+
+TEST_F(TcpRelayTest, ComesBackAfterAWhileWithoutNetwork)
+{
+    phone_network_.has_network = false;
+    restart_relay();
+    run(30000);
+    EXPECT_EQ(tcp_connected_relays_count(tcp_c_), 0);
+
+    phone_network_.has_network = true;
+    run(2000);
+    EXPECT_EQ(tcp_connected_relays_count(tcp_c_), 1);
+}
+
+// After a restart of the relay, all clients would come back at the same time.
+TEST_F(TcpRelayTest, TriesAgainAtRandomTimes)
+{
+    stop_relay();
+    run(1000);
+
+    std::vector<int> waits = {0};
+    for (int i = 0; i < 58; ++i) {
+        const int num_tries = phone_network_.num_tries;
+        run(1000);
+        ++waits.back();
+        if (phone_network_.num_tries != num_tries) {
+            waits.push_back(0);
+        }
+    }
+    ASSERT_GE(waits.size(), 4);
+    EXPECT_FALSE(waits[0] == waits[1] && waits[1] == waits[2]);
+}
+
+TEST_F(TcpRelayTest, TriesANewAddressAfterItLostTheRelay)
+{
+    EXPECT_EQ(add_relay(kPort + 1), -1);
+
+    stop_relay();
+    start_relay(kPort + 1);
+    run(3000);
+    EXPECT_EQ(tcp_connected_relays_count(tcp_c_), 0);
+
+    EXPECT_EQ(add_relay(kPort + 1), 0);
+    run(1000);
+    EXPECT_EQ(tcp_connected_relays_count(tcp_c_), 1);
+}
+
+// Re-adding a dual-stack relay (IPv4 + unreachable IPv6) while lost must not
+// drop friend associations or forget the working IPv4 address.
+TEST_F(TcpRelayTest, ReaddingLostDualStackRelayKeepsFriendAndReconnectsOverIpv4)
+{
+    std::uint8_t friend_pk[CRYPTO_PUBLIC_KEY_SIZE];
+    random_bytes(&phone_->c_random, friend_pk, sizeof(friend_pk));
+    const int friend_conn = new_tcp_connection_to(tcp_c_, friend_pk, 0);
+    ASSERT_NE(friend_conn, -1);
+
+    const IP_Port ipv4 = {relay_node_->node->ip, net_htons(kPort)};
+    ASSERT_EQ(add_tcp_relay_connection(tcp_c_, friend_conn, &ipv4, relay_public_key_), 0);
+
+    // Relay drops while we were connected over IPv4.
+    stop_relay();
+    run(1000);
+    ASSERT_EQ(tcp_connected_relays_count(tcp_c_), 0u);
+
+    // App re-adds the relay from DNS (A + AAAA): IPv4 matches, IPv6 is unreachable.
+    IP_Port ipv6{};
+    ASSERT_TRUE(addr_parse_ip("2001:db8::1", &ipv6.ip));
+    ipv6.port = net_htons(kPort);
+    EXPECT_EQ(add_tcp_relay_global(tcp_c_, &ipv4, relay_public_key_), -1);
+    EXPECT_EQ(add_tcp_relay_global(tcp_c_, &ipv6, relay_public_key_), 0);
+
+    // IPv6 fails while the relay is still down.
+    run(3000);
+    EXPECT_EQ(tcp_connected_relays_count(tcp_c_), 0u);
+
+    // Relay comes back on IPv4: it must still be tracked, reconnect over IPv4,
+    // and keep its association with friend_conn.
+    start_relay(kPort);
+    run(25000);
+    EXPECT_EQ(tcp_connected_relays_count(tcp_c_), 1u);
+    EXPECT_EQ(add_tcp_relay_connection(tcp_c_, friend_conn, &ipv4, relay_public_key_), -1);
+}
+
+TEST_F(TcpRelayTest, ForgetsARelayThatAlwaysClosesTheConnection)
+{
+    for (int i = 0; i < 60; ++i) {
+        if (tcp_connected_relays_count(tcp_c_) == 1) {
+            restart_relay();
+        }
+        run(1000);
+    }
+    EXPECT_LT(phone_network_.num_tries, 10);
+}
+
+TEST_F(TcpRelayTest, ReconnectAndDropWithinSameSecondDoesNotKillRelay)
+{
+    // Work cleanly past TCP_CONNECTION_TIMEOUT, then align to an integer second boundary.
+    run((TCP_CONNECTION_TIMEOUT + 1) * 1000);
+    const std::uint64_t rem = env_.fake_clock().current_time_ms() % 1000;
+    if (rem != 0) {
+        run(1000 - rem);
+    }
+    const std::uint64_t drop_sec = env_.fake_clock().current_time_s();
+
+    // Drop #1: reconnects within the same second.
+    restart_relay();
+    for (int i = 0; i < 15 && tcp_connected_relays_count(tcp_c_) == 0; ++i) {
+        run(50);
+    }
+    ASSERT_EQ(tcp_connected_relays_count(tcp_c_), 1u);
+    ASSERT_EQ(env_.fake_clock().current_time_s(), drop_sec);
+
+    // Drop #2 inside the exact same second must not spin num_quick_losses and kill the relay.
+    restart_relay();
+    run(3000);
+    EXPECT_EQ(tcp_connected_relays_count(tcp_c_), 1u);
+}
+
+TEST_F(TcpRelayTest, DropAfterWorkingClearsOnlineStateAndReconnectsPromptly)
+{
+    // Drop #1 and reconnect cleanly.
+    restart_relay();
+    run(1000);
+    ASSERT_EQ(tcp_connected_relays_count(tcp_c_), 1u);
+
+    // Relay works cleanly past TCP_CONNECTION_TIMEOUT (10s).
+    run((TCP_CONNECTION_TIMEOUT + 1) * 1000);
+    ASSERT_EQ(tcp_connected_relays_count(tcp_c_), 1u);
+
+    // Drop #2 with relay online: must reconnect within 2s (no stale try_interval backoff).
+    const int tries_before = phone_network_.num_tries;
+    restart_relay();
+    run(2000);
+    EXPECT_GT(phone_network_.num_tries, tries_before);
+    EXPECT_EQ(tcp_connected_relays_count(tcp_c_), 1u);
+
+    // Work cleanly for another 11s, then stop relay completely: online count must drop to 0 at
+    // once.
+    run((TCP_CONNECTION_TIMEOUT + 1) * 1000);
+    stop_relay();
+    run(1000);
+    EXPECT_EQ(tcp_connected_relays_count(tcp_c_), 0u);
+}
+
+// When alt_ip_ports is already full and the active relay connection is
+// disconnected, adding another address must be rejected instead of silently
+// discarding the current address.
+TEST_F(TcpRelayTest, FullAltAddrListDoesNotDiscardOldAddress)
+{
+    stop_relay();
+    run(1000);
+    ASSERT_EQ(tcp_connected_relays_count(tcp_c_), 0u);
+
+    // Advance to the start of a fresh mono_time second so a 50 ms tick stays
+    // inside that second and does not fire the 1-second retry timer prematurely.
+    const std::uint64_t sec_before = mono_time_get(mono_time_);
+    for (int i = 0; i < 25 && mono_time_get(mono_time_) == sec_before; ++i) {
+        run(50);
+    }
+    ASSERT_GT(mono_time_get(mono_time_), sec_before);
+
+    // Fill all TCP_RELAY_MAX_ALT_ADDRS alternate slots while network is down so
+    // kPort + 1 becomes active (saving kPort), kPort + 2..4 fill the remaining
+    // alternate slots, and the next tick marks kPort + 1 TCP_CLIENT_DISCONNECTED.
+    phone_network_.has_network = false;
+    for (std::uint16_t i = 1; i <= TCP_RELAY_MAX_ALT_ADDRS; ++i) {
+        ASSERT_EQ(add_relay(kPort + i), 0);
+    }
+
+    // One tick marks kPort + 1 TCP_CLIENT_DISCONNECTED (kill_at == 0) before the
+    // 1-second retry timer rotates addresses.
+    run(50);
+
+    // Adding a fifth alternate address must fail rather than discarding kPort + 1.
+    EXPECT_EQ(add_relay(kPort + TCP_RELAY_MAX_ALT_ADDRS + 1), -1);
+
+    // Rotate past the TCP_RELAY_MAX_ALT_ADDRS other addresses while network is
+    // down so kPort + 1 is next in line, then restore network and relay.
+    const int tries_before = phone_network_.num_tries;
+    for (int i = 0; i < 400 && phone_network_.num_tries < tries_before + TCP_RELAY_MAX_ALT_ADDRS;
+        ++i) {
+        run(50);
+    }
+    ASSERT_EQ(phone_network_.num_tries, tries_before + TCP_RELAY_MAX_ALT_ADDRS);
+
+    phone_network_.has_network = true;
+    start_relay(kPort + 1);
+    run(2000);
+    EXPECT_EQ(tcp_connected_relays_count(tcp_c_), 1u);
 }
 
 }  // namespace
