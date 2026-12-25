@@ -6,6 +6,7 @@
 #define C_TOXCORE_TOXAV_MSI_H
 
 #include <pthread.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -68,6 +69,7 @@ typedef struct MSICall {
     struct MSISession *_Nonnull session; /* Session pointer */
 
     MSICallState state;
+    bool crossed; /* We called each other at the same time, and the friend may not know it yet. */
     uint8_t peer_capabilities; /* Peer capabilities */
     uint8_t self_capabilities; /* Self capabilities */
     uint16_t peer_vfpsz; /* Video frame piece size */
