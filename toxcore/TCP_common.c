@@ -12,6 +12,7 @@
 #include "crypto_core.h"
 #include "logger.h"
 #include "mem.h"
+#include "net.h"
 #include "network.h"
 
 void wipe_priority_list(const Memory *mem, TCP_Priority_List *p)
@@ -243,9 +244,14 @@ int read_tcp_packet(
  */
 static uint16_t read_tcp_length(const Logger *_Nonnull logger, const Network *_Nonnull ns, Socket sock, const IP_Port *_Nonnull ip_port)
 {
-    const uint16_t count = net_socket_data_recv_buffer(ns, sock);
+    const int count = ns_recvbuf(ns, sock);
 
-    if (count >= sizeof(uint16_t)) {
+    if (count < 0) {
+        LOGGER_DEBUG(logger, "connection was closed");
+        return -1;
+    }
+
+    if (count >= (int)sizeof(uint16_t)) {
         uint8_t length_buf[sizeof(uint16_t)];
         const int len = net_recv(ns, logger, sock, length_buf, sizeof(length_buf), ip_port);
 
