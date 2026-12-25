@@ -271,18 +271,19 @@ int32_t ping_add(Ping *ping, const uint8_t *public_key, const IP_Port *ip_port)
         return -1;
     }
 
+    IP_Port temp;
+
+    // We're looking for this friend. It doesn't matter if they fit in our close list.
+    if (dht_getfriendip(ping->dht, public_key, &temp) == 0) {
+        ping_send_request(ping, ip_port, public_key);
+        return -1;
+    }
+
     if (!node_addable_to_close_list(ping->dht, public_key, ip_port)) {
         return -1;
     }
 
     if (in_list(dht_get_close_clientlist(ping->dht), LCLIENT_LIST, ping->mono_time, public_key, ip_port)) {
-        return -1;
-    }
-
-    IP_Port temp;
-
-    if (dht_getfriendip(ping->dht, public_key, &temp) == 0) {
-        ping_send_request(ping, ip_port, public_key);
         return -1;
     }
 
