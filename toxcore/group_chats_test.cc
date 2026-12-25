@@ -1755,12 +1755,42 @@ TEST_F(GroupFormerModerator, ListWithTheirEntryIsReplacedByAnOlderOne)
     EXPECT_EQ(moderation().sanctions_creds.version, old_creds_.version);
 }
 
+// The founder made Bob a moderator. We're a member and get the old list from someone who missed it.
+TEST_F(GroupFormerModerator, StateIsKeptWhenAModeratorIsInTheOldList)
+{
+    chat_->shared_state.founder_public_key.enc[0] ^= 1;
+    ASSERT_TRUE(mod_list_remove_entry(&moderation(), alice_pk_.sig));
+    ASSERT_TRUE(mod_list_add_entry(&moderation(), bob_pk_.sig));
+    const uint32_t version = chat_->shared_state.version;
+    receive_old_list();
+    EXPECT_EQ(moderation().num_sanctions, 1);
+    EXPECT_EQ(chat_->shared_state.version, version);
+}
+
 TEST_F(GroupFormerModerator, ListIsSignedAgainByTheFounder)
 {
     const uint32_t version = moderation().sanctions_creds.version;
     ASSERT_EQ(set_role(alice_, GR_USER), 0);
     EXPECT_TRUE(signed_by(moderation().founder_public_sig_key));
     EXPECT_EQ(moderation().sanctions_creds.version, version + 1);
+}
+
+// Everyone timed out, but they stay in the list until the next iteration.
+TEST_F(GroupFormerModerator, SettingsCanChangeWhenEveryoneIsGone)
+{
+    for (uint32_t i = 1; i < chat_->numpeers; ++i) {
+        GC_Connection *gconn = get_gc_connection(chat_, i);
+        ASSERT_NE(gconn, nullptr);
+        gconn->pending_delete = true;
+    }
+
+    const uint8_t password[] = {'p'};
+    EXPECT_EQ(gc_founder_set_password(chat_, password, sizeof(password)), 0);
+    EXPECT_EQ(set_role(alice_, GR_USER), 0);
+    EXPECT_EQ(moderation().num_mods, 0);
+    uint8_t hash[MOD_MODERATION_HASH_SIZE];
+    ASSERT_TRUE(mod_list_make_hash(&moderation(), hash));
+    EXPECT_EQ(std::memcmp(hash, chat_->shared_state.mod_list_hash, sizeof(hash)), 0);
 }
 
 // A saved-peers blob loaded from disk can describe more peers than the fixed
