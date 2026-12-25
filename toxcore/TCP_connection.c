@@ -738,7 +738,8 @@ int kill_tcp_connection_to(TCP_Connections *tcp_c, int connections_number)
                 continue;
             }
 
-            if (tcp_con->status == TCP_CONN_CONNECTED) {
+            // We don't know the id before the relay answers. Don't disconnect id 0, it's another friend.
+            if (tcp_con->status == TCP_CONN_CONNECTED && con_to->connections[i].status != TCP_CONNECTIONS_STATUS_NONE) {
                 if (tcp_con->connection == nullptr) {
                     LOGGER_ERROR(tcp_c->logger, "TCP connection is null for tcp_con");
                     continue;
@@ -1122,7 +1123,7 @@ static int send_tcp_relay_routing_request(const TCP_Connections *_Nonnull tcp_c,
 
 static int tcp_response_callback(void *_Nonnull object, uint8_t connection_id, const uint8_t *_Nonnull public_key)
 {
-    const TCP_Client_Connection *tcp_client_con = (const TCP_Client_Connection *)object;
+    TCP_Client_Connection *tcp_client_con = (TCP_Client_Connection *)object;
     const TCP_Connections *tcp_c = (const TCP_Connections *)tcp_con_custom_object(tcp_client_con);
 
     const unsigned int tcp_connections_number = tcp_con_custom_uint(tcp_client_con);
@@ -1135,6 +1136,8 @@ static int tcp_response_callback(void *_Nonnull object, uint8_t connection_id, c
     const int connections_number = find_tcp_connection_to(tcp_c, public_key);
 
     if (connections_number == -1) {
+        // We killed the connection before the relay answered.
+        send_disconnect_request(tcp_c->logger, tcp_client_con, connection_id);
         return -1;
     }
 
