@@ -210,6 +210,17 @@ bool connect_friends(Simulation &sim, SimulatedNode &node1, Tox *_Nonnull tox1,
         && tox_friend_get_connection_status(tox2, f2, nullptr) != TOX_CONNECTION_NONE;
 }
 
+bool bootstrap(
+    Tox *_Nonnull tox, const SimulatedNode &node, const Tox *_Nonnull other, uint16_t relay_port)
+{
+    uint8_t dht_id[TOX_PUBLIC_KEY_SIZE];
+    tox_self_get_dht_id(other, dht_id);
+    char ip[TOX_INET_ADDRSTRLEN];
+    ip_parse_addr(&node.ip, ip, sizeof(ip));
+    return tox_bootstrap(tox, ip, tox_self_get_udp_port(other, nullptr), dht_id, nullptr)
+        && (relay_port == 0 || tox_add_tcp_relay(tox, ip, relay_port, dht_id, nullptr));
+}
+
 uint32_t setup_connected_group(
     Simulation &sim, Tox *_Nonnull main_tox, const std::vector<ConnectedFriend> &friends)
 {

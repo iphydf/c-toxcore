@@ -1,5 +1,6 @@
 // clang-format off
 #include "../testing/support/public/simulated_environment.hh"
+#include "../testing/support/public/simulation.hh"
 #include "tox.h"
 // clang-format on
 
@@ -74,7 +75,9 @@ TEST(Tox, ConstantsAreNonZero)
 
 TEST(Tox, BootstrapErrorCodes)
 {
-    Tox *tox = tox_new(nullptr, nullptr);
+    tox::test::Simulation sim{1};
+    const auto node = sim.create_node();
+    Tox *tox = node->create_tox().release();
     ASSERT_NE(tox, nullptr);
 
     Tox_Err_Bootstrap err;
@@ -89,7 +92,9 @@ TEST(Tox, BootstrapErrorCodes)
 // are set back to empty.
 TEST(Tox, NullWithLengthZeroClearsNameAndStatusMessage)
 {
-    Tox *tox = tox_new(nullptr, nullptr);
+    tox::test::Simulation sim{1};
+    const auto node = sim.create_node();
+    Tox *tox = node->create_tox().release();
     ASSERT_NE(tox, nullptr);
 
     const std::array<std::uint8_t, 4> text = {'t', 'e', 'x', 't'};
@@ -110,7 +115,9 @@ TEST(Tox, NullWithLengthZeroClearsNameAndStatusMessage)
 
 TEST(Tox, FileSendTakesNullFilenameWithLengthZero)
 {
-    Tox *tox = tox_new(nullptr, nullptr);
+    tox::test::Simulation sim{1};
+    const auto node = sim.create_node();
+    Tox *tox = node->create_tox().release();
     ASSERT_NE(tox, nullptr);
 
     std::array<std::uint8_t, TOX_PUBLIC_KEY_SIZE> friend_pk;
@@ -131,7 +138,9 @@ TEST(Tox, FileSendTakesNullFilenameWithLengthZero)
 // a NULL topic unsets the topic, and a NULL buffer to write into has no effect.
 TEST(Tox, GroupFunctionsTakeNullAsDocumented)
 {
-    Tox *tox = tox_new(nullptr, nullptr);
+    tox::test::Simulation sim{1};
+    const auto node = sim.create_node();
+    Tox *tox = node->create_tox().release();
     ASSERT_NE(tox, nullptr);
 
     const std::array<std::uint8_t, 4> text = {'t', 'e', 'x', 't'};
@@ -195,7 +204,9 @@ TEST(Tox, GroupFunctionsTakeNullAsDocumented)
 // says whether the friend exists.
 TEST(Tox, FriendPublicKeyIntoNullStillSaysWhetherTheFriendExists)
 {
-    Tox *tox = tox_new(nullptr, nullptr);
+    tox::test::Simulation sim{1};
+    const auto node = sim.create_node();
+    Tox *tox = node->create_tox().release();
     ASSERT_NE(tox, nullptr);
 
     Tox_Err_Friend_Get_Public_Key err = TOX_ERR_FRIEND_GET_PUBLIC_KEY_OK;
@@ -445,7 +456,9 @@ TEST(Tox, OneTest)
 
 TEST(Tox, NullArgumentsGetTheirDocumentedErrors)
 {
-    Tox *tox = tox_new(nullptr, nullptr);
+    tox::test::Simulation sim{1};
+    const auto node = sim.create_node();
+    Tox *tox = node->create_tox().release();
     ASSERT_NE(tox, nullptr);
 
     const std::array<std::uint8_t, TOX_ADDRESS_SIZE> key{};
@@ -532,9 +545,10 @@ TEST(Tox, NullArgumentsGetTheirDocumentedErrors)
 
 TEST(Tox, PrivateNullArgumentsGetTheirDocumentedErrors)
 {
-    Tox_System sys = tox_default_system();
+    SimulatedEnvironment env{12345};
+    const auto node = env.create_node(0);
     Tox_Options_Testing testing{};
-    testing.operating_system = &sys;
+    testing.operating_system = &node->system;
 
     Tox_Err_New new_err;
     Tox_Err_New_Testing testing_err;

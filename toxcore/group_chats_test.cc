@@ -1243,14 +1243,9 @@ TEST_F(GroupJoinRetry, AcceptsAnInviteAgainAfterAWrongPassword)
 
 TEST(GcGroupLoad, LeavesNoGroupWhenTheSavedStateIsCutShort)
 {
-    Tox_Options *opts = tox_options_new(nullptr);
-    ASSERT_NE(opts, nullptr);
-    tox_options_set_local_discovery_enabled(opts, false);
-
-    Tox_Err_New err;
-    Tox *tox = tox_new(opts, &err);
-    tox_options_free(opts);
-    ASSERT_EQ(err, TOX_ERR_NEW_OK);
+    tox::test::Simulation sim{1};
+    const auto node = sim.create_node();
+    Tox *tox = node->create_tox().release();
     ASSERT_NE(tox, nullptr);
 
     const uint8_t group_name[] = "saved";
