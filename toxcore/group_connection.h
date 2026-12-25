@@ -76,8 +76,12 @@ bool gcc_all_acked(const GC_Connection *_Nonnull gconn);
  */
 void gcc_set_send_message_id(const Memory *_Nonnull mem, GC_Connection *_Nonnull gconn, uint64_t id);
 
-/** @brief Sets the received_message_id for `gconn` to `id`. */
-void gcc_set_recv_message_id(GC_Connection *_Nonnull gconn, uint64_t id);
+/** @brief Sets the received_message_id for `gconn` to `id`.
+ *
+ * This should only be used to initialize a new lossless connection or session.
+ * Messages still in the receive array belong to the old one, so they are dropped.
+ */
+void gcc_set_recv_message_id(const Memory *_Nonnull mem, GC_Connection *_Nonnull gconn, uint64_t id);
 
 /**
  * @brief Returns true if the ip_port is set for gconn.

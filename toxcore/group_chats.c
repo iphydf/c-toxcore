@@ -6226,7 +6226,7 @@ static int handle_gc_handshake_response(const GC_Chat *_Nonnull chat, const IP_P
 
     // Resetting the id again would make us wait for messages we already received.
     if (!again) {
-        gcc_set_recv_message_id(gconn, 2);  // handshake response is always second packet
+        gcc_set_recv_message_id(chat->mem, gconn, 2);  // handshake response is always second packet
     }
 
     gconn->handshaked = true;
@@ -6409,7 +6409,7 @@ static int handle_gc_handshake_request(GC_Chat *_Nonnull chat, const IP_Port *_N
         return -1;
     }
 
-    gcc_set_recv_message_id(gconn, 1);  // handshake request is always first packet
+    gcc_set_recv_message_id(chat->mem, gconn, 1);  // handshake request is always first packet
 
     gconn->is_pending_handshake_response = true;
     gconn->pending_handshake_type = request_type;
@@ -6576,12 +6576,6 @@ bool handle_gc_lossless_helper(const GC_Session *c, GC_Chat *chat, uint32_t peer
         LOGGER_DEBUG(chat->log, "Lossless packet handle error %d: type: 0x%02x, peernumber: %u",
                      ret, packet_type, peer_number);
         return false;
-    }
-
-    peer = get_gc_peer(chat, peer_number);
-
-    if (peer != nullptr) {
-        peer->gconn.last_requested_packet_time = mono_time_get(chat->mono_time);
     }
 
     return true;
