@@ -721,6 +721,17 @@ bool net_set_socket_broadcast(const Network *ns, Socket sock)
     return ns_setsockopt(ns, sock, SOL_SOCKET, SO_BROADCAST, &broadcast, sizeof(broadcast)) == 0;
 }
 
+bool net_set_socket_fragmentation(const Network *ns, Socket sock)
+{
+    // Other systems do this by default.
+#if defined(IP_MTU_DISCOVER) && !defined(OS_WIN32)
+    const int mtu_discover = IP_PMTUDISC_DONT;
+    return ns_setsockopt(ns, sock, IPPROTO_IP, IP_MTU_DISCOVER, &mtu_discover, sizeof(mtu_discover)) == 0;
+#else
+    return true;
+#endif /* defined(IP_MTU_DISCOVER) && !defined(OS_WIN32) */
+}
+
 int net_error(void)
 {
 #ifdef OS_WIN32

@@ -419,6 +419,11 @@ Networking_Core *new_networking_ex(
         LOGGER_ERROR(log, "failed to set socket broadcast");
     }
 
+    /* Let routers split large packets. Otherwise, they may just drop them. */
+    if (!net_set_socket_fragmentation(ns, temp->sock)) {
+        LOGGER_WARNING(log, "failed to allow fragmentation");
+    }
+
     /* iOS UDP sockets are weird and apparently can SIGPIPE */
     if (!set_socket_nosigpipe(ns, temp->sock)) {
         kill_networking(temp);
