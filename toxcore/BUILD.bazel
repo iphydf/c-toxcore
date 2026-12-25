@@ -1509,7 +1509,7 @@ cc_library(
 
 cc_test(
     name = "group_chats_test",
-    size = "small",
+    size = "medium",
     srcs = ["group_chats_test.cc"],
     deps = [
         ":Messenger",

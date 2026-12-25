@@ -1733,6 +1733,191 @@ TEST(GroupNetwork, StaysConnectedToAPeerWithADifferentPortForEveryone)
     EXPECT_EQ(exits, 0);
 }
 
+// Bob joins Alice's public group. Then he's offline while she changes something.
+class GroupOfflineMember : public ::testing::Test {
+protected:
+    void SetUp() override
+    {
+        ASSERT_NE(alice_, nullptr);
+        ASSERT_NE(bob_, nullptr);
+        sim_.net().add_filter([this](tox::test::Packet &p) {
+            return !alice_is_offline_
+                || !(
+                    ip_equal(&p.from.ip, &alice_node_->ip) || ip_equal(&p.to.ip, &alice_node_->ip));
+        });
+        tox_callback_group_join_fail(
+            bob_.get(), [](Tox *, uint32_t, Tox_Group_Join_Fail fail_type, void *user_data) {
+                static_cast<GroupOfflineMember *>(user_data)->join_fail_ = fail_type;
+            });
+
+        bootstrap(bob_.get(), alice_.get(), *alice_node_);
+        run(10000);
+
+        tox_group_new(alice_.get(), TOX_GROUP_PRIVACY_STATE_PUBLIC, kName, sizeof(kName), kName,
+            sizeof(kName), nullptr);
+        set_password("old");
+        join(bob_.get(), "old");
+        run_until([this]() { return connected(); }, 120000);
+        ASSERT_TRUE(connected());
+
+        // Long enough that Alice doesn't try to reach Bob any more.
+        alice_is_offline_ = true;
+        run(20 * 60 * 1000);
+        ASSERT_FALSE(connected());
+    }
+
+    tox::test::SimulatedNode::ToxPtr create_tox(tox::test::SimulatedNode &node)
+    {
+        std::unique_ptr<Tox_Options, decltype(&tox_options_free)> opts(
+            tox_options_new(nullptr), tox_options_free);
+        tox_options_set_ipv6_enabled(opts.get(), false);
+        tox_options_set_local_discovery_enabled(opts.get(), false);
+        return node.create_tox(opts.get());
+    }
+
+    static void bootstrap(Tox *tox, const Tox *to, const tox::test::SimulatedNode &to_node)
+    {
+        uint8_t dht_id[TOX_PUBLIC_KEY_SIZE];
+        tox_self_get_dht_id(to, dht_id);
+        char ip[TOX_INET_ADDRSTRLEN];
+        ip_parse_addr(&to_node.ip, ip, sizeof(ip));
+        ASSERT_TRUE(tox_bootstrap(tox, ip, tox_self_get_udp_port(to, nullptr), dht_id, nullptr));
+    }
+
+    void join(Tox *tox, const std::string &password)
+    {
+        uint8_t chat_id[TOX_GROUP_CHAT_ID_SIZE];
+        ASSERT_TRUE(tox_group_get_chat_id(alice_.get(), 0, chat_id, nullptr));
+        tox_group_join(tox, chat_id, kName, sizeof(kName),
+            reinterpret_cast<const uint8_t *>(password.data()), password.size(), nullptr);
+    }
+
+    void run_until(std::function<bool()> condition, uint64_t timeout_ms)
+    {
+        sim_.run_until(
+            [&]() {
+                tox_iterate(alice_.get(), nullptr);
+                tox_iterate(bob_.get(), this);
+                if (carol_ != nullptr) {
+                    tox_iterate(carol_.get(), nullptr);
+                }
+                return condition();
+            },
+            timeout_ms);
+    }
+
+    void run(uint64_t ms)
+    {
+        run_until([]() { return false; }, ms);
+    }
+
+    bool connected() const
+    {
+        const GC_Chat *chat = gc_get_group(bob_->m->group_handler, 0);
+        const GC_Connection *gconn
+            = chat != nullptr && chat->numpeers > 1 ? get_gc_connection(chat, 1) : nullptr;
+        return gconn != nullptr && gconn->confirmed;
+    }
+
+    void set_password(const std::string &password)
+    {
+        ASSERT_TRUE(tox_group_set_password(alice_.get(), 0,
+            reinterpret_cast<const uint8_t *>(password.data()), password.size(), nullptr));
+    }
+
+    static constexpr uint8_t kName[] = {'t', 'e', 's', 't'};
+
+    tox::test::Simulation sim_{1};
+    std::unique_ptr<tox::test::SimulatedNode> alice_node_ = sim_.create_node();
+    std::unique_ptr<tox::test::SimulatedNode> bob_node_ = sim_.create_node();
+    std::unique_ptr<tox::test::SimulatedNode> carol_node_ = sim_.create_node();
+    tox::test::SimulatedNode::ToxPtr alice_ = create_tox(*alice_node_);
+    tox::test::SimulatedNode::ToxPtr bob_ = create_tox(*bob_node_);
+    tox::test::SimulatedNode::ToxPtr carol_;
+    bool alice_is_offline_ = false;
+    std::optional<Tox_Group_Join_Fail> join_fail_;
+};
+
+TEST_F(GroupOfflineMember, ComesBackAfterTheGroupBecamePrivate)
+{
+    ASSERT_TRUE(
+        tox_group_set_privacy_state(alice_.get(), 0, TOX_GROUP_PRIVACY_STATE_PRIVATE, nullptr));
+    alice_is_offline_ = false;
+    run_until([this]() { return connected(); }, 120000);
+    EXPECT_TRUE(connected());
+}
+
+TEST_F(GroupOfflineMember, IsToldThatThePasswordChanged)
+{
+    set_password("new");
+    alice_is_offline_ = false;
+    run_until([this]() { return join_fail_.has_value(); }, 120000);
+    EXPECT_EQ(join_fail_, TOX_GROUP_JOIN_FAIL_INVALID_PASSWORD);
+}
+
+// Carol has the old password as well.
+TEST_F(GroupOfflineMember, IsToldThatThePasswordChangedEvenIfNotAlone)
+{
+    carol_ = create_tox(*carol_node_);
+    bootstrap(carol_.get(), bob_.get(), *bob_node_);
+    join(carol_.get(), "old");
+    run_until([this]() { return connected(); }, 120000);
+    ASSERT_TRUE(connected());
+
+    set_password("new");
+    alice_is_offline_ = false;
+    run_until([this]() { return join_fail_.has_value(); }, 120000);
+    EXPECT_EQ(join_fail_, TOX_GROUP_JOIN_FAIL_INVALID_PASSWORD);
+}
+
+// Another member could have the old password, so only the founder is right for sure.
+TEST_F(GroupOfflineMember, OnlyBelievesTheFounder)
+{
+    set_password("new");
+    GC_Chat *chat = gc_get_group(bob_->m->group_handler, 0);
+    ASSERT_NE(chat, nullptr);
+    chat->shared_state.founder_public_key.enc[0] ^= 1;
+    alice_is_offline_ = false;
+    join(bob_.get(), "old");
+    run(60000);
+    EXPECT_EQ(join_fail_, std::nullopt);
+}
+
+TEST_F(GroupOfflineMember, ComesBackAfterThePasswordWasRemoved)
+{
+    set_password("");
+    alice_is_offline_ = false;
+    run_until([this]() { return connected(); }, 120000);
+    EXPECT_TRUE(connected());
+}
+
+// Carol doesn't know about the password yet.
+TEST_F(GroupOfflineMember, RemembersTheNewPassword)
+{
+    set_password("");
+    alice_is_offline_ = false;
+    run_until([this]() { return connected(); }, 120000);
+    ASSERT_TRUE(connected());
+    alice_is_offline_ = true;
+    run(20 * 60 * 1000);
+    carol_ = create_tox(*carol_node_);
+    bootstrap(carol_.get(), bob_.get(), *bob_node_);
+    join(carol_.get(), "");
+    run_until([this]() { return connected(); }, 120000);
+    ASSERT_TRUE(connected());
+
+    set_password("new");
+    join(bob_.get(), "new");
+    run(20000);
+    alice_is_offline_ = false;
+    const GC_Chat *alice_chat = gc_get_group(alice_->m->group_handler, 0);
+    const GC_Chat *bob_chat = gc_get_group(bob_->m->group_handler, 0);
+    run_until([&]() { return bob_chat->shared_state.version == alice_chat->shared_state.version; },
+        120000);
+    EXPECT_EQ(bob_chat->shared_state.version, alice_chat->shared_state.version);
+    EXPECT_EQ(join_fail_, std::nullopt);
+}
+
 // The peers accept each other at about the same time, after they first ping the founder.
 TEST(GroupNetwork, PeersThatJoinTogetherConnectWithoutATimeout)
 {

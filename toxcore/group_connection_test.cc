@@ -157,6 +157,10 @@ TEST_F(GroupLossless, KeepsTryingWhenAPeerHasAnOldPassword)
     ASSERT_TRUE(tox_group_set_password(
         alice_.get(), alice_group_, old_password, sizeof(old_password), nullptr));
     run_for(1000);
+    // The founder always knows the new one, so that can't be Alice.
+    GC_Chat *chat = gc_get_group(bob_->m->group_handler, bob_group_);
+    ASSERT_NE(chat, nullptr);
+    chat->shared_state.founder_public_key.enc[0] ^= 1;
 
     uint8_t chat_id[TOX_GROUP_CHAT_ID_SIZE];
     ASSERT_TRUE(tox_group_get_chat_id(bob_.get(), bob_group_, chat_id, nullptr));

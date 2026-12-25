@@ -981,6 +981,11 @@ static bool peer_is_observer(const GC_Chat *_Nonnull chat, uint32_t peer_number)
     return sanctions_list_is_observer(&chat->moderation, get_enc_key(&gconn->addr.public_key));
 }
 
+static bool gconn_is_founder(const GC_Chat *_Nonnull chat, const GC_Connection *_Nonnull gconn)
+{
+    return pk_equal(chat->shared_state.founder_public_key.enc, gconn->addr.public_key.enc);
+}
+
 /** Returns true if peer designated by `peer_number` is the group founder. */
 static bool peer_is_founder(const GC_Chat *_Nonnull chat, uint32_t peer_number)
 {
@@ -991,7 +996,18 @@ static bool peer_is_founder(const GC_Chat *_Nonnull chat, uint32_t peer_number)
         return false;
     }
 
-    return memcmp(chat->shared_state.founder_public_key.enc, gconn->addr.public_key.enc, ENC_PUBLIC_KEY_SIZE) == 0;
+    return gconn_is_founder(chat, gconn);
+}
+
+/** @brief Checks whether a peer may know a newer password than we do.
+ *
+ * The founder always knows the newest one. If we're not connected to anyone, we may have been offline
+ * when it changed.
+ */
+static bool may_know_newer_password(const GC_Chat *_Nonnull chat, const GC_Connection *_Nonnull gconn)
+{
+    // One of the confirmed peers is ourselves.
+    return !self_gc_is_founder(chat) && (gconn_is_founder(chat, gconn) || get_gc_confirmed_numpeers(chat) <= 1);
 }
 
 /** Returns true if peer designated by `peer_number` is in the moderator list. */
@@ -1923,6 +1939,9 @@ static int handle_gc_sync_response(const GC_Session *_Nonnull c, GC_Chat *_Nonnu
     }
 
     chat->connection_state = CS_CONNECTED;
+    // We're a member now. The group may become private while we're offline, and then nobody would
+    // let us in again.
+    chat->join_type = HJ_PRIVATE;
 
     gconn = get_gc_connection(chat, peer_number);
 
@@ -2352,15 +2371,11 @@ static int handle_gc_invite_response(GC_Chat *_Nonnull chat, GC_Connection *_Non
  * Return 0 if packet is handled correctly.
  * Return -1 if packet has invalid size.
  */
-static int handle_gc_invite_response_reject(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat, const uint8_t *_Nonnull data, uint16_t length,
-        void *_Nullable userdata)
+static int handle_gc_invite_response_reject(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat, const GC_Connection *_Nonnull gconn,
+        const uint8_t *_Nonnull data, uint16_t length, void *_Nullable userdata)
 {
     if (length < sizeof(uint8_t)) {
         return -1;
-    }
-
-    if (chat->connection_state == CS_CONNECTED) {
-        return 0;
     }
 
     if (gc_get_self_role(chat) == GR_FOUNDER) {
@@ -2371,6 +2386,15 @@ static int handle_gc_invite_response_reject(const GC_Session *_Nonnull c, GC_Cha
 
     if (type >= GJ_INVALID) {
         type = GJ_INVITE_FAILED;
+    }
+
+    if (type == GJ_INVALID_PASSWORD && chat->shared_state.version > 0) {
+        // Other members may have an old one. The founder is always right.
+        if (!gconn_is_founder(chat, gconn)) {
+            return 0;
+        }
+    } else if (chat->connection_state == CS_CONNECTED) {
+        return 0;
     }
 
     chat->connection_state = CS_DISCONNECTED;
@@ -2449,7 +2473,11 @@ static int handle_gc_invite_request(GC_Chat *_Nonnull chat, uint32_t peer_number
 
 FAILED_INVITE:
     send_gc_invite_response_reject(chat, gconn, invite_error);
-    gcc_mark_for_deletion(gconn, chat->tcp_conn, GC_EXIT_TYPE_DISCONNECTED, nullptr, 0);
+
+    // The peer may know the new password. Then we need the answer to our own request.
+    if (invite_error != GJ_INVALID_PASSWORD || !may_know_newer_password(chat, gconn)) {
+        gcc_mark_for_deletion(gconn, chat->tcp_conn, GC_EXIT_TYPE_DISCONNECTED, nullptr, 0);
+    }
 
     return ret;
 }
@@ -3084,12 +3112,10 @@ static void do_privacy_state_change(const GC_Session *_Nonnull c, GC_Chat *_Nonn
             LOGGER_ERROR(chat->log, "Failed to initialize group friend connection");
         } else {
             chat->update_self_announces = true;
-            chat->join_type = HJ_PUBLIC;
         }
     } else {
         kill_group_friend_connection(c, chat);
         cleanup_gca(c->announces_list, get_chat_id(&chat->chat_public_key));
-        chat->join_type = HJ_PRIVATE;
     }
 
     if (c->privacy_state != nullptr) {
@@ -3232,6 +3258,12 @@ static int handle_gc_shared_state(const GC_Session *_Nonnull c, GC_Chat *_Nonnul
     if (!validate_gc_shared_state(&new_shared_state)) {
         LOGGER_WARNING(chat->log, "Failed to validate shared state");
         return 0;
+    }
+
+    if (version == chat->shared_state.version) {
+        // Keep our password. We may have typed a newer one.
+        new_shared_state.password_length = chat->shared_state.password_length;
+        memcpy(new_shared_state.password, chat->shared_state.password, sizeof(new_shared_state.password));
     }
 
     if (chat->shared_state.version == 0) {  // init founder public sig key in moderation object
@@ -5035,13 +5067,11 @@ int gc_founder_set_privacy_state(const Messenger *m, int group_number, Group_Pri
     if (new_privacy_state == GI_PRIVATE) {
         cleanup_gca(c->announces_list, get_chat_id(&chat->chat_public_key));
         kill_group_friend_connection(c, chat);
-        chat->join_type = HJ_PRIVATE;
     } else {
         if (!m_create_group_connection(c->messenger, chat)) {
             LOGGER_ERROR(chat->log, "Failed to initialize group friend connection");
         } else {
             chat->update_self_announces = true;
-            chat->join_type = HJ_PUBLIC;
         }
     }
 
@@ -6550,7 +6580,7 @@ static int handle_gc_lossy_packet_decoded(
         }
 
         case GP_INVITE_RESPONSE_REJECT: {
-            return handle_gc_invite_response_reject(c, chat, data, payload_len, userdata);
+            return handle_gc_invite_response_reject(c, chat, gconn, data, payload_len, userdata);
         }
 
         case GP_CUSTOM_PACKET: {
@@ -8082,8 +8112,6 @@ int gc_group_add(GC_Session *c, Group_Privacy_State privacy_state,
             group_delete(c, chat);
             return -5;
         }
-
-        chat->join_type = HJ_PUBLIC;
     }
 
     update_gc_peer_roles(chat);
