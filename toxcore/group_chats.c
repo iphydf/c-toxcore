@@ -7886,6 +7886,18 @@ static void do_leaving(GC_Session *_Nonnull c, GC_Chat *_Nonnull chat, void *_Nu
     }
 }
 
+void gc_find_peers(GC_Session *c)
+{
+    for (uint32_t i = 0; i < c->chats_index; ++i) {
+        GC_Chat *chat = &c->chats[i];
+
+        // Peers of public groups find each other on the DHT.
+        if (chat->connection_state == CS_CONNECTED && !is_public_chat(chat)) {
+            load_gc_peers(chat, chat->saved_peers, GC_MAX_SAVED_PEERS);
+        }
+    }
+}
+
 void do_gc(GC_Session *c, void *userdata)
 {
     if (c == nullptr) {

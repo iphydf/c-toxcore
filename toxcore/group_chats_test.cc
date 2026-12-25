@@ -2053,45 +2053,69 @@ TEST_F(GroupOfflineMember, RemembersTheNewPassword)
     EXPECT_EQ(join_fail_, std::nullopt);
 }
 
-// The peers accept each other at about the same time, after they first ping the founder.
-TEST(GroupNetwork, PeersThatJoinTogetherConnectWithoutATimeout)
-{
-    tox::test::Simulation sim{1};
+class GroupOfSix : public ::testing::Test {
+protected:
+    static constexpr uint32_t kPeers = 6;
 
-    std::unique_ptr<Tox_Options, decltype(&tox_options_free)> opts(
-        tox_options_new(nullptr), tox_options_free);
-    tox_options_set_ipv6_enabled(opts.get(), false);
-    tox_options_set_local_discovery_enabled(opts.get(), false);
+    void SetUp() override
+    {
+        std::unique_ptr<Tox_Options, decltype(&tox_options_free)> opts(
+            tox_options_new(nullptr), tox_options_free);
+        tox_options_set_ipv6_enabled(opts.get(), false);
+        tox_options_set_local_discovery_enabled(opts.get(), false);
+        for (uint32_t i = 0; i < kPeers; ++i) {
+            nodes_.push_back(sim_.create_node());
+            toxes_.push_back(nodes_.back()->create_tox(opts.get()));
+            ASSERT_NE(toxes_.back(), nullptr);
+        }
+        uint8_t dht_id[TOX_PUBLIC_KEY_SIZE];
+        tox_self_get_dht_id(toxes_[0].get(), dht_id);
+        char ip[TOX_INET_ADDRSTRLEN];
+        ip_parse_addr(&nodes_[0]->ip, ip, sizeof(ip));
+        const uint16_t port = tox_self_get_udp_port(toxes_[0].get(), nullptr);
+        for (uint32_t i = 1; i < kPeers; ++i) {
+            ASSERT_TRUE(tox_bootstrap(toxes_[i].get(), ip, port, dht_id, nullptr));
+        }
+        run_until([]() { return false; }, 10000);
 
-    constexpr uint32_t kPeers = 5;
-    std::vector<std::unique_ptr<tox::test::SimulatedNode>> nodes;
-    std::vector<tox::test::SimulatedNode::ToxPtr> toxes;
-    for (uint32_t i = 0; i < kPeers; ++i) {
-        nodes.push_back(sim.create_node());
-        toxes.push_back(nodes.back()->create_tox(opts.get()));
-        ASSERT_NE(toxes.back(), nullptr);
+        const uint8_t name[] = "test";
+        ASSERT_NE(tox_group_new(toxes_[0].get(), TOX_GROUP_PRIVACY_STATE_PUBLIC, name,
+                      sizeof(name) - 1, name, sizeof(name) - 1, nullptr),
+            UINT32_MAX);
+        uint8_t chat_id[TOX_GROUP_CHAT_ID_SIZE];
+        ASSERT_TRUE(tox_group_get_chat_id(toxes_[0].get(), 0, chat_id, nullptr));
+        for (uint32_t i = 1; i < kPeers; ++i) {
+            Tox_Err_Group_Join err;
+            tox_group_join(toxes_[i].get(), chat_id, name, sizeof(name) - 1, nullptr, 0, &err);
+            ASSERT_EQ(err, TOX_ERR_GROUP_JOIN_OK);
+        }
+        const auto any_connected = [this]() {
+            for (uint32_t i = 0; i < kPeers; ++i) {
+                if (confirmed_peers(i) > 0) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        run_until(any_connected, 120000);
+        ASSERT_TRUE(any_connected());
     }
-    uint8_t dht_id[TOX_PUBLIC_KEY_SIZE];
-    tox_self_get_dht_id(toxes[0].get(), dht_id);
-    char ip[TOX_INET_ADDRSTRLEN];
-    ip_parse_addr(&nodes[0]->ip, ip, sizeof(ip));
-    const uint16_t port = tox_self_get_udp_port(toxes[0].get(), nullptr);
-    for (uint32_t i = 1; i < kPeers; ++i) {
-        ASSERT_TRUE(tox_bootstrap(toxes[i].get(), ip, port, dht_id, nullptr));
-    }
 
-    const auto run_until = [&](std::function<bool()> condition, uint64_t timeout_ms) {
-        sim.run_until(
+    void run_until(std::function<bool()> condition, uint64_t timeout_ms)
+    {
+        sim_.run_until(
             [&]() {
-                for (const auto &tox : toxes) {
+                for (const auto &tox : toxes_) {
                     tox_iterate(tox.get(), nullptr);
                 }
                 return condition();
             },
             timeout_ms);
-    };
-    const auto confirmed_peers = [&](uint32_t i) {
-        const GC_Chat *chat = gc_get_group(toxes[i]->m->group_handler, 0);
+    }
+
+    uint32_t confirmed_peers(uint32_t i) const
+    {
+        const GC_Chat *chat = gc_get_group(toxes_[i]->m->group_handler, 0);
         uint32_t count = 0;
         if (chat == nullptr) {
             return count;
@@ -2103,43 +2127,64 @@ TEST(GroupNetwork, PeersThatJoinTogetherConnectWithoutATimeout)
             }
         }
         return count;
-    };
-    const auto any_connected = [&]() {
-        for (uint32_t i = 0; i < kPeers; ++i) {
-            if (confirmed_peers(i) > 0) {
-                return true;
-            }
-        }
-        return false;
-    };
-    const auto all_connected = [&]() {
+    }
+
+    bool all_connected() const
+    {
         for (uint32_t i = 0; i < kPeers; ++i) {
             if (confirmed_peers(i) != kPeers - 1) {
                 return false;
             }
         }
         return true;
-    };
-
-    run_until([]() { return false; }, 10000);
-    const uint8_t name[] = "test";
-    ASSERT_NE(tox_group_new(toxes[0].get(), TOX_GROUP_PRIVACY_STATE_PUBLIC, name, sizeof(name) - 1,
-                  name, sizeof(name) - 1, nullptr),
-        UINT32_MAX);
-    uint8_t chat_id[TOX_GROUP_CHAT_ID_SIZE];
-    ASSERT_TRUE(tox_group_get_chat_id(toxes[0].get(), 0, chat_id, nullptr));
-    for (uint32_t i = 1; i < kPeers; ++i) {
-        Tox_Err_Group_Join err;
-        tox_group_join(toxes[i].get(), chat_id, name, sizeof(name) - 1, nullptr, 0, &err);
-        ASSERT_EQ(err, TOX_ERR_GROUP_JOIN_OK);
     }
 
-    run_until(any_connected, 120000);
-    ASSERT_TRUE(any_connected());
-    run_until(all_connected, 2 * GC_PING_TIMEOUT * 1000);
+    bool outage_ = false;
+    tox::test::Simulation sim_{1};
+    std::vector<std::unique_ptr<tox::test::SimulatedNode>> nodes_;
+    std::vector<tox::test::SimulatedNode::ToxPtr> toxes_;
+};
+
+// The peers accept each other at about the same time, after they first ping the founder.
+TEST_F(GroupOfSix, PeersThatJoinTogetherConnectWithoutATimeout)
+{
+    run_until([this]() { return all_connected(); }, 2 * GC_PING_TIMEOUT * 1000);
     for (uint32_t i = 0; i < kPeers; ++i) {
         EXPECT_EQ(confirmed_peers(i), kPeers - 1) << "peer " << i;
     }
+}
+
+// Two of them live together. Without internet, they only see each other.
+TEST_F(GroupOfSix, FindsEveryoneAgainAfterALongOutage)
+{
+    run_until([this]() { return all_connected(); }, 60000);
+    ASSERT_TRUE(all_connected());
+    ASSERT_TRUE(
+        tox_group_set_privacy_state(toxes_[0].get(), 0, TOX_GROUP_PRIVACY_STATE_PRIVATE, nullptr));
+    run_until([]() { return false; }, 5000);
+
+    outage_ = true;
+    const auto at_home = [this](const IP_Port &addr) {
+        return ip_equal(&addr.ip, &nodes_[0]->ip) || ip_equal(&addr.ip, &nodes_[1]->ip);
+    };
+    sim_.net().add_filter([this, at_home](const tox::test::Packet &p) {
+        return !outage_ || at_home(p.from) == at_home(p.to);
+    });
+    run_until([]() { return false; }, 150000);
+    // We don't want to wait until everyone stops trying to reach the others.
+    for (const auto &tox : toxes_) {
+        GC_Chat *chat = gc_get_group(tox->m->group_handler, 0);
+        ASSERT_NE(chat, nullptr);
+        for (GC_TimedOutPeer &peer : chat->timeout_list) {
+            peer = {};
+        }
+    }
+    ASSERT_EQ(confirmed_peers(0), 1);
+    ASSERT_EQ(confirmed_peers(2), kPeers - 3);
+
+    outage_ = false;
+    run_until([this]() { return all_connected(); }, 120000);
+    EXPECT_TRUE(all_connected());
 }
 
 // Alice is alone in the group when she restarts, and Bob can't sync her after he joins.

@@ -2431,6 +2431,10 @@ static void m_connection_status_callback(Messenger *_Nonnull m, void *_Nullable 
             m->core_connection_change(m, conn_status, userdata);
         }
 
+        if (conn_status != ONION_CONNECTION_STATUS_NONE) {
+            gc_find_peers(m->group_handler);
+        }
+
         m->last_connection_status = conn_status;
     }
 }

@@ -542,6 +542,12 @@ void gc_callback_voice_state(const Messenger *_Nonnull m, gc_voice_state_cb *_Nu
 
 /** @brief The main loop. Should be called with every Messenger iteration. */
 void do_gc(GC_Session *_Nonnull c, void *_Nullable userdata);
+/** @brief Tries to connect to everyone we know in our private groups.
+ *
+ * Should be called when we're online again. During the outage, we may still have seen someone in our
+ * local network, but everyone else has stopped trying to reach us.
+ */
+void gc_find_peers(GC_Session *_Nonnull c);
 /**
  * Make sure that DHT is initialized before calling this.
  * Returns a NULL pointer on failure.
