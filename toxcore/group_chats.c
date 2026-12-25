@@ -1773,7 +1773,7 @@ static bool send_gc_sync_response(const GC_Chat *_Nonnull chat, GC_Connection *_
 
 static bool send_gc_peer_exchange(const GC_Chat *_Nonnull chat, GC_Connection *_Nonnull gconn);
 static bool send_gc_handshake_packet(const GC_Chat *_Nonnull chat, GC_Connection *_Nonnull gconn, uint8_t handshake_type, uint8_t request_type, uint8_t join_type);
-static bool send_gc_oob_handshake_request(const GC_Chat *_Nonnull chat, const GC_Connection *_Nonnull gconn);
+static bool send_gc_oob_handshake_request(const GC_Chat *_Nonnull chat, GC_Connection *_Nonnull gconn);
 
 /** @brief Exchanges peer info with a peer that didn't let us in.
  *
@@ -5903,7 +5903,7 @@ static bool send_gc_handshake_packet(const GC_Chat *chat, GC_Connection *gconn, 
  *
  * Return true on success.
  */
-static bool send_gc_oob_handshake_request(const GC_Chat *chat, const GC_Connection *gconn)
+static bool send_gc_oob_handshake_request(const GC_Chat *chat, GC_Connection *gconn)
 {
     if (gconn == nullptr) {
         return false;
@@ -5925,8 +5925,14 @@ static bool send_gc_oob_handshake_request(const GC_Chat *chat, const GC_Connecti
         return false;
     }
 
-    return tcp_send_oob_packet_using_relay(chat->tcp_conn, gconn->oob_relay_pk, gconn->addr.public_key.enc,
-                                           packet, (uint16_t)length) == 0;
+    if (tcp_send_oob_packet_using_relay(chat->tcp_conn, gconn->oob_relay_pk, gconn->addr.public_key.enc,
+                                        packet, (uint16_t)length) != 0) {
+        return false;
+    }
+
+    gcc_set_send_message_id(chat->mem, gconn, 2);  // handshake request is always first packet
+
+    return true;
 }
 
 /** @brief Handles a handshake response packet and takes appropriate action depending on the value of request_type.

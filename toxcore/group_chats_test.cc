@@ -2167,4 +2167,84 @@ TEST(GroupNetwork, KeepsAFriendWhoGotTheOldIdOfAGroup)
     EXPECT_NE(tox_friend_get_connection_status(bob.get(), 0, nullptr), TOX_CONNECTION_NONE);
 }
 
+// A simulated network with a TCP relay that everyone knows.
+class GroupOverRelay : public ::testing::Test {
+protected:
+    static constexpr uint16_t kRelayPort = 443;
+
+    void SetUp() override { relay_ = create_tox(true, kRelayPort); }
+
+    Tox *create_tox(bool udp_enabled, uint16_t tcp_port = 0)
+    {
+        std::unique_ptr<Tox_Options, decltype(&tox_options_free)> opts(
+            tox_options_new(nullptr), tox_options_free);
+        tox_options_set_ipv6_enabled(opts.get(), false);
+        tox_options_set_local_discovery_enabled(opts.get(), false);
+        tox_options_set_udp_enabled(opts.get(), udp_enabled);
+        tox_options_set_tcp_port(opts.get(), tcp_port);
+        nodes_.push_back(sim_.create_node());
+        toxes_.push_back(nodes_.back()->create_tox(opts.get()));
+        Tox *tox = toxes_.back().get();
+
+        if (relay_ != nullptr) {
+            uint8_t relay_pk[TOX_PUBLIC_KEY_SIZE];
+            tox_self_get_dht_id(relay_, relay_pk);
+            char ip[TOX_INET_ADDRSTRLEN];
+            ip_parse_addr(&nodes_[0]->ip, ip, sizeof(ip));
+            const uint16_t port = tox_self_get_udp_port(relay_, nullptr);
+            EXPECT_TRUE(tox_add_tcp_relay(tox, ip, kRelayPort, relay_pk, nullptr));
+            EXPECT_TRUE(tox_bootstrap(tox, ip, port, relay_pk, nullptr));
+        }
+        return tox;
+    }
+
+    bool run_until(std::function<bool()> condition, uint64_t timeout_ms)
+    {
+        bool done = false;
+        sim_.run_until(
+            [&]() {
+                for (const auto &tox : toxes_) {
+                    tox_iterate(tox.get(), nullptr);
+                }
+                return done = condition();
+            },
+            timeout_ms);
+        return done;
+    }
+
+    // Peer 0 is ourselves.
+    static const GC_Connection *conn(const Tox *tox, int peer_number)
+    {
+        const GC_Chat *chat = gc_get_group(tox->m->group_handler, 0);
+        return chat == nullptr ? nullptr : get_gc_connection(chat, peer_number);
+    }
+
+    static constexpr uint8_t kName[] = {'t', 'e', 's', 't'};
+
+    tox::test::Simulation sim_{1};
+    std::vector<std::unique_ptr<tox::test::SimulatedNode>> nodes_;
+    std::vector<tox::test::SimulatedNode::ToxPtr> toxes_;
+    Tox *relay_ = nullptr;
+};
+
+TEST_F(GroupOverRelay, PeersConnectRightAfterTheHandshake)
+{
+    Tox *alice = create_tox(false);
+    Tox *bob = create_tox(false);
+    tox_group_new(
+        alice, TOX_GROUP_PRIVACY_STATE_PUBLIC, kName, sizeof(kName), kName, sizeof(kName), nullptr);
+    uint8_t chat_id[TOX_GROUP_CHAT_ID_SIZE];
+    ASSERT_TRUE(tox_group_get_chat_id(alice, 0, chat_id, nullptr));
+    tox_group_join(bob, chat_id, kName, sizeof(kName), nullptr, 0, nullptr);
+
+    ASSERT_TRUE(
+        run_until([&]() { return conn(bob, 1) != nullptr && conn(bob, 1)->handshaked; }, 120000));
+    EXPECT_TRUE(run_until(
+        [&]() {
+            const GC_Connection *gconn = conn(bob, 1);
+            return gconn != nullptr && gconn->confirmed;
+        },
+        1000));
+}
+
 }  // namespace
