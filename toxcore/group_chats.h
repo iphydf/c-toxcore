@@ -609,7 +609,7 @@ bool gc_disconnect_from_group(const GC_Session *_Nonnull c, GC_Chat *_Nonnull ch
  *
  * Returns 0 on success.
  * Returns -1 if the group handler object or chat object is null.
- * Returns -2 if the Messenger friend connection fails to initialize.
+ * Returns -2 if the TCP connections or the Messenger friend connection fail to initialize.
  */
 int gc_rejoin_group(GC_Session *_Nonnull c, GC_Chat *_Nonnull chat, const uint8_t *_Nullable passwd, uint16_t passwd_len);
 /** @brief Joins a group using the invite data received in a friend's group invite.
