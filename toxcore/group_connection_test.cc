@@ -395,19 +395,42 @@ TEST_F(GroupConnection, HandlesPacketsBeforeItHasMessageArrays)
     EXPECT_EQ(gcc_handle_packet_fragment(
                   &session, chat_.get(), 0, &gconn_, nullptr, 0, GP_FRAGMENT, 1, nullptr),
         -1);
-    EXPECT_EQ(gcc_handle_received_message(
-                  log_, mem_, mono_time_, &gconn_, nullptr, 0, GP_BROADCAST, 1, false),
+    EXPECT_EQ(
+        gcc_handle_received_message(log_, mem_, mono_time_, &gconn_, nullptr, 0, GP_BROADCAST, 1),
         2);
 
     EXPECT_EQ(gconn_.send_array, nullptr);
     EXPECT_EQ(gconn_.recv_array, nullptr);
 }
 
+TEST_F(GroupConnection, NeedsANewPacketToTrustAnAddress)
+{
+    const auto address = [](std::uint32_t ip) {
+        IP_Port ip_port{};
+        ip_port.ip.type = IP_TYPE_V4;
+        ip_port.ip.value.v4.uint32 = net_htonl(ip);
+        ip_port.port = net_htons(33445);
+        return ip_port;
+    };
+    const IP_Port peer = address(0x0a000001);
+    const IP_Port attacker = address(0x0a000002);
+
+    // Someone sends us copies of an old packet. We must not stop using TCP relays.
+    EXPECT_FALSE(gcc_set_direct_source(mono_time_, &gconn_, &attacker, false));
+    EXPECT_FALSE(gcc_set_direct_source(mono_time_, &gconn_, &attacker, false));
+    EXPECT_FALSE(gcc_conn_is_direct(mono_time_, &gconn_));
+
+    EXPECT_TRUE(gcc_set_direct_source(mono_time_, &gconn_, &peer, true));
+    EXPECT_TRUE(gcc_conn_is_direct(mono_time_, &gconn_));
+    EXPECT_FALSE(gcc_set_direct_source(mono_time_, &gconn_, &attacker, false));
+    EXPECT_TRUE(ipport_equal(&gconn_.addr.ip_port, &peer));
+}
+
 TEST_F(GroupConnection, StoresAMessageThatCameTooEarly)
 {
     const std::uint8_t data[1] = {0};
     EXPECT_EQ(gcc_handle_received_message(
-                  log_, mem_, mono_time_, &gconn_, data, sizeof(data), GP_BROADCAST, 2, false),
+                  log_, mem_, mono_time_, &gconn_, data, sizeof(data), GP_BROADCAST, 2),
         1);
     ASSERT_NE(gconn_.recv_array, nullptr);
     EXPECT_EQ(gconn_.recv_array[gcc_get_array_index(2)].message_id, 2);

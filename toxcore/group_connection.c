@@ -319,8 +319,9 @@ bool gcc_ip_port_is_set(const GC_Connection *gconn)
 
 void gcc_set_ip_port(GC_Connection *gconn, const IP_Port *ipp)
 {
-    if (ipp != nullptr && ipport_isset(ipp)) {
+    if (ipp != nullptr && ipport_isset(ipp) && !ipport_equal(&gconn->addr.ip_port, ipp)) {
         gconn->addr.ip_port = *ipp;
+        gconn->addr_confirmed = false;
     }
 }
 
@@ -507,13 +508,8 @@ int gcc_handle_packet_fragment(const GC_Session *c, GC_Chat *chat, uint32_t peer
 }
 
 int gcc_handle_received_message(const Logger *log, const Memory *mem, const Mono_Time *mono_time, GC_Connection *gconn,
-                                const uint8_t *data, uint16_t length, uint8_t packet_type, uint64_t message_id,
-                                bool direct_conn)
+                                const uint8_t *data, uint16_t length, uint8_t packet_type, uint64_t message_id)
 {
-    if (direct_conn) {
-        gconn->last_received_direct_time = mono_time_get(mono_time);
-    }
-
     /* Appears to be a duplicate packet so we discard it */
     if (message_id < gconn->received_message_id + 1) {
         return 0;
@@ -733,6 +729,27 @@ bool gcc_make_session_shared_key(GC_Connection *gconn, const uint8_t *sender_pk)
 bool gcc_conn_is_direct(const Mono_Time *mono_time, const GC_Connection *gconn)
 {
     return GCC_UDP_DIRECT_TIMEOUT + gconn->last_received_direct_time > mono_time_get(mono_time);
+}
+
+bool gcc_set_direct_source(const Mono_Time *mono_time, GC_Connection *gconn, const IP_Port *source, bool is_new)
+{
+    if (!ipport_equal(&gconn->addr.ip_port, source)) {
+        if (gcc_conn_is_direct(mono_time, gconn)) {
+            // Keep the address that works.
+            return false;
+        }
+
+        gcc_set_ip_port(gconn, source);
+    }
+
+    const bool was_confirmed = gconn->addr_confirmed;
+    gconn->addr_confirmed = was_confirmed || is_new;
+
+    if (gconn->addr_confirmed) {
+        gconn->last_received_direct_time = mono_time_get(mono_time);
+    }
+
+    return gconn->addr_confirmed && !was_confirmed;
 }
 
 bool gcc_conn_should_try_direct(const Mono_Time *mono_time, const GC_Connection *gconn)
