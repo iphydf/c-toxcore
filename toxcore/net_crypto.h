@@ -144,7 +144,6 @@ typedef enum Packet_Id {
  * at the dT defined in net_crypto.c
  */
 #define CONGESTION_QUEUE_ARRAY_SIZE 12
-#define CONGESTION_LAST_SENT_ARRAY_SIZE (CONGESTION_QUEUE_ARRAY_SIZE * 2)
 
 /** Default connection ping in ms. */
 #define DEFAULT_PING_CONNECTION 1000
@@ -294,7 +293,7 @@ int cryptpacket_received(const Net_Crypto *_Nonnull c, int crypt_connection_id, 
  *
  * The first byte of data must be in the PACKET_ID_RANGE_LOSSY.
  */
-int send_lossy_cryptpacket(const Net_Crypto *_Nonnull c, int crypt_connection_id, const uint8_t *_Nonnull data, uint16_t length);
+int send_lossy_cryptpacket(Net_Crypto *_Nonnull c, int crypt_connection_id, const uint8_t *_Nonnull data, uint16_t length);
 
 /** @brief Add a tcp relay, associating it to a crypt_connection_id.
  *

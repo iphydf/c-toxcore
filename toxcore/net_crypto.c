@@ -30,6 +30,7 @@
 
 typedef struct Packet_Data {
     uint64_t sent_time;
+    bool     was_requested;  // whether the peer asked for it again. We don't know which copy arrives.
     uint16_t length;
     uint8_t data[MAX_CRYPTO_DATA_SIZE];
 } Packet_Data;
@@ -112,14 +113,16 @@ typedef struct Crypto_Connection {
     uint64_t last_packets_left_requested_set;
     double last_packets_left_requested_rem;
 
-    uint32_t last_sendqueue_size[CONGESTION_QUEUE_ARRAY_SIZE];
-    uint32_t last_sendqueue_counter;
-    long signed int last_num_packets_sent[CONGESTION_LAST_SENT_ARRAY_SIZE];
-    long signed int last_num_packets_resent[CONGESTION_LAST_SENT_ARRAY_SIZE];
-    uint32_t packets_sent;
-    uint32_t packets_resent;
+    uint32_t packets_confirmed;  // lossless packets that the peer has received
+    uint32_t packets_unconfirmed;  // lossless packets that are still on their way
+    uint32_t last_packets_confirmed[CONGESTION_QUEUE_ARRAY_SIZE];
+    uint64_t last_packets_confirmed_time[CONGESTION_QUEUE_ARRAY_SIZE];
+    uint32_t last_packets_confirmed_index;
+    bool send_rate_unknown;  // true until we find out how fast we can send
     uint64_t last_congestion_event;
-    uint64_t rtt_time;
+    uint64_t rtt_time;  // the shortest round trip time
+    uint64_t average_rtt_time;  // 0 if we don't know it yet
+    bool was_direct;  // whether we sent packets directly to the peer
 
     /* TCP_connection connection_number */
     unsigned int connection_number_tcp;
@@ -161,6 +164,8 @@ struct Net_Crypto {
 
     /* The current optimal sleep time */
     uint32_t current_sleep_time;
+
+    uint64_t last_lossy_sent;  // the last time we sent sound or video, in ms
 
     BS_List ip_port_list;
 
@@ -600,6 +605,13 @@ static Crypto_Connection *_Nullable get_crypto_connection(const Net_Crypto *_Non
     return &c->crypto_connections[crypt_connection_id];
 }
 
+/** @brief Forget how long packets take, because they now go another way. */
+static void reset_rtt(Crypto_Connection *_Nonnull conn)
+{
+    conn->rtt_time = DEFAULT_PING_CONNECTION;
+    conn->average_rtt_time = 0;
+}
+
 /** @brief Associate an ip_port to a connection.
  *
  * @retval -1 on failure.
@@ -622,6 +634,7 @@ static int add_ip_port_connection(Net_Crypto *_Nonnull c, int crypt_connection_i
 
             bs_list_remove(&c->ip_port_list, (uint8_t *)&conn->ip_portv4, crypt_connection_id);
             conn->ip_portv4 = *ip_port;
+            reset_rtt(conn);
             return 0;
         }
     } else if (ip_port->ip.type == IP_TYPE_V6) {
@@ -632,6 +645,7 @@ static int add_ip_port_connection(Net_Crypto *_Nonnull c, int crypt_connection_i
 
             bs_list_remove(&c->ip_port_list, (uint8_t *)&conn->ip_portv6, crypt_connection_id);
             conn->ip_portv6 = *ip_port;
+            reset_rtt(conn);
             return 0;
         }
     }
@@ -875,7 +889,7 @@ static int64_t read_data_beg_buffer(const Memory *_Nonnull mem, Packets_Array *_
  * @retval -1 on failure.
  * @retval 0 on success
  */
-static int clear_buffer_until(const Memory *_Nonnull mem, Packets_Array *_Nonnull array, uint32_t number)
+static int clear_buffer_until(const Memory *_Nonnull mem, Packets_Array *_Nonnull array, uint32_t number, uint32_t *_Nonnull num_deleted)
 {
     const uint32_t num_spots = num_packets_array(array);
 
@@ -891,6 +905,7 @@ static int clear_buffer_until(const Memory *_Nonnull mem, Packets_Array *_Nonnul
         if (array->buffer[num] != nullptr) {
             mem_delete(mem, array->buffer[num]);
             array->buffer[num] = nullptr;
+            ++*num_deleted;
         }
     }
 
@@ -995,7 +1010,7 @@ static int generate_request_packet(uint8_t *_Nonnull data, uint16_t length, cons
  * @return number of requested packets on success.
  */
 static int handle_request_packet(const Memory *_Nonnull mem, const Mono_Time *_Nonnull mono_time, Packets_Array *_Nonnull send_array, const uint8_t *_Nonnull data, uint16_t length,
-                                 uint64_t *_Nonnull latest_send_time, uint64_t rtt_time)
+                                 uint64_t *_Nonnull latest_send_time, uint64_t rtt_time, uint32_t *_Nonnull num_deleted)
 {
     if (length == 0) {
         return -1;
@@ -1031,6 +1046,7 @@ static int handle_request_packet(const Memory *_Nonnull mem, const Mono_Time *_N
 
                 if ((sent_time + rtt_time) < temp_time) {
                     send_array->buffer[num]->sent_time = 0;
+                    send_array->buffer[num]->was_requested = true;
                 }
             }
 
@@ -1040,10 +1056,13 @@ static int handle_request_packet(const Memory *_Nonnull mem, const Mono_Time *_N
             ++requested;
         } else {
             if (send_array->buffer[num] != nullptr) {
-                l_sent_time = max_u64(l_sent_time, send_array->buffer[num]->sent_time);
+                if (!send_array->buffer[num]->was_requested) {
+                    l_sent_time = max_u64(l_sent_time, send_array->buffer[num]->sent_time);
+                }
 
                 mem_delete(mem, send_array->buffer[num]);
                 send_array->buffer[num] = nullptr;
+                ++*num_deleted;
             }
         }
 
@@ -1191,6 +1210,7 @@ static int64_t send_lossless_packet(const Net_Crypto *_Nonnull c, int crypt_conn
 
     Packet_Data dt;
     dt.sent_time = 0;
+    dt.was_requested = false;
     dt.length = length;
     memcpy(dt.data, data, length);
     const int64_t packet_num = add_data_end_of_buffer(c->log, c->mem, &conn->send_array, &dt);
@@ -1198,6 +1218,8 @@ static int64_t send_lossless_packet(const Net_Crypto *_Nonnull c, int crypt_conn
     if (packet_num == -1) {
         return -1;
     }
+
+    ++conn->packets_unconfirmed;
 
     if (!congestion_control && conn->maximum_speed_reached) {
         return packet_num;
@@ -1502,6 +1524,13 @@ static void connection_kill(Net_Crypto *_Nonnull c, int crypt_connection_id, voi
     crypto_kill(c, crypt_connection_id);
 }
 
+/** @brief Count packets that the peer received. */
+static void confirm_packets(Crypto_Connection *_Nonnull conn, uint32_t num_packets)
+{
+    conn->packets_confirmed += num_packets;
+    conn->packets_unconfirmed -= num_packets;
+}
+
 /** @brief Handle a received data packet.
  *
  * @retval -1 on failure.
@@ -1540,12 +1569,16 @@ static int handle_data_packet_core(Net_Crypto *_Nonnull c, int crypt_connection_
         Packet_Data *packet_time;
 
         if (get_data_pointer(&conn->send_array, &packet_time, conn->send_array.buffer_start) == 1) {
-            rtt_calc_time = packet_time->sent_time;
+            rtt_calc_time = packet_time->was_requested ? 0 : packet_time->sent_time;
         }
 
-        if (clear_buffer_until(c->mem, &conn->send_array, buffer_start) != 0) {
+        uint32_t num_confirmed = 0;
+
+        if (clear_buffer_until(c->mem, &conn->send_array, buffer_start, &num_confirmed) != 0) {
             return -1;
         }
+
+        confirm_packets(conn, num_confirmed);
     }
 
     const uint8_t *real_data = data + (sizeof(uint32_t) * 2);
@@ -1580,12 +1613,16 @@ static int handle_data_packet_core(Net_Crypto *_Nonnull c, int crypt_connection_
         uint64_t rtt_time;
 
         if (udp) {
-            rtt_time = conn->rtt_time;
+            // Packets may wait in a router. Then they need longer than the shortest round trip time.
+            rtt_time = max_u64(conn->rtt_time, conn->average_rtt_time);
         } else {
             rtt_time = DEFAULT_TCP_PING_CONNECTION;
         }
 
-        const int requested = handle_request_packet(c->mem, c->mono_time, &conn->send_array, real_data, real_length, &rtt_calc_time, rtt_time);
+        uint32_t num_confirmed = 0;
+        const int requested = handle_request_packet(c->mem, c->mono_time, &conn->send_array, real_data, real_length, &rtt_calc_time, rtt_time,
+                              &num_confirmed);
+        confirm_packets(conn, num_confirmed);
 
         if (requested == -1) {
             return -1;
@@ -1644,6 +1681,8 @@ static int handle_data_packet_core(Net_Crypto *_Nonnull c, int crypt_connection_
         if (rtt_time < conn->rtt_time) {
             conn->rtt_time = rtt_time;
         }
+
+        conn->average_rtt_time = conn->average_rtt_time == 0 ? rtt_time : (conn->average_rtt_time * 7 + rtt_time) / 8;
     }
 
     return 0;
@@ -2067,7 +2106,7 @@ int accept_crypto_connection(Net_Crypto *c, const New_Connection *n_c)
     conn->packet_send_rate = CRYPTO_PACKET_MIN_RATE;
     conn->packet_send_rate_requested = CRYPTO_PACKET_MIN_RATE;
     conn->packets_left = CRYPTO_MIN_QUEUE_LENGTH;
-    conn->rtt_time = DEFAULT_PING_CONNECTION;
+    reset_rtt(conn);
     crypto_connection_add_source(c, crypt_connection_id, &n_c->source);
     return crypt_connection_id;
 }
@@ -2109,7 +2148,7 @@ int new_crypto_connection(Net_Crypto *c, const uint8_t *real_public_key, const u
     conn->packet_send_rate = CRYPTO_PACKET_MIN_RATE;
     conn->packet_send_rate_requested = CRYPTO_PACKET_MIN_RATE;
     conn->packets_left = CRYPTO_MIN_QUEUE_LENGTH;
-    conn->rtt_time = DEFAULT_PING_CONNECTION;
+    reset_rtt(conn);
     memcpy(conn->dht_public_key, dht_public_key, CRYPTO_PUBLIC_KEY_SIZE);
 
     conn->cookie_request_number = random_u64(c->rng);
@@ -2507,11 +2546,94 @@ static int udp_handle_packet(void *_Nonnull object, const IP_Port *_Nonnull sour
 #define CONGESTION_EVENT_TIMEOUT 1000
 
 /**
- * If the send queue is SEND_QUEUE_RATIO times larger than the
- * calculated link speed the packet send speed will be reduced
- * by a value depending on this number.
+ * How many seconds our packets may wait in routers. If they wait for longer, we
+ * send more slowly.
  */
-#define SEND_QUEUE_RATIO 2.0
+#define MAX_SEND_QUEUE_TIME 0.4
+
+/**
+ * The same during calls. Sound and video can't wait behind a file, no matter
+ * which friend gets it.
+ */
+#define MAX_SEND_QUEUE_TIME_CALL 0.1
+
+/** Send at least this many packets before we slow down during calls. */
+#define MIN_QUEUE_LENGTH_CALL 8
+
+/** How long we think that we're still in a call without sending anything (in ms). */
+#define CALL_TIMEOUT 1000
+
+static double max_double(double a, double b)
+{
+    return a > b ? a : b;
+}
+
+/** @brief Return how many packets per second the peer receives.
+ *
+ * We can't use the number of packets we sent. When many of them get lost, we'd
+ * send even more.
+ */
+static double update_packets_confirmed_rate(Crypto_Connection *_Nonnull conn, uint64_t temp_time)
+{
+    const uint32_t next = conn->last_packets_confirmed_index;
+    double rate = 0.0;
+
+    // Start with the oldest number and use the newest one that is old enough. If the client rarely
+    // calls us, that's the last one.
+    for (uint32_t i = 0; i < CONGESTION_QUEUE_ARRAY_SIZE; ++i) {
+        const uint32_t index = (next + i) % CONGESTION_QUEUE_ARRAY_SIZE;
+        const uint64_t last_time = conn->last_packets_confirmed_time[index];
+
+        if (last_time != 0 && last_time + CONGESTION_QUEUE_ARRAY_SIZE * PACKET_COUNTER_AVERAGE_INTERVAL <= temp_time) {
+            const uint32_t num_packets = conn->packets_confirmed - conn->last_packets_confirmed[index];
+            rate = 1000.0 * (double)num_packets / (double)(temp_time - last_time);
+        }
+    }
+
+    conn->last_packets_confirmed[next] = conn->packets_confirmed;
+    conn->last_packets_confirmed_time[next] = temp_time;
+    conn->last_packets_confirmed_index = (next + 1) % CONGESTION_QUEUE_ARRAY_SIZE;
+
+    return rate;
+}
+
+/** @brief Calculate how many packets per second we should send.
+ *
+ * We always try a bit more than the peer receives. This way we find out if the
+ * network can take more.
+ */
+static void update_packet_send_rate(Crypto_Connection *_Nonnull conn, double packets_confirmed_rate, bool in_call, uint64_t temp_time)
+{
+    const double min_speed = max_double(packets_confirmed_rate, CRYPTO_PACKET_MIN_RATE);
+
+    const double queue_time = (double)conn->packets_unconfirmed / min_speed;
+    const double rtt = (double)conn->rtt_time / 1000.0;
+    const double max_queue_time = rtt + (in_call ? MAX_SEND_QUEUE_TIME_CALL + rtt / 4 : MAX_SEND_QUEUE_TIME);
+    const uint32_t min_queue_length = in_call ? MIN_QUEUE_LENGTH_CALL : CRYPTO_MIN_QUEUE_LENGTH;
+    const bool queue_too_big = conn->packets_unconfirmed > min_queue_length && queue_time > max_queue_time;
+    const bool congestion = conn->last_congestion_event + CONGESTION_EVENT_TIMEOUT >= temp_time;
+
+    if (queue_too_big || congestion) {
+        conn->send_rate_unknown = false;
+    } else if (packets_confirmed_rate <= CRYPTO_PACKET_MIN_RATE) {
+        // We didn't have much to send lately.
+        conn->send_rate_unknown = true;
+    }
+
+    if (queue_too_big) {
+        conn->packet_send_rate = min_speed * (max_queue_time / queue_time);
+    } else if (congestion) {
+        // Leave some room for others on the same line.
+        conn->packet_send_rate = min_speed * 0.7;
+    } else if (conn->send_rate_unknown) {
+        conn->packet_send_rate = min_speed * 1.5;
+    } else {
+        conn->packet_send_rate = min_speed * 1.2;
+    }
+
+    conn->packet_send_rate = max_double(conn->packet_send_rate, CRYPTO_PACKET_MIN_RATE);
+    conn->packet_send_rate_requested = max_double(min_speed * 1.2, conn->packet_send_rate);
+}
 
 static void send_crypto_packets(Net_Crypto *_Nonnull c)
 {
@@ -2575,93 +2697,21 @@ static void send_crypto_packets(Net_Crypto *_Nonnull c)
                 conn->packet_counter = 0;
                 conn->packet_counter_set = temp_time;
 
-                const uint32_t packets_sent = conn->packets_sent;
-                conn->packets_sent = 0;
-
-                const uint32_t packets_resent = conn->packets_resent;
-                conn->packets_resent = 0;
-
-                /* conjestion control
-                 *  calculate a new value of conn->packet_send_rate based on some data
-                 */
-
-                const unsigned int pos = conn->last_sendqueue_counter % CONGESTION_QUEUE_ARRAY_SIZE;
-                conn->last_sendqueue_size[pos] = num_packets_array(&conn->send_array);
-
-                long signed int sum = 0;
-                sum = (long signed int)conn->last_sendqueue_size[pos] -
-                      (long signed int)conn->last_sendqueue_size[(pos + 1) % CONGESTION_QUEUE_ARRAY_SIZE];
-
-                const unsigned int n_p_pos = conn->last_sendqueue_counter % CONGESTION_LAST_SENT_ARRAY_SIZE;
-                conn->last_num_packets_sent[n_p_pos] = packets_sent;
-                conn->last_num_packets_resent[n_p_pos] = packets_resent;
-
-                conn->last_sendqueue_counter = (conn->last_sendqueue_counter + 1) %
-                                               (CONGESTION_QUEUE_ARRAY_SIZE * CONGESTION_LAST_SENT_ARRAY_SIZE);
+                const double packets_confirmed_rate = update_packets_confirmed_rate(conn, temp_time);
 
                 bool direct_connected = false;
                 /* return value can be ignored since the `if` above ensures the connection is established */
                 crypto_connection_status(c, i, &direct_connected, nullptr);
 
+                if (direct_connected != conn->was_direct) {
+                    conn->was_direct = direct_connected;
+                    reset_rtt(conn);
+                }
+
                 /* When switching from TCP to UDP, don't change the packet send rate for CONGESTION_EVENT_TIMEOUT ms. */
                 if (!(direct_connected && conn->last_tcp_sent + CONGESTION_EVENT_TIMEOUT > temp_time)) {
-                    long signed int total_sent = 0;
-                    long signed int total_resent = 0;
-
-                    // TODO(irungentoo): use real delay
-                    unsigned int delay = (unsigned int)(((double)conn->rtt_time / PACKET_COUNTER_AVERAGE_INTERVAL) + 0.5);
-                    const unsigned int packets_set_rem_array = CONGESTION_LAST_SENT_ARRAY_SIZE - CONGESTION_QUEUE_ARRAY_SIZE;
-
-                    if (delay > packets_set_rem_array) {
-                        delay = packets_set_rem_array;
-                    }
-
-                    for (unsigned j = 0; j < CONGESTION_QUEUE_ARRAY_SIZE; ++j) {
-                        const unsigned int ind = (j + (packets_set_rem_array  - delay) + n_p_pos) % CONGESTION_LAST_SENT_ARRAY_SIZE;
-                        total_sent += conn->last_num_packets_sent[ind];
-                        total_resent += conn->last_num_packets_resent[ind];
-                    }
-
-                    if (sum > 0) {
-                        total_sent -= sum;
-                    } else {
-                        if (total_resent > -sum) {
-                            total_resent = -sum;
-                        }
-                    }
-
-                    /* if queue is too big only allow resending packets. */
-                    const uint32_t npackets = num_packets_array(&conn->send_array);
-                    double min_speed = 1000.0 * (((double)total_sent) / ((double)CONGESTION_QUEUE_ARRAY_SIZE *
-                                                 PACKET_COUNTER_AVERAGE_INTERVAL));
-
-                    const double min_speed_request = 1000.0 * (((double)(total_sent + total_resent)) / (
-                                                         (double)CONGESTION_QUEUE_ARRAY_SIZE * PACKET_COUNTER_AVERAGE_INTERVAL));
-
-                    if (min_speed < CRYPTO_PACKET_MIN_RATE) {
-                        min_speed = CRYPTO_PACKET_MIN_RATE;
-                    }
-
-                    const double send_array_ratio = (double)npackets / min_speed;
-
-                    // TODO(irungentoo): Improve formula?
-                    if (send_array_ratio > SEND_QUEUE_RATIO && CRYPTO_MIN_QUEUE_LENGTH < npackets) {
-                        conn->packet_send_rate = min_speed * (1.0 / (send_array_ratio / SEND_QUEUE_RATIO));
-                    } else if (conn->last_congestion_event + CONGESTION_EVENT_TIMEOUT < temp_time) {
-                        conn->packet_send_rate = min_speed * 1.2;
-                    } else {
-                        conn->packet_send_rate = min_speed * 0.9;
-                    }
-
-                    conn->packet_send_rate_requested = min_speed_request * 1.2;
-
-                    if (conn->packet_send_rate < CRYPTO_PACKET_MIN_RATE) {
-                        conn->packet_send_rate = CRYPTO_PACKET_MIN_RATE;
-                    }
-
-                    if (conn->packet_send_rate_requested < conn->packet_send_rate) {
-                        conn->packet_send_rate_requested = conn->packet_send_rate;
-                    }
+                    const bool in_call = c->last_lossy_sent != 0 && c->last_lossy_sent + CALL_TIMEOUT > temp_time;
+                    update_packet_send_rate(conn, packets_confirmed_rate, in_call, temp_time);
                 }
             }
 
@@ -2709,9 +2759,8 @@ static void send_crypto_packets(Net_Crypto *_Nonnull c)
 
             const int ret = send_requested_packets(c, i, conn->packets_left_requested);
 
-            if (ret != -1) {
+            if (ret > 0) {
                 conn->packets_left_requested -= ret;
-                conn->packets_resent += ret;
 
                 if ((unsigned int)ret < conn->packets_left) {
                     conn->packets_left -= ret;
@@ -2829,7 +2878,6 @@ int64_t write_cryptpacket(const Net_Crypto *c, int crypt_connection_id, const ui
     if (congestion_control) {
         --conn->packets_left;
         --conn->packets_left_requested;
-        ++conn->packets_sent;
     }
 
     return ret;
@@ -2874,7 +2922,7 @@ int cryptpacket_received(const Net_Crypto *c, int crypt_connection_id, uint32_t 
  *
  * The first byte of data must be in the PACKET_ID_RANGE_LOSSY.
  */
-int send_lossy_cryptpacket(const Net_Crypto *c, int crypt_connection_id, const uint8_t *data, uint16_t length)
+int send_lossy_cryptpacket(Net_Crypto *c, int crypt_connection_id, const uint8_t *data, uint16_t length)
 {
     if (length == 0 || length > MAX_CRYPTO_DATA_SIZE) {
         return -1;
@@ -2892,6 +2940,7 @@ int send_lossy_cryptpacket(const Net_Crypto *c, int crypt_connection_id, const u
         const uint32_t buffer_start = conn->recv_array.buffer_start;
         const uint32_t buffer_end = conn->send_array.buffer_end;
         ret = send_data_packet_helper(c, crypt_connection_id, buffer_start, buffer_end, data, length);
+        c->last_lossy_sent = current_time_monotonic(c->mono_time);
     }
 
     return ret;
