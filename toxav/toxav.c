@@ -30,8 +30,10 @@ static_assert(RTP_MAX_PACKET_SIZE == TOX_MAX_CUSTOM_PACKET_SIZE, "ToxAV and toxc
 
 #define VIDEO_SEND_X_KEYFRAMES_FIRST 7 // force the first n frames to be keyframes!
 
-// iteration interval that is used when no call is active
+// iteration interval that is used when no call is active.
 #define IDLE_ITERATION_INTERVAL_MS 1000
+// iteration interval during a call. Sound and video can start at any time.
+#define CALL_ITERATION_INTERVAL_MS 20
 
 typedef struct ToxAVCall ToxAVCall;
 
@@ -517,7 +519,7 @@ static void iterate_common(ToxAV *_Nonnull av, bool audio)
 
     const Mono_Time *mono_time = av->toxav_mono_time;
     const uint64_t start = current_time_monotonic(mono_time);
-    int32_t frame_time = IDLE_ITERATION_INTERVAL_MS;
+    int32_t frame_time = CALL_ITERATION_INTERVAL_MS;
 
     for (ToxAVCall *i = av->calls; i != nullptr; i = i->next) {
         pthread_mutex_lock(i->toxav_call_mutex);

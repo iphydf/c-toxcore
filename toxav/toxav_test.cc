@@ -124,4 +124,42 @@ TEST(ToxAV, EndsRingingCallsWhileAnotherThreadIterates)
     EXPECT_EQ(ends, 100);
 }
 
+// Otherwise, the sound comes late when the friend answers.
+TEST(ToxAV, IteratesOftenWhileACallIsRinging)
+{
+    tox::test::Simulation sim{1};
+    const auto alice_node = sim.create_node();
+    const auto bob_node = sim.create_node();
+    const auto alice = alice_node->create_tox();
+    const auto bob = bob_node->create_tox();
+    ASSERT_TRUE(tox::test::connect_friends(sim, *alice_node, alice.get(), *bob_node, bob.get()));
+    const std::unique_ptr<ToxAV, decltype(&toxav_kill)> alice_av(
+        toxav_new(alice.get(), nullptr), toxav_kill);
+    const std::unique_ptr<ToxAV, decltype(&toxav_kill)> bob_av(
+        toxav_new(bob.get(), nullptr), toxav_kill);
+    EXPECT_EQ(toxav_iteration_interval(alice_av.get()), 1000);
+
+    bool is_ringing = false;
+    toxav_callback_call(
+        bob_av.get(),
+        [](ToxAV *, std::uint32_t, bool, bool, void *user_data) {
+            *static_cast<bool *>(user_data) = true;
+        },
+        &is_ringing);
+    ASSERT_TRUE(toxav_call(alice_av.get(), 0, 48, 0, nullptr));
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), nullptr);
+            tox_iterate(bob.get(), nullptr);
+            return is_ringing;
+        },
+        5000);
+    ASSERT_TRUE(is_ringing);
+
+    for (ToxAV *av : {alice_av.get(), bob_av.get()}) {
+        toxav_iterate(av);
+        EXPECT_LE(toxav_iteration_interval(av), 20);
+    }
+}
+
 }  // namespace
