@@ -1638,6 +1638,101 @@ TEST_F(GroupAnnouncement, DoesNotTellNodesWhoWeAre)
     EXPECT_EQ(data_requests, 0);
 }
 
+// Give Bob a different port for every destination.
+TEST(GroupNetwork, StaysConnectedToAPeerWithADifferentPortForEveryone)
+{
+    tox::test::Simulation sim{1};
+
+    std::unique_ptr<Tox_Options, decltype(&tox_options_free)> opts(
+        tox_options_new(nullptr), tox_options_free);
+    tox_options_set_ipv6_enabled(opts.get(), false);
+    tox_options_set_local_discovery_enabled(opts.get(), false);
+
+    // The filter still needs it when we kill the clients.
+    bool lose_packets = false;
+    std::vector<std::unique_ptr<tox::test::SimulatedNode>> nodes;
+    std::vector<tox::test::SimulatedNode::ToxPtr> toxes;
+    for (int i = 0; i < 4; ++i) {
+        nodes.push_back(sim.create_node());
+        toxes.push_back(nodes.back()->create_tox(opts.get()));
+        ASSERT_NE(toxes.back(), nullptr);
+    }
+    Tox *alice = toxes[2].get();
+    Tox *bob = toxes[3].get();
+    const IP alice_ip = nodes[2]->ip;
+    const IP bob_ip = nodes[3]->ip;
+    const uint16_t bob_port = net_htons(tox_self_get_udp_port(bob, nullptr));
+
+    sim.net().add_filter([alice_ip, bob_ip, bob_port, &lose_packets](tox::test::Packet &p) {
+        const auto port_for = [](const IP &ip) {
+            return net_htons(40000 + (net_ntohl(ip.value.v4.uint32) & 0xff));
+        };
+        if (ip_equal(&p.from.ip, &bob_ip)) {
+            p.from.port = port_for(p.to.ip);
+        }
+        if (ip_equal(&p.to.ip, &bob_ip)) {
+            if (p.to.port != port_for(p.from.ip)
+                || (lose_packets && ip_equal(&p.from.ip, &alice_ip))) {
+                return false;
+            }
+            p.to.port = bob_port;
+        }
+        return true;
+    });
+
+    uint8_t dht_id[TOX_PUBLIC_KEY_SIZE];
+    tox_self_get_dht_id(toxes[0].get(), dht_id);
+    char ip[TOX_INET_ADDRSTRLEN];
+    ip_parse_addr(&nodes[0]->ip, ip, sizeof(ip));
+    const uint16_t port = tox_self_get_udp_port(toxes[0].get(), nullptr);
+    for (const auto &tox : toxes) {
+        ASSERT_TRUE(tox_bootstrap(tox.get(), ip, port, dht_id, nullptr));
+    }
+
+    int joins = 0;
+    int exits = 0;
+    for (Tox *tox : {alice, bob}) {
+        tox_callback_group_peer_join(tox, [](Tox *, uint32_t, uint32_t, void *user_data) {
+            ++static_cast<std::pair<int *, int *> *>(user_data)->first[0];
+        });
+        tox_callback_group_peer_exit(tox,
+            [](Tox *, uint32_t, uint32_t, Tox_Group_Exit_Type, const uint8_t *, size_t,
+                const uint8_t *, size_t, void *user_data) {
+                ++static_cast<std::pair<int *, int *> *>(user_data)->second[0];
+            });
+    }
+    std::pair<int *, int *> counts{&joins, &exits};
+    const auto run_until = [&](const std::function<bool()> &condition, uint64_t timeout_ms) {
+        sim.run_until(
+            [&]() {
+                for (const auto &tox : toxes) {
+                    tox_iterate(tox.get(), &counts);
+                }
+                return condition();
+            },
+            timeout_ms);
+    };
+
+    run_until([]() { return false; }, 20000);
+    const uint8_t name[] = "test";
+    const uint32_t group = tox_group_new(alice, TOX_GROUP_PRIVACY_STATE_PUBLIC, name,
+        sizeof(name) - 1, name, sizeof(name) - 1, nullptr);
+    uint8_t chat_id[TOX_GROUP_CHAT_ID_SIZE];
+    ASSERT_TRUE(tox_group_get_chat_id(alice, group, chat_id, nullptr));
+    ASSERT_NE(
+        tox_group_join(bob, chat_id, name, sizeof(name) - 1, nullptr, 0, nullptr), UINT32_MAX);
+    run_until([&]() { return joins == 2; }, 60000);
+    ASSERT_EQ(joins, 2);
+
+    // Bob loses a few packets. He then tells Alice the port that other nodes see.
+    run_until([]() { return false; }, (GC_SEND_IP_PORT_INTERVAL + 10) * 1000);
+    lose_packets = true;
+    run_until([]() { return false; }, 30000);
+    lose_packets = false;
+    run_until([]() { return false; }, 2 * GC_CONFIRMED_PEER_TIMEOUT * 1000);
+    EXPECT_EQ(exits, 0);
+}
+
 // The peers accept each other at about the same time, after they first ping the founder.
 TEST(GroupNetwork, PeersThatJoinTogetherConnectWithoutATimeout)
 {

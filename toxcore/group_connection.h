@@ -43,8 +43,7 @@ void gcc_mark_for_deletion(GC_Connection *_Nonnull gconn, TCP_Connections *_Nonn
  * Return -1 on failure
  */
 int gcc_handle_received_message(const Logger *_Nonnull log, const Memory *_Nonnull mem, const Mono_Time *_Nonnull mono_time, GC_Connection *_Nonnull gconn,
-                                const uint8_t *_Nullable data, uint16_t length, uint8_t packet_type, uint64_t message_id,
-                                bool direct_conn);
+                                const uint8_t *_Nullable data, uint16_t length, uint8_t packet_type, uint64_t message_id);
 /** @brief Handles a packet fragment.
  *
  * If the fragment is incomplete, it gets stored in the recv
@@ -126,6 +125,18 @@ void gcc_resend_packets(const GC_Chat *_Nonnull chat, GC_Connection *_Nonnull gc
  * @return True on success.
  */
 bool gcc_make_session_shared_key(GC_Connection *_Nonnull gconn, const uint8_t *_Nonnull sender_pk);
+
+/** @brief Handle the source address of a valid packet that didn't come from a TCP relay.
+ *
+ * We send our packets to this address. The peer can't tell us the right one if its router uses
+ * another port for each destination.
+ *
+ * @param is_new False if it may be a copy of an old packet. Anyone can send us one. We try the
+ *   address, but don't stop using TCP relays.
+ *
+ * @retval true if we didn't know before that this address works.
+ */
+bool gcc_set_direct_source(const Mono_Time *_Nonnull mono_time, GC_Connection *_Nonnull gconn, const IP_Port *_Nonnull source, bool is_new);
 
 /** @brief Return true if we have a direct connection with `gconn`. */
 bool gcc_conn_is_direct(const Mono_Time *_Nonnull mono_time, const GC_Connection *_Nonnull gconn);
