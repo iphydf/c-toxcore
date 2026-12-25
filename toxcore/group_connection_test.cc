@@ -7,7 +7,9 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -386,6 +388,73 @@ TEST_F(GroupLossless, ReportsANameChangedWhileAway)
     // Alice still had him as a member.
     EXPECT_EQ(bob_joins_, 0);
 }
+
+// Parameters: Alice gets the old packet, Alice connects last, the group was public at first.
+class GroupOldHandshake : public GroupLossless,
+                          public ::testing::WithParamInterface<std::tuple<bool, bool, bool>> {
+protected:
+    void reconnect(Tox *tox, uint32_t group_number)
+    {
+        ASSERT_TRUE(tox_group_disconnect(tox, group_number, nullptr));
+        run_for(1000);
+        uint8_t chat_id[TOX_GROUP_CHAT_ID_SIZE];
+        ASSERT_TRUE(tox_group_get_chat_id(tox, group_number, chat_id, nullptr));
+        const uint8_t name[] = "name";
+        tox_group_join(tox, chat_id, name, sizeof(name) - 1, nullptr, 0, nullptr);
+        run_until([&]() { return is_connected(); }, 60000);
+        ASSERT_TRUE(is_connected());
+        run_for(5000);
+    }
+
+    void set_privacy(Tox_Group_Privacy_State state)
+    {
+        tox_group_set_privacy_state(alice_.get(), alice_group_, state, nullptr);
+        run_for(1000);
+    }
+
+    bool is_connected()
+    {
+        const GC_Connection *alice_conn = conn(alice_.get(), alice_group_);
+        const GC_Connection *bob_conn = conn(bob_.get(), bob_group_);
+        return alice_conn != nullptr && bob_conn != nullptr && alice_conn->confirmed
+            && bob_conn->confirmed;
+    }
+};
+
+// Relays can delay a request or its response. The peers may have connected again since.
+TEST_P(GroupOldHandshake, DoesNotBreakTheConnection)
+{
+    const auto [is_request, is_alice_last, was_public] = GetParam();
+    const SimulatedNode &receiver = is_request ? *alice_node_ : *bob_node_;
+    std::optional<tox::test::Packet> packet;
+    drop_ = [&](const tox::test::Packet &p) {
+        if (!packet.has_value() && is_group_packet(p, NET_PACKET_GC_HANDSHAKE, receiver)) {
+            packet = p;
+        }
+        return false;
+    };
+    if (was_public) {
+        set_privacy(TOX_GROUP_PRIVACY_STATE_PUBLIC);
+    }
+    reconnect(bob_.get(), bob_group_);
+    ASSERT_TRUE(packet.has_value());
+    set_privacy(TOX_GROUP_PRIVACY_STATE_PRIVATE);
+    if (is_alice_last) {
+        reconnect(alice_.get(), alice_group_);
+    } else {
+        reconnect(bob_.get(), bob_group_);
+    }
+
+    sim_.net().send_packet(*packet);
+    for (int i = 0; i < 10; ++i) {
+        send(std::to_string(i));
+        run_for(500);
+    }
+    EXPECT_EQ(received_.size(), 10);
+}
+
+INSTANTIATE_TEST_SUITE_P(Handshakes, GroupOldHandshake,
+    ::testing::Combine(::testing::Bool(), ::testing::Bool(), ::testing::Bool()));
 
 class GroupConnection : public ::testing::Test {
 protected:
