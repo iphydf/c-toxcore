@@ -7,6 +7,8 @@
 
 #include <cstdio>
 #include <cstring>
+#include <memory>
+#include <string>
 #include <vector>
 
 #include "TCP_common.h"
@@ -378,5 +380,129 @@ TEST_F(TCPClientTest, SendDataIntegerOverflow)
     logger_kill(server_log);
     mono_time_free(&client_node->c_memory, client_time);
 }
+
+// The test is the proxy here.
+class TCPProxyTest : public TCPClientTest {
+protected:
+    static constexpr std::uint16_t kPort = 8080;
+
+    void SetUp() override
+    {
+        listening_ = net_socket(&proxy_->c_network, IP_TYPE_V4, TOX_SOCK_STREAM, TOX_PROTO_TCP);
+        ASSERT_TRUE(set_socket_nonblock(&proxy_->c_network, listening_));
+        ASSERT_TRUE(bind_to_port(&proxy_->c_network, listening_, IP_TYPE_V4, kPort));
+        ASSERT_EQ(net_listen(&proxy_->c_network, listening_, 5), 0);
+    }
+
+    void TearDown() override
+    {
+        kill_tcp_connection(client_);
+        kill_sock(&proxy_->c_network, listening_);
+        if (sock_valid(accepted_)) {
+            kill_sock(&proxy_->c_network, accepted_);
+        }
+        mono_time_free(&node_->c_memory, time_);
+        logger_kill(log_);
+    }
+
+    void connect(TCP_Proxy_Type type, const char *relay_ip)
+    {
+        TCP_Proxy_Info proxy = {{{IP_TYPE_UNSPEC}}};
+        proxy.ip_port.ip = proxy_->node->ip;
+        proxy.ip_port.port = net_htons(kPort);
+        proxy.proxy_type = type;
+        IP_Port relay = {{IP_TYPE_UNSPEC}};
+        ASSERT_TRUE(addr_parse_ip(relay_ip, &relay.ip));
+        relay.port = net_htons(33445);
+        std::uint8_t pk[CRYPTO_PUBLIC_KEY_SIZE];
+        std::uint8_t sk[CRYPTO_SECRET_KEY_SIZE];
+        crypto_new_keypair(&node_->c_random, pk, sk);
+        client_ = new_tcp_connection(log_, &node_->c_memory, time_, &node_->c_random,
+            &node_->c_network, &relay, pk, pk, sk, &proxy, nullptr);
+        ASSERT_NE(client_, nullptr);
+    }
+
+    // Say something and get the client's answer.
+    std::string say(const std::string &answer)
+    {
+        IP_Port remote = {{IP_TYPE_UNSPEC}};
+        if (!answer.empty()) {
+            net_send(&proxy_->c_network, log_, accepted_,
+                reinterpret_cast<const std::uint8_t *>(answer.data()), answer.size(), &remote,
+                nullptr);
+        }
+        std::string received;
+        for (int i = 0; i < 20; ++i) {
+            env.advance_time(10);
+            do_tcp_connection(log_, time_, client_, nullptr);
+            if (!sock_valid(accepted_)) {
+                accepted_ = net_accept(&proxy_->c_network, listening_);
+                continue;
+            }
+            std::uint8_t buf[1024];
+            const int len
+                = net_recv(&proxy_->c_network, log_, accepted_, buf, sizeof(buf), &remote);
+            if (len > 0) {
+                received.append(reinterpret_cast<const char *>(buf), len);
+            }
+        }
+        return received;
+    }
+
+    std::unique_ptr<ScopedToxSystem> proxy_ = env.create_node(kPort);
+    std::unique_ptr<ScopedToxSystem> node_ = env.create_node(0);
+    Logger *log_ = logger_new(&node_->c_memory);
+    Mono_Time *time_ = create_mono_time(&node_->c_memory);
+    Socket listening_ = net_invalid_socket();
+    Socket accepted_ = net_invalid_socket();
+    TCP_Client_Connection *client_ = nullptr;
+};
+
+TEST_F(TCPProxyTest, SendsAnHttpRequest)
+{
+    connect(TCP_PROXY_HTTP, "1.2.3.4");
+    EXPECT_EQ(say(""), "CONNECT 1.2.3.4:33445 HTTP/1.1\r\nHost: 1.2.3.4:33445\r\n\r\n");
+    EXPECT_EQ(say("HTTP/1.1 200 OK\r\n\r\n").size(), TCP_CLIENT_HANDSHAKE_SIZE);
+}
+
+TEST_F(TCPProxyTest, SendsAnHttpRequestForAnIPv6Relay)
+{
+    connect(TCP_PROXY_HTTP, "2001:db8::1");
+    EXPECT_EQ(say(""), "CONNECT [2001:db8::1]:33445 HTTP/1.1\r\nHost: [2001:db8::1]:33445\r\n\r\n");
+}
+
+TEST_F(TCPProxyTest, WaitsForTheWholeHttpAnswer)
+{
+    connect(TCP_PROXY_HTTP, "1.2.3.4");
+    say("");
+    EXPECT_EQ(say("HTTP/1.0 200 Connection established\r\nProxy-"), "");
+    EXPECT_EQ(say("agent: test\r\n\r\n").size(), TCP_CLIENT_HANDSHAKE_SIZE);
+}
+
+TEST_F(TCPProxyTest, GivesUpIfTheHttpProxyRefuses)
+{
+    connect(TCP_PROXY_HTTP, "1.2.3.4");
+    say("");
+    EXPECT_EQ(say("HTTP/1.1 403 Forbidden\r\n\r\n"), "");
+    EXPECT_EQ(tcp_con_status(client_), TCP_CLIENT_DISCONNECTED);
+}
+
+class TCPSocks5Test : public TCPProxyTest, public ::testing::WithParamInterface<std::string> { };
+
+// The type and address in the answer can be anything. Some proxies always send an IPv4 address.
+TEST_P(TCPSocks5Test, UnderstandsTheAnswer)
+{
+    connect(TCP_PROXY_SOCKS5, "2001:db8::1");
+    EXPECT_EQ(say(""), std::string("\x05\x01\x00", 3));
+    const std::string request("\x05\x01\x00\x04\x20\x01\x0d\xb8", 8);
+    EXPECT_EQ(say(std::string("\x05\x00", 2)).substr(0, request.size()), request);
+    const std::string port(2, '\0');
+    EXPECT_EQ(
+        say(std::string("\x05\x00\x00", 3) + GetParam() + port).size(), TCP_CLIENT_HANDSHAKE_SIZE);
+}
+
+INSTANTIATE_TEST_SUITE_P(Addresses, TCPSocks5Test,
+    ::testing::Values('\x01' + std::string(4, '\0'), '\x04' + std::string(16, '\0'),
+        std::string("\x03\x04name")));
 
 }  // namespace
