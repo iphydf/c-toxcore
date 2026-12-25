@@ -76,6 +76,9 @@ typedef struct Crypto_Connection {
     uint64_t direct_lastrecv_timev4; /* The Time at which we last received a direct packet in ms. */
     uint64_t direct_lastrecv_timev6;
 
+    uint64_t last_received_time; /* Time the last new lossless packet was received. */
+    uint64_t recv_progress_time; /* Time recv_array.buffer_start last advanced or a gap began. */
+
     uint64_t last_tcp_sent; /* Time the last TCP packet was sent. */
 
     Packets_Array send_array;
@@ -1566,6 +1569,9 @@ static int handle_data_packet_core(Net_Crypto *_Nonnull c, int crypt_connection_
     if (conn->status == CRYPTO_CONN_NOT_CONFIRMED) {
         clear_temp_packet(c, crypt_connection_id);
         conn->status = CRYPTO_CONN_ESTABLISHED;
+        const uint64_t now = mono_time_get(c->mono_time);
+        conn->last_received_time = now;
+        conn->recv_progress_time = now;
 
         if (conn->connection_status_callback != nullptr) {
             conn->connection_status_callback(conn->connection_status_callback_object, conn->connection_status_callback_id,
@@ -1588,15 +1594,27 @@ static int handle_data_packet_core(Net_Crypto *_Nonnull c, int crypt_connection_
             return -1;
         }
 
+        const bool was_empty = num_packets_array(&conn->recv_array) == 0;
         set_buffer_end(&conn->recv_array, num);
+
+        if (was_empty && num_packets_array(&conn->recv_array) > 0) {
+            conn->recv_progress_time = mono_time_get(c->mono_time);
+        }
     } else if (real_data[0] >= PACKET_ID_RANGE_LOSSLESS_START && real_data[0] <= PACKET_ID_RANGE_LOSSLESS_END) {
         Packet_Data dt = {0};
         dt.length = real_length;
         memcpy(dt.data, real_data, real_length);
 
+        const bool was_empty = num_packets_array(&conn->recv_array) == 0;
+
         if (add_data_to_buffer(c->mem, &conn->recv_array, num, &dt) != 0) {
             return -1;
         }
+
+        // We get each number only once. For other packets, anyone on the way could send us an old one.
+        const uint64_t now = mono_time_get(c->mono_time);
+        conn->last_received_time = now;
+        bool progressed = false;
 
         while (true) {
             const int ret = read_data_beg_buffer(c->mem, &conn->recv_array, &dt);
@@ -1604,6 +1622,9 @@ static int handle_data_packet_core(Net_Crypto *_Nonnull c, int crypt_connection_
             if (ret == -1) {
                 break;
             }
+
+            progressed = true;
+            conn->recv_progress_time = now;
 
             if (conn->connection_data_callback != nullptr) {
                 conn->connection_data_callback(conn->connection_data_callback_object, conn->connection_data_callback_id, dt.data,
@@ -1618,11 +1639,19 @@ static int handle_data_packet_core(Net_Crypto *_Nonnull c, int crypt_connection_
             }
         }
 
+        if (!progressed && was_empty && num_packets_array(&conn->recv_array) > 0) {
+            conn->recv_progress_time = now;
+        }
+
         /* Packet counter. */
         ++conn->packet_counter;
     } else if (real_data[0] >= PACKET_ID_RANGE_LOSSY_START && real_data[0] <= PACKET_ID_RANGE_LOSSY_END) {
-
+        const bool was_empty = num_packets_array(&conn->recv_array) == 0;
         set_buffer_end(&conn->recv_array, num);
+
+        if (was_empty && num_packets_array(&conn->recv_array) > 0) {
+            conn->recv_progress_time = mono_time_get(c->mono_time);
+        }
 
         if (conn->connection_lossy_data_callback != nullptr) {
             conn->connection_lossy_data_callback(conn->connection_lossy_data_callback_object,
@@ -2918,6 +2947,24 @@ int crypto_kill(Net_Crypto *c, int crypt_connection_id)
     }
 
     return ret;
+}
+
+uint64_t crypto_last_received_time(const Net_Crypto *c, int crypt_connection_id)
+{
+    const Crypto_Connection *conn = get_crypto_connection(c, crypt_connection_id);
+
+    return conn == nullptr ? 0 : conn->last_received_time;
+}
+
+uint64_t crypto_last_progress_time(const Net_Crypto *c, int crypt_connection_id)
+{
+    const Crypto_Connection *conn = get_crypto_connection(c, crypt_connection_id);
+
+    if (conn == nullptr) {
+        return 0;
+    }
+
+    return num_packets_array(&conn->recv_array) == 0 ? conn->last_received_time : conn->recv_progress_time;
 }
 
 bool crypto_connection_status(const Net_Crypto *c, int crypt_connection_id, bool *direct_connected,

@@ -28,6 +28,9 @@
 
 #define PORTS_PER_DISCOVERY 10
 
+/** If delivery stays stalled behind a missing packet for this long (in seconds), kill the connection. */
+#define FRIEND_CONNECTION_STALL_TIMEOUT 180
+
 typedef struct Friend_Conn_Callbacks {
     fc_status_cb *_Nullable status_callback;
     fc_data_cb *_Nullable data_callback;
@@ -50,7 +53,6 @@ struct Friend_Conn {
     int onion_friendnum;
     int crypt_connection_id;
 
-    uint64_t ping_lastrecv;
     uint64_t ping_lastsent;
     uint64_t share_relays_lastsent;
 
@@ -409,7 +411,6 @@ static int handle_status(void *_Nonnull object, int id, bool status, void *_Null
     if (status) {  /* Went online. */
         status_changed = true;
         friend_con->status = FRIENDCONN_STATUS_CONNECTED;
-        friend_con->ping_lastrecv = mono_time_get(fr_c->mono_time);
         friend_con->share_relays_lastsent = 0;
         onion_set_friend_online(fr_c->onion_c, friend_con->onion_friendnum, status);
 
@@ -506,7 +507,6 @@ static int handle_packet(void *_Nonnull object, int id, const uint8_t *_Nonnull 
     }
 
     if (data[0] == PACKET_ID_ALIVE) {
-        friend_con->ping_lastrecv = mono_time_get(fr_c->mono_time);
         return 0;
     }
 
@@ -1028,8 +1028,13 @@ void do_friend_connections(Friend_Connections *fr_c, void *userdata)
                     send_relays(fr_c, i);
                 }
 
-                if (was_asleep || friend_con->ping_lastrecv + FRIEND_CONNECTION_TIMEOUT < temp_time) {
-                    /* If we stopped receiving ping packets, kill it. */
+                const uint64_t last_recv = crypto_last_received_time(fr_c->net_crypto, friend_con->crypt_connection_id);
+                const uint64_t last_progress = crypto_last_progress_time(fr_c->net_crypto, friend_con->crypt_connection_id);
+
+                if (was_asleep
+                        || last_recv + FRIEND_CONNECTION_TIMEOUT < temp_time
+                        || last_progress + FRIEND_CONNECTION_STALL_TIMEOUT < temp_time) {
+                    /* If we stopped receiving packets or delivery has stalled, kill it. */
                     crypto_kill(fr_c->net_crypto, friend_con->crypt_connection_id);
                     friend_con->crypt_connection_id = -1;
                     handle_status(fr_c, i, false, userdata); /* Going offline. */
