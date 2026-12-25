@@ -65,12 +65,22 @@ public:
 
     void set_ip(const IP &ip) { ip_ = ip; }
 
+    using PacketSource = std::function<bool(std::vector<uint8_t> &data, IP_Port &from)>;
+    /**
+     * @brief Receive data from `source` when nothing else arrived.
+     *
+     * TCP sockets then connect to everyone, and accept a connection for each
+     * packet from the source.
+     */
+    void set_packet_source(PacketSource source);
+
 protected:
     NetworkUniverse &universe_;
     int type_;
     bool nonblocking_ = false;
     uint16_t local_port_ = 0;
     IP ip_;
+    PacketSource packet_source_;
     std::mutex mutex_;  // Use regular mutex (recursive_mutex not fully supported in MinGW)
 };
 
@@ -100,9 +110,6 @@ public:
     // Called by Universe to deliver a packet
     void push_packet(std::vector<uint8_t> data, IP_Port from);
 
-    using PacketSource = std::function<bool(std::vector<uint8_t> &data, IP_Port &from)>;
-    void set_packet_source(PacketSource source);
-
     using RecvObserver = std::function<void(const std::vector<uint8_t> &data, const IP_Port &from)>;
     void set_recv_observer(RecvObserver observer);
 
@@ -114,7 +121,6 @@ private:
         IP_Port from;
     };
     std::deque<PendingPacket> recv_queue_;
-    PacketSource packet_source_;
     RecvObserver recv_observer_;
 };
 
@@ -166,6 +172,7 @@ public:
 
 private:
     void close_impl();
+    void receive_from_source();
 
     State state_ = CLOSED;
     IP_Port remote_addr_;

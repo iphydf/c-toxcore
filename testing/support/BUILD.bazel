@@ -115,6 +115,20 @@ cc_test(
 )
 
 cc_test(
+    name = "fuzz_helpers_test",
+    size = "small",
+    srcs = ["fuzz_helpers_test.cc"],
+    deps = [
+        ":support",
+        "//c-toxcore/toxcore:network",
+        "//c-toxcore/toxcore:tox",
+        "//c-toxcore/toxcore:tox_options",
+        "@com_google_googletest//:gtest",
+        "@com_google_googletest//:gtest_main",
+    ],
+)
+
+cc_test(
     name = "bootstrap_scaling_test",
     size = "small",
     srcs = ["bootstrap_scaling_test.cc"],

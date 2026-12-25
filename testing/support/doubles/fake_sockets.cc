@@ -47,6 +47,12 @@ int FakeSocket::socket_nonblock(bool nonblock)
     return 0;
 }
 
+void FakeSocket::set_packet_source(PacketSource source)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    packet_source_ = std::move(source);
+}
+
 // --- FakeUdpSocket ---
 
 FakeUdpSocket::FakeUdpSocket(NetworkUniverse &universe)
@@ -233,12 +239,6 @@ void FakeUdpSocket::push_packet(std::vector<uint8_t> data, IP_Port from)
     recv_queue_.push_back({std::move(data), from});
 }
 
-void FakeUdpSocket::set_packet_source(PacketSource source)
-{
-    std::lock_guard<std::mutex> lock(mutex_);
-    packet_source_ = std::move(source);
-}
-
 void FakeUdpSocket::set_recv_observer(RecvObserver observer)
 {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -337,6 +337,12 @@ int FakeTcpSocket::connect(const IP_Port *_Nonnull addr)
     }
 
     remote_addr_ = *addr;
+
+    if (packet_source_) {
+        state_ = ESTABLISHED;
+        return 0;
+    }
+
     state_ = SYN_SENT;
 
     Packet p{};
@@ -361,6 +367,18 @@ std::unique_ptr<FakeSocket> FakeTcpSocket::accept(IP_Port *_Nullable addr)
     if (state_ != LISTEN) {
         errno = EINVAL;
         return nullptr;
+    }
+
+    if (packet_source_) {
+        std::vector<uint8_t> data;
+        IP_Port from;
+        if (packet_source_(data, from)) {
+            auto client = create_connected(universe_, from, local_port_);
+            client->set_ip(ip_);
+            client->recv_buffer_.assign(data.begin(), data.end());
+            client->packet_source_ = packet_source_;
+            pending_connections_.push_back(std::move(client));
+        }
     }
 
     auto it = std::find_if(pending_connections_.begin(), pending_connections_.end(),
@@ -413,9 +431,21 @@ int FakeTcpSocket::send(const uint8_t *_Nonnull buf, std::size_t len)
     return len;
 }
 
+void FakeTcpSocket::receive_from_source()
+{
+    std::vector<uint8_t> data;
+    IP_Port from;
+    if (state_ == ESTABLISHED && packet_source_ && packet_source_(data, from)) {
+        recv_buffer_.insert(recv_buffer_.end(), data.begin(), data.end());
+    }
+}
+
 int FakeTcpSocket::recv(uint8_t *_Nonnull buf, std::size_t len)
 {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (recv_buffer_.empty()) {
+        receive_from_source();
+    }
     if (recv_buffer_.empty()) {
         if (state_ == CLOSED || state_ == CLOSE_WAIT)
             return 0;  // EOF
@@ -441,6 +471,7 @@ int FakeTcpSocket::recv(uint8_t *_Nonnull buf, std::size_t len)
 std::size_t FakeTcpSocket::recv_buffer_size()
 {
     std::lock_guard<std::mutex> lock(mutex_);
+    receive_from_source();
     return recv_buffer_.size();
 }
 

@@ -22,7 +22,7 @@ using tox::test::SimulatedEnvironment;
 TEST(ToxEvents, UnpackRandomDataDoesntCrash)
 {
     SimulatedEnvironment env{12345};
-    auto node = env.create_node(33445);
+    auto node = env.create_node();
     ASSERT_NE(node->system.rng, nullptr);
     std::array<std::uint8_t, 128> data;
     random_bytes(node->system.rng, data.data(), data.size());
@@ -32,7 +32,7 @@ TEST(ToxEvents, UnpackRandomDataDoesntCrash)
 TEST(ToxEvents, UnpackEmptyDataFails)
 {
     SimulatedEnvironment env{12345};
-    auto node = env.create_node(33445);
+    auto node = env.create_node();
     std::array<std::uint8_t, 1> data;
     Tox_Events *events = tox_events_load(&node->system, data.data(), 0);
     EXPECT_EQ(events, nullptr);
@@ -41,7 +41,7 @@ TEST(ToxEvents, UnpackEmptyDataFails)
 TEST(ToxEvents, UnpackEmptyArrayCreatesEmptyEvents)
 {
     SimulatedEnvironment env{12345};
-    auto node = env.create_node(33445);
+    auto node = env.create_node();
     std::array<std::uint8_t, 1> data{0x90};  // empty msgpack array
     Tox_Events *events = tox_events_load(&node->system, data.data(), data.size());
     ASSERT_NE(events, nullptr);
@@ -60,7 +60,7 @@ TEST(ToxEvents, NullEventsPacksToEmptyArray)
 TEST(ToxEvents, PackedEventsCanBeUnpacked)
 {
     SimulatedEnvironment env{12345};
-    auto node = env.create_node(33445);
+    auto node = env.create_node();
     // [[0, 1]] == Tox_Self_Connection_Status { .connection_status = TOX_CONNECTION_TCP }
     std::array<std::uint8_t, 6> packed{0x91, 0x92, 0xcc, 0x00, 0xcc, 0x01};
     Tox_Events *events = tox_events_load(&node->system, packed.data(), packed.size());
@@ -75,7 +75,7 @@ TEST(ToxEvents, PackedEventsCanBeUnpacked)
 TEST(ToxEvents, DealsWithHugeMsgpackArrays)
 {
     SimulatedEnvironment env{12345};
-    auto node = env.create_node(33445);
+    auto node = env.create_node();
     std::vector<std::uint8_t> data{0xdd, 0xff, 0xff, 0xff, 0xff};
     EXPECT_EQ(tox_events_load(&node->system, data.data(), data.size()), nullptr);
 }

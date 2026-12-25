@@ -132,7 +132,7 @@ protected:
     const Random *rng() const { return &host_->c_random; }
 
     tox::test::SimulatedEnvironment env_{12345};
-    std::unique_ptr<tox::test::ScopedToxSystem> host_ = env_.create_node(0);
+    std::unique_ptr<tox::test::ScopedToxSystem> host_ = env_.create_node();
     Tox *tox_ = nullptr;
     GC_Chat *chat_ = nullptr;
     uint8_t host_pk_[ENC_PUBLIC_KEY_SIZE];
@@ -569,7 +569,7 @@ protected:
     }
 
     tox::test::SimulatedEnvironment env_{12345};
-    std::unique_ptr<tox::test::ScopedToxSystem> host_ = env_.create_node(0);
+    std::unique_ptr<tox::test::ScopedToxSystem> host_ = env_.create_node();
     Tox *tox_ = nullptr;
     GC_Chat *chat_ = nullptr;
     uint32_t friend_number_ = 0;

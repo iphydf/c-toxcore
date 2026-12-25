@@ -36,7 +36,7 @@ T consume_range(Fuzz_Data &input, T min, T max)
 class FuzzDHT {
 public:
     FuzzDHT(SimulatedEnvironment &env, std::uint16_t port)
-        : node_(env.create_node(port))
+        : node_(env.create_node())
         , logger_(logger_new(&node_->c_memory), [](Logger *l) { logger_kill(l); })
         , mono_time_(mono_time_new(
                          &node_->c_memory,
@@ -53,8 +53,6 @@ public:
         unsigned int error = 0;
         networking_.reset(new_networking_ex(
             logger_.get(), &node_->c_memory, &node_->c_network, &ip, port, port + 1, &error));
-        // In fuzzing we might ignore assert, but setup should succeed
-        node_->endpoint = node_->node->get_primary_socket();
 
         dht_.reset(new_dht(logger_.get(), &node_->c_memory, &node_->c_memory, &node_->c_random,
             &node_->c_network, mono_time_.get(), networking_.get(), true, true));
@@ -65,7 +63,7 @@ public:
     Mono_Time *_Nonnull mono_time() { return REQUIRE_NOT_NULL(mono_time_.get()); }
     Logger *_Nonnull logger() { return REQUIRE_NOT_NULL(logger_.get()); }
     tox::test::ScopedToxSystem &node() { return *node_; }
-    FakeUdpSocket *_Nullable endpoint() { return node_->endpoint; }
+    FakeUdpSocket *_Nullable endpoint() { return node_->endpoint(); }
 
     static const Net_Crypto_DHT_Funcs funcs;
 

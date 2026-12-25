@@ -130,6 +130,7 @@ Socket FakeNetworkStack::socket(int domain, int type, int protocol)
 
     sockets_[fd] = std::move(sock);
     sockets_[fd]->set_ip(node_ip_);
+    sockets_[fd]->set_packet_source(packet_source_);
     return net_socket_from_native(fd);
 }
 
@@ -290,6 +291,12 @@ FakeUdpSocket *FakeNetworkStack::get_udp_socket(Socket sock)
         }
     }
     return nullptr;
+}
+
+void FakeNetworkStack::set_packet_source(FakeSocket::PacketSource source)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    packet_source_ = std::move(source);
 }
 
 std::vector<FakeUdpSocket *> FakeNetworkStack::get_bound_udp_sockets()

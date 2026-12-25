@@ -8,6 +8,7 @@ FUZZ_TARGETS=(
   group_announce_fuzz_test
   group_moderation_fuzz_test
   net_crypto_fuzz_test
+  onion_client_fuzz_test
   tox_events_fuzz_test
   toxsave_fuzz_test
 )
@@ -18,6 +19,7 @@ cd "$WORK"
 ls /usr/local/lib/
 
 # Debug build for asserts
+# The TCP server can't use epoll, because it doesn't know our simulated sockets.
 cmake -GNinja \
   -DCMAKE_BUILD_TYPE=Debug \
   -DCMAKE_C_COMPILER="$CC" \
@@ -27,6 +29,7 @@ cmake -GNinja \
   -DBUILD_TOXAV=OFF \
   -DENABLE_SHARED=OFF \
   -DBUILD_FUZZ_TESTS=ON \
+  -DHAVE_EPOLL_CREATE=OFF \
   -DDHT_BOOTSTRAP=OFF \
   -DBOOTSTRAP_DAEMON=OFF \
   "$SRC"/c-toxcore

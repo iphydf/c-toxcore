@@ -50,6 +50,8 @@ public:
     FakeSocket *_Nullable get_sock(Socket sock);
     FakeUdpSocket *_Nullable get_udp_socket(Socket sock);
     std::vector<FakeUdpSocket *> get_bound_udp_sockets();
+    /** @brief Use `source` for all sockets that are opened after this. */
+    void set_packet_source(FakeSocket::PacketSource source);
 
     NetworkUniverse &universe() { return universe_; }
 
@@ -58,6 +60,7 @@ private:
     std::map<int, std::unique_ptr<FakeSocket>> sockets_;
     int next_fd_ = 100;
     IP node_ip_;
+    FakeSocket::PacketSource packet_source_;
     std::mutex mutex_;
 };
 

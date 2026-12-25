@@ -286,7 +286,7 @@ TEST_F(OnionClientTest, OOBReadInHandleAnnounceResponse)
         logger_callback_log(alice.get_logger(), OnionClientTest::print_log, nullptr, nullptr);
     }
     WrappedDHT bob(env, 12345);
-    FakeUdpSocket *bob_socket = bob.node().endpoint;
+    FakeUdpSocket *bob_socket = bob.node().endpoint();
 
     IP_Port bob_ip = bob.get_ip_port();
     const std::uint8_t *bob_pk = bob.dht_public_key();
@@ -490,7 +490,7 @@ TEST_F(OnionClientTest, OnionAnnounceResponse_TooShort)
     if (kEnableLogging) {
         logger_callback_log(bob.logger(), OnionClientTest::print_log, nullptr, nullptr);
     }
-    FakeUdpSocket *bob_socket = bob.node().endpoint;
+    FakeUdpSocket *bob_socket = bob.node().endpoint();
 
     IP_Port bob_ip = bob.get_ip_port();
     const std::uint8_t *bob_pk = bob.dht_public_key();
@@ -640,7 +640,7 @@ bool answers_group_announce(SimulatedEnvironment &env, std::uint16_t max_extra_s
         bob.get_onion_announce(), max_extra_size, pack_extra_data, &extra_size);
 
     bool answered = false;
-    alice.node().endpoint->set_recv_observer(
+    alice.node().endpoint()->set_recv_observer(
         [&](const std::vector<std::uint8_t> &data, const IP_Port & /*from*/) {
             answered = answered || (!data.empty() && data[0] == NET_PACKET_ONION_RECV_3);
         });
@@ -760,15 +760,15 @@ TEST_F(OnionClientTest, SharedKeyCacheUseAfterFreeRegression)
               }
           };
 
-    bob.node().endpoint->set_recv_observer(
+    bob.node().endpoint()->set_recv_observer(
         [&](const std::vector<std::uint8_t> &data, const IP_Port &from) {
             observer(&bob, data, from);
         });
-    charlie.node().endpoint->set_recv_observer(
+    charlie.node().endpoint()->set_recv_observer(
         [&](const std::vector<std::uint8_t> &data, const IP_Port &from) {
             observer(&charlie, data, from);
         });
-    dave.node().endpoint->set_recv_observer(
+    dave.node().endpoint()->set_recv_observer(
         [&](const std::vector<std::uint8_t> &data, const IP_Port &from) {
             observer(&dave, data, from);
         });
@@ -907,7 +907,7 @@ TEST_F(OnionClientTest, SharedKeyReuseOnEviction)
     };
 
     for (auto &n : nodes) {
-        n->node().endpoint->set_recv_observer(
+        n->node().endpoint()->set_recv_observer(
             [&, ptr = n.get()](const std::vector<std::uint8_t> &data, const IP_Port &from) {
                 observer(ptr, data);
             });

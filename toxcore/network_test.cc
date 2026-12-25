@@ -21,7 +21,7 @@ namespace {
 TEST(SimulatedEnvironment, ProducesNonNullNetwork)
 {
     tox::test::SimulatedEnvironment env{12345};
-    auto node = env.create_node(0);
+    auto node = env.create_node();
     struct Network net = node->c_network;
     EXPECT_NE(net.funcs, nullptr);
     EXPECT_NE(net.obj, nullptr);
@@ -33,7 +33,7 @@ int last_mtu_discover = -1;
 TEST(NewNetworking, LetsRoutersSplitLargePackets)
 {
     tox::test::SimulatedEnvironment env{12345};
-    auto node = env.create_node(0);
+    auto node = env.create_node();
     Network_Funcs funcs = *node->c_network.funcs;
     funcs.setsockopt = [](void *_Nullable, Socket, int level, int optname,
                            const void *_Nonnull optval, std::size_t) {

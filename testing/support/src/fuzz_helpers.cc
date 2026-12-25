@@ -7,38 +7,41 @@
 
 namespace tox::test {
 
-void configure_fuzz_packet_source(FakeUdpSocket &socket, Fuzz_Data &input)
+void configure_fuzz_packet_source(SimulatedNode &node, Fuzz_Data &input)
 {
-    socket.set_packet_source([&input](std::vector<uint8_t> &data, IP_Port &from) -> bool {
-        if (input.size() < 2)
-            return false;
+    node.fake_network().set_packet_source(
+        [&input](std::vector<uint8_t> &data, IP_Port &from) -> bool {
+            if (input.size() < 2) {
+                input.consume("recv_len", input.size());
+                return false;
+            }
 
-        const uint8_t *len_bytes = input.consume("recv_len", 2);
-        if (!len_bytes)
-            return false;
+            const uint8_t *len_bytes = input.consume("recv_len", 2);
+            if (!len_bytes)
+                return false;
 
-        uint16_t len = (len_bytes[0] << 8) | len_bytes[1];
+            uint16_t len = (len_bytes[0] << 8) | len_bytes[1];
 
-        if (len == 0xffff) {
-            // EWOULDBLOCK simulation. Return false implies "no packet".
-            return false;
-        }
+            if (len == 0xffff) {
+                // EWOULDBLOCK simulation. Return false implies "no packet".
+                return false;
+            }
 
-        std::size_t actual_len = std::min(static_cast<std::size_t>(len), input.size());
-        const uint8_t *payload = input.consume("recv_payload", actual_len);
+            std::size_t actual_len = std::min(static_cast<std::size_t>(len), input.size());
+            const uint8_t *payload = input.consume("recv_payload", actual_len);
 
-        if (!payload && actual_len > 0)
-            return false;
+            if (!payload && actual_len > 0)
+                return false;
 
-        data.assign(payload, payload + actual_len);
+            data.assign(payload, payload + actual_len);
 
-        // Dummy address (legacy Fuzz_System used 127.0.0.2:33446)
-        ip_init(&from.ip, false);  // IPv4
-        from.ip.value.v4.uint32 = net_htonl(0x7F000002);  // 127.0.0.2
-        from.port = net_htons(33446);
+            // Dummy address (legacy Fuzz_System used 127.0.0.2:33446)
+            ip_init(&from.ip, false);  // IPv4
+            from.ip.value.v4.uint32 = net_htonl(0x7F000002);  // 127.0.0.2
+            from.port = net_htons(33446);
 
-        return true;
-    });
+            return true;
+        });
 }
 
 void configure_fuzz_memory_source(FakeMemory &memory, Fuzz_Data &input)
