@@ -1524,6 +1524,23 @@ static int decrypt_group_packet(const Memory *_Nonnull mem, GC_Connection *_Nonn
     return plain_len;
 }
 
+/** @brief Decrypts the first packet of the next session, and starts that session.
+ *
+ * Return length of decrypted data on success.
+ * Return -1 on failure.
+ */
+static int decrypt_next_session_packet(const Memory *_Nonnull mem, GC_Connection *_Nonnull gconn, const uint8_t *_Nonnull packet, uint16_t length, uint8_t *_Nonnull plain)
+{
+    const int plain_len = decrypt_data_symmetric(mem, gconn->session_keys->next_shared_key, packet, packet + CRYPTO_NONCE_SIZE,
+                          length - CRYPTO_NONCE_SIZE, plain);
+
+    if (plain_len >= 0) {
+        gcc_start_next_session(mem, gconn);
+    }
+
+    return plain_len;
+}
+
 /** @brief Decrypts data using the shared key associated with `gconn`.
  *
  * The packet payload should begin with a nonce.
@@ -1559,6 +1576,11 @@ static int group_packet_unwrap(const Logger *_Nonnull log, const Memory *_Nonnul
     }
 
     int plain_len = decrypt_group_packet(mem, gconn, packet, length, plain);
+
+    // A session always starts with a lossless packet.
+    if (plain_len < 0 && gconn->has_next_session && message_id != nullptr) {
+        plain_len = decrypt_next_session_packet(mem, gconn, packet, length, plain);
+    }
 
     if (plain_len <= 0) {
         mem_delete(mem, plain);
@@ -6066,17 +6088,22 @@ static int handle_gc_handshake_response(const GC_Chat *_Nonnull chat, const IP_P
         return -1;
     }
 
-    if (ipp != nullptr) {
-        gcc_set_ip_port(gconn, ipp);
-        gconn->addr_confirmed = true;
-        gconn->last_received_direct_time = mono_time_get(chat->mono_time);
-    }
-
     const uint8_t *sender_session_pk = data;
 
     // With the same session key, we handled this response before: it's a copy, or the peer sent
     // it again because our ack was lost. A peer that starts over sends a new key.
     const bool again = gconn->handshaked && pk_equal(gconn->peer_session_public_key, sender_session_pk);
+
+    if (gconn->handshaked && gconn->confirmed && !again) {
+        LOGGER_DEBUG(chat->log, "Peer %d answered an old handshake request; ignoring", peer_number);
+        return peer_number;
+    }
+
+    if (ipp != nullptr) {
+        gcc_set_ip_port(gconn, ipp);
+        gconn->addr_confirmed = true;
+        gconn->last_received_direct_time = mono_time_get(chat->mono_time);
+    }
 
     if (!gcc_make_session_shared_key(gconn, sender_session_pk)) {
         return -1;
@@ -6134,6 +6161,35 @@ static int handle_gc_handshake_response(const GC_Chat *_Nonnull chat, const IP_P
 static bool send_gc_handshake_response(const GC_Chat *_Nonnull chat, GC_Connection *_Nonnull gconn)
 {
     return send_gc_handshake_packet(chat, gconn, GH_RESPONSE, gconn->pending_handshake_type, 0);
+}
+
+/** @brief Tells a connected peer our session key for the next session.
+ *
+ * Send it to where the request came from. The peer may have a new address.
+ *
+ * Return true on success.
+ */
+static bool send_gc_next_session_response(const GC_Chat *_Nonnull chat, const GC_Connection *_Nonnull gconn, const IP_Port *_Nullable ipp)
+{
+    Node_format node = {{0}};
+
+    if (!gcc_copy_tcp_relay(chat->rng, &node, gconn)) {
+        LOGGER_TRACE(chat->log, "Failed to copy TCP relay during handshake (%u TCP relays)", gconn->tcp_relays_count);
+    }
+
+    uint8_t packet[GC_MIN_ENCRYPTED_HS_PAYLOAD_SIZE + sizeof(Node_format)];
+    const int length = make_gc_handshake_packet(chat, gconn, GH_RESPONSE, gconn->next_handshake_type, 0, packet,
+                       sizeof(packet), &node);
+
+    if (length < 0) {
+        return false;
+    }
+
+    if (ipp != nullptr) {
+        return sendpacket(chat->net, ipp, packet, (uint16_t)length) == length;
+    }
+
+    return send_packet_tcp_connection(chat->tcp_conn, gconn->tcp_connection_num, packet, (uint16_t)length) == 0;
 }
 
 /** @brief Handles handshake request packets.
@@ -6201,7 +6257,6 @@ static int handle_gc_handshake_request(GC_Chat *_Nonnull chat, const IP_Port *_N
                 return peer_number;
             }
 
-            gconn->handshaked = false;
             LOGGER_DEBUG(chat->log, "Handshaked peer %d sent a handshake request; re-handshaking", peer_number);
         }
     }
@@ -6213,7 +6268,7 @@ static int handle_gc_handshake_request(GC_Chat *_Nonnull chat, const IP_Port *_N
         return -1;
     }
 
-    if (ipp != nullptr) {
+    if (ipp != nullptr && !gconn->handshaked) {
         gcc_set_ip_port(gconn, ipp);
         gconn->addr_confirmed = true;
         gconn->last_received_direct_time = mono_time_get(chat->mono_time);
@@ -6250,6 +6305,16 @@ static int handle_gc_handshake_request(GC_Chat *_Nonnull chat, const IP_Port *_N
     }
 
     const uint8_t *sender_session_pk = data;
+
+    // The request may be an old one that arrives late. So we keep our session until the peer uses the next one.
+    if (gconn->handshaked) {
+        if (!gcc_make_next_session(gconn, sender_session_pk, request_type, ipp)
+                || !send_gc_next_session_response(chat, gconn, ipp)) {
+            LOGGER_DEBUG(chat->log, "Failed to answer the handshake request from peer %d", peer_number);
+        }
+
+        return peer_number;
+    }
 
     if (!gcc_make_session_shared_key(gconn, sender_session_pk)) {
         LOGGER_WARNING(chat->log, "Session shared key generation failed.");

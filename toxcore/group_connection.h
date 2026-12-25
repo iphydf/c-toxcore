@@ -142,6 +142,20 @@ bool gcc_make_session_shared_key(GC_Connection *_Nonnull gconn, const uint8_t *_
  */
 bool gcc_set_direct_source(const Mono_Time *_Nonnull mono_time, GC_Connection *_Nonnull gconn, const IP_Port *_Nonnull source, bool is_new);
 
+/** @brief Prepare the session that a connected peer asked for.
+ *
+ * We keep using the current one until `gcc_start_next_session`.
+ *
+ * @param ipp The address of the request, or NULL if it came over TCP.
+ *
+ * @return true on success.
+ */
+bool gcc_make_next_session(GC_Connection *_Nonnull gconn, const uint8_t *_Nonnull sender_pk, uint8_t handshake_type,
+                           const IP_Port *_Nullable ipp);
+
+/** @brief Replace the current session with the next one. */
+void gcc_start_next_session(const Memory *_Nonnull mem, GC_Connection *_Nonnull gconn);
+
 /** @brief Return true if we have a direct connection with `gconn`. */
 bool gcc_conn_is_direct(const Mono_Time *_Nonnull mono_time, const GC_Connection *_Nonnull gconn);
 

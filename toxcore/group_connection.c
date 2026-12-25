@@ -730,6 +730,47 @@ bool gcc_make_session_shared_key(GC_Connection *gconn, const uint8_t *sender_pk)
     return true;
 }
 
+bool gcc_make_next_session(GC_Connection *gconn, const uint8_t *sender_pk, uint8_t handshake_type, const IP_Port *ipp)
+{
+    gconn->has_next_session = false;
+
+    if (encrypt_precompute(sender_pk, gconn->session_keys->secret_key, gconn->session_keys->next_shared_key) != 0) {
+        return false;
+    }
+
+    memcpy(gconn->next_session_public_key, sender_pk, ENC_PUBLIC_KEY_SIZE);
+    gconn->next_handshake_type = handshake_type;
+
+    if (ipp != nullptr) {
+        gconn->next_ip_port = *ipp;
+    } else {
+        ipport_reset(&gconn->next_ip_port);
+    }
+
+    gconn->has_next_session = true;
+    return true;
+}
+
+void gcc_start_next_session(const Memory *mem, GC_Connection *gconn)
+{
+    GC_Session_Keys *const keys = gconn->session_keys;
+
+    memcpy(keys->shared_key, keys->next_shared_key, sizeof(keys->shared_key));
+    crypto_memzero(keys->next_shared_key, sizeof(keys->next_shared_key));
+    memcpy(gconn->peer_session_public_key, gconn->next_session_public_key, ENC_PUBLIC_KEY_SIZE);
+    gconn->has_old_shared_key = false;
+    gconn->has_new_shared_key = false;
+    gconn->has_next_session = false;
+
+    gcc_set_ip_port(gconn, &gconn->next_ip_port);
+    gcc_set_recv_message_id(mem, gconn, 1);  // handshake request is always first packet
+    gcc_set_send_message_id(mem, gconn, 3);  // handshake response is always second packet
+
+    gconn->handshaked = false;
+    gconn->is_pending_handshake_response = true;
+    gconn->pending_handshake_type = gconn->next_handshake_type;
+}
+
 bool gcc_conn_is_direct(const Mono_Time *mono_time, const GC_Connection *gconn)
 {
     return GCC_UDP_DIRECT_TIMEOUT + gconn->last_received_direct_time > mono_time_get(mono_time);
