@@ -35,7 +35,7 @@ void TestUnpack(Fuzz_Data data)
 
     // rest of the fuzz data is input for malloc
     SimulatedEnvironment env{12345};
-    auto node = env.create_node(33445);
+    auto node = env.create_node();
     configure_fuzz_memory_source(env.fake_memory(), data);
 
     Tox_Dispatch *dispatch = tox_dispatch_new(nullptr);

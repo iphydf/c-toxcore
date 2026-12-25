@@ -344,8 +344,7 @@ TEST(AnnounceNodes, SetAndTest)
     auto c_rng = env.fake_random().c_random();
 
     // Use FakeNetwork instead of Test_Network (which wrapped os_network)
-    // Create endpoint bound to virtual port
-    auto node = env.create_node(33445);
+    auto node = env.create_node();
     struct Network net_struct = node->c_network;
 
     Logger *log = logger_new(&c_mem);
