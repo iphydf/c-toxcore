@@ -1708,7 +1708,34 @@ int dht_getfriendip(const DHT *dht, const uint8_t *public_key, IP_Port *ip_port)
         }
     }
 
-    return -1;
+    return 0;
+}
+
+int dht_friend_has_ip_port(const DHT *dht, const uint8_t *public_key, const IP_Port *ip_port)
+{
+    const uint32_t friend_index = index_of_friend_pk(dht->friends_list, dht->num_friends, public_key);
+
+    if (friend_index == UINT32_MAX) {
+        return -1;
+    }
+
+    const DHT_Friend *const frnd = &dht->friends_list[friend_index];
+    const uint32_t client_index = index_of_client_pk(frnd->client_list, MAX_FRIEND_CLIENTS, public_key);
+
+    if (client_index == UINT32_MAX) {
+        return 0;
+    }
+
+    const Client_data *const client = &frnd->client_list[client_index];
+    const IPPTsPng *const assoc = ip_port->ip.type == IP_TYPE_V4
+                                  ? &client->assoc4
+                                  : &client->assoc6;
+
+    if (!assoc_timeout(dht->cur_time, assoc) && ipport_equal(&assoc->ip_port, ip_port)) {
+        return 1;
+    }
+
+    return 0;
 }
 
 /** returns number of nodes not in kill-timeout */

@@ -286,6 +286,16 @@ int dht_delfriend(DHT *_Nonnull dht, const uint8_t *_Nonnull public_key, uint32_
  */
 int dht_getfriendip(const DHT *_Nonnull dht, const uint8_t *_Nonnull public_key, IP_Port *_Nonnull ip_port);
 
+/** @brief Checks whether public_key is a DHT friend with a live association matching ip_port.
+ *
+ * Compares against the association for ip_port's address family (IPv4 or IPv6).
+ *
+ * @retval -1 if public_key does NOT refer to a friend.
+ * @retval  0 if public_key refers to a friend whose matching-family address is missing, timed out, or differs.
+ * @retval  1 if public_key refers to a friend with an active matching-family association equal to ip_port.
+ */
+int dht_friend_has_ip_port(const DHT *_Nonnull dht, const uint8_t *_Nonnull public_key, const IP_Port *_Nonnull ip_port);
+
 /** @brief Compares pk1 and pk2 with pk.
  *
  * @retval 0 if both are same distance.
