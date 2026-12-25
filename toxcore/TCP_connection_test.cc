@@ -2,15 +2,25 @@
 
 #include <gtest/gtest.h>
 
+#include <cerrno>
+#include <cstdint>
 #include <memory>
 #include <vector>
 
+#include "../testing/support/doubles/fake_network_stack.hh"
+#include "../testing/support/public/simulated_environment.hh"
 #include "../testing/support/public/simulation.hh"
 #include "../testing/support/public/tox_network.hh"
 #include "Messenger.h"
+#include "TCP_server.h"
+#include "attributes.h"
 #include "crypto_core.h"
+#include "logger.h"
+#include "mono_time.h"
 #include "net_crypto.h"
+#include "net_profile.h"
 #include "network.h"
+#include "test_util.hh"
 #include "tox.h"
 #include "tox_options.h"
 #include "tox_struct.h"
@@ -175,6 +185,181 @@ TEST_F(TcpFriends, OnlyLosesTheFriendWeKill)
     EXPECT_EQ(tcp_connection_to_online_tcp_relays(alice, id_for_alice), 1);
     // The relay must not tell Bob that we're online.
     EXPECT_EQ(tcp_connection_to_online_tcp_relays(bob, id_for_bob), 0);
+}
+
+using namespace tox::test;
+
+class PhoneNetworkStack : public FakeNetworkStack {
+public:
+    using FakeNetworkStack::FakeNetworkStack;
+
+    int connect(Socket sock, const IP_Port *_Nonnull addr) override
+    {
+        ++num_tries;
+        if (!has_network) {
+            errno = ENETUNREACH;
+            return -1;
+        }
+        return FakeNetworkStack::connect(sock, addr);
+    }
+
+    bool has_network = true;
+    int num_tries = 0;
+};
+
+// A phone and a relay.
+class TcpRelayTest : public ::testing::Test {
+protected:
+    static constexpr std::uint16_t kPort = 443;
+
+    void SetUp() override
+    {
+        mono_time_set_current_time_callback(
+            mono_time_,
+            [](void *_Nullable user_data) -> std::uint64_t {
+                return static_cast<FakeClock *>(user_data)->current_time_ms();
+            },
+            &env_.fake_clock());
+
+        std::uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE];
+        std::uint8_t secret_key[CRYPTO_SECRET_KEY_SIZE];
+        crypto_new_keypair(&phone_->c_random, public_key, secret_key);
+        const TCP_Proxy_Info proxy_info = {{}, TCP_PROXY_NONE};
+        tcp_c_ = new_tcp_connections(log_, &phone_->c_memory, &phone_->c_random, &phone_ns_,
+            mono_time_, secret_key, &proxy_info, net_profile_);
+        ASSERT_NE(tcp_c_, nullptr);
+
+        crypto_new_keypair(&relay_node_->c_random, relay_public_key_, relay_secret_key_);
+        start_relay(kPort);
+        ASSERT_EQ(add_relay(kPort), 0);
+        run(1000);
+        ASSERT_EQ(tcp_connected_relays_count(tcp_c_), 1);
+    }
+
+    void TearDown() override
+    {
+        kill_tcp_connections(tcp_c_);
+        stop_relay();
+        netprof_kill(&phone_->c_memory, net_profile_);
+        mono_time_free(&phone_->c_memory, mono_time_);
+        logger_kill(log_);
+    }
+
+    void start_relay(std::uint16_t port)
+    {
+        relay_ = new_tcp_server(log_, &relay_node_->c_memory, &relay_node_->c_random,
+            &relay_node_->c_network, false, 1, &port, relay_secret_key_, nullptr, nullptr);
+        ASSERT_NE(relay_, nullptr);
+    }
+
+    void stop_relay()
+    {
+        kill_tcp_server(relay_);
+        relay_ = nullptr;
+    }
+
+    void restart_relay()
+    {
+        stop_relay();
+        start_relay(kPort);
+    }
+
+    int add_relay(std::uint16_t port)
+    {
+        const IP_Port ip_port = {relay_node_->node->ip, net_htons(port)};
+        return add_tcp_relay_global(tcp_c_, &ip_port, relay_public_key_);
+    }
+
+    void run(std::uint64_t ms)
+    {
+        for (std::uint64_t time = 0; time < ms; time += 50) {
+            mono_time_update(mono_time_);
+            do_tcp_connections(log_, tcp_c_, nullptr);
+            if (relay_ != nullptr) {
+                do_tcp_server(relay_, mono_time_);
+            }
+            env_.advance_time(50);
+        }
+    }
+
+    SimulatedEnvironment env_{12345};
+    std::unique_ptr<ScopedToxSystem> phone_ = env_.create_node();
+    std::unique_ptr<ScopedToxSystem> relay_node_ = env_.create_node();
+    Logger *_Nonnull log_ = REQUIRE_NOT_NULL(logger_new(&phone_->c_memory));
+    Mono_Time *_Nonnull mono_time_
+        = REQUIRE_NOT_NULL(mono_time_new(&phone_->c_memory, nullptr, nullptr));
+    Net_Profile *_Nonnull net_profile_ = REQUIRE_NOT_NULL(netprof_new(log_, &phone_->c_memory));
+    PhoneNetworkStack phone_network_{env_.simulation().net(), phone_->node->ip};
+    Network phone_ns_ = phone_network_.c_network();
+    TCP_Connections *_Nullable tcp_c_ = nullptr;
+
+    TCP_Server *_Nullable relay_ = nullptr;
+    std::uint8_t relay_public_key_[CRYPTO_PUBLIC_KEY_SIZE];
+    std::uint8_t relay_secret_key_[CRYPTO_SECRET_KEY_SIZE];
+};
+
+TEST_F(TcpRelayTest, ConnectsAgainWhenTheConnectionIsClosed)
+{
+    restart_relay();
+    run(1000);
+    EXPECT_EQ(phone_network_.num_tries, 2);
+    EXPECT_EQ(tcp_connected_relays_count(tcp_c_), 1);
+}
+
+TEST_F(TcpRelayTest, ComesBackAfterAWhileWithoutNetwork)
+{
+    phone_network_.has_network = false;
+    restart_relay();
+    run(30000);
+    EXPECT_EQ(tcp_connected_relays_count(tcp_c_), 0);
+
+    phone_network_.has_network = true;
+    run(2000);
+    EXPECT_EQ(tcp_connected_relays_count(tcp_c_), 1);
+}
+
+// After a restart of the relay, all clients would come back at the same time.
+TEST_F(TcpRelayTest, TriesAgainAtRandomTimes)
+{
+    stop_relay();
+    run(1000);
+
+    std::vector<int> waits = {0};
+    for (int i = 0; i < 58; ++i) {
+        const int num_tries = phone_network_.num_tries;
+        run(1000);
+        ++waits.back();
+        if (phone_network_.num_tries != num_tries) {
+            waits.push_back(0);
+        }
+    }
+    ASSERT_GE(waits.size(), 4);
+    EXPECT_FALSE(waits[0] == waits[1] && waits[1] == waits[2]);
+}
+
+TEST_F(TcpRelayTest, TriesANewAddressAfterItLostTheRelay)
+{
+    EXPECT_EQ(add_relay(kPort + 1), -1);
+
+    stop_relay();
+    start_relay(kPort + 1);
+    run(3000);
+    EXPECT_EQ(tcp_connected_relays_count(tcp_c_), 0);
+
+    EXPECT_EQ(add_relay(kPort + 1), 0);
+    run(1000);
+    EXPECT_EQ(tcp_connected_relays_count(tcp_c_), 1);
+}
+
+TEST_F(TcpRelayTest, ForgetsARelayThatAlwaysClosesTheConnection)
+{
+    for (int i = 0; i < 60; ++i) {
+        if (tcp_connected_relays_count(tcp_c_) == 1) {
+            restart_relay();
+        }
+        run(1000);
+    }
+    EXPECT_LT(phone_network_.num_tries, 10);
 }
 
 }  // namespace
