@@ -1028,6 +1028,7 @@ cc_test(
         ":net_crypto",
         ":network",
         ":tox",
+        ":tox_options",
         "//c-toxcore/testing/support",
         "@com_google_googletest//:gtest",
         "@com_google_googletest//:gtest_main",
