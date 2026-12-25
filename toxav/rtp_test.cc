@@ -183,6 +183,172 @@ TEST_F(RtpPublicTest, OutOfOrderVideoPackets)
     rtp_kill(log, session);
 }
 
+TEST_F(RtpPublicTest, DecodesVideoFramesInOrder)
+{
+    MockSessionData sd;
+    RTPSession *session = rtp_new(log, RTP_TYPE_VIDEO, mono_time, mock_send_packet, &sd,
+        mock_add_recv, mock_add_lost, &sd, &sd, mock_m_cb);
+
+    const std::vector<std::uint8_t> data(MAX_CRYPTO_DATA_SIZE + 100, 0x55);
+    for (int i = 0; i < 3; ++i) {
+        rtp_send_data(log, session, data.data(), data.size(), false);
+    }
+    ASSERT_EQ(sd.sent_packets.size(), 6);
+
+    // The second part of the first frame comes too late.
+    for (const int i : {0, 2, 3, 1, 4, 5}) {
+        rtp_receive_packet(session, sd.sent_packets[i].data(), sd.sent_packets[i].size());
+    }
+    ASSERT_EQ(sd.received_sequnums.size(), 3);
+    EXPECT_EQ(sd.received_sequnums[1] - sd.received_sequnums[0], 1);
+    EXPECT_EQ(sd.received_sequnums[2] - sd.received_sequnums[1], 1);
+
+    rtp_kill(log, session);
+}
+
+TEST_F(RtpPublicTest, DropsOlderSameTimestampVideoFrame)
+{
+    struct TimeMock {
+        std::uint64_t t;
+    } tm = {1000};
+    auto time_cb = [](void *ud) -> std::uint64_t { return static_cast<TimeMock *>(ud)->t; };
+    mono_time_set_current_time_callback(mono_time, time_cb, &tm);
+    mono_time_update(mono_time);
+
+    for (const bool is_keyframe : {true, false}) {
+        MockSessionData sd;
+        RTPSession *session = rtp_new(log, RTP_TYPE_VIDEO, mono_time, mock_send_packet, &sd,
+            mock_add_recv, mock_add_lost, &sd, &sd, mock_m_cb);
+        ASSERT_NE(session, nullptr);
+
+        // Two multipart frames sent within the same millisecond share a timestamp.
+        const std::vector<std::uint8_t> frame0(MAX_CRYPTO_DATA_SIZE + 100, 0x11);
+        const std::vector<std::uint8_t> frame1(MAX_CRYPTO_DATA_SIZE + 100, 0x22);
+        rtp_send_data(log, session, frame0.data(), frame0.size(), is_keyframe);
+        rtp_send_data(log, session, frame1.data(), frame1.size(), is_keyframe);
+        ASSERT_EQ(sd.sent_packets.size(), 4u);
+
+        // Deliver reordered: 1a, 0a, 0b, 1b. Older frame 0 must be dropped instead of
+        // being inserted into a later slot and decoded after frame 1.
+        for (const std::size_t idx : {2u, 0u, 1u, 3u}) {
+            rtp_receive_packet(session, sd.sent_packets[idx].data(), sd.sent_packets[idx].size());
+        }
+
+        // Send a follow-up frame to flush anything left in the work buffer.
+        tm.t += 20;
+        mono_time_update(mono_time);
+        const std::vector<std::uint8_t> frame2(MAX_CRYPTO_DATA_SIZE + 100, 0x33);
+        const std::size_t f2_start = sd.sent_packets.size();
+        rtp_send_data(log, session, frame2.data(), frame2.size(), false);
+        for (std::size_t idx = f2_start; idx < sd.sent_packets.size(); ++idx) {
+            rtp_receive_packet(session, sd.sent_packets[idx].data(), sd.sent_packets[idx].size());
+        }
+
+        ASSERT_EQ(sd.received_sequnums.size(), 2u);
+        EXPECT_EQ(sd.received_sequnums[0], 1u);
+        EXPECT_EQ(sd.received_sequnums[1], 2u);
+        EXPECT_EQ(sd.received_frames[0][0], 0x22);
+        EXPECT_EQ(sd.received_frames[1][0], 0x33);
+
+        rtp_kill(log, session);
+    }
+}
+
+TEST_F(RtpPublicTest, HandlesWrappedTimestampsAndSequenceNumbers)
+{
+    struct TimeMock {
+        std::uint64_t t;
+    } tm = {UINT32_MAX};
+    auto time_cb = [](void *ud) -> std::uint64_t { return static_cast<TimeMock *>(ud)->t; };
+    mono_time_set_current_time_callback(mono_time, time_cb, &tm);
+    mono_time_update(mono_time);
+
+    const std::vector<std::uint8_t> data(MAX_CRYPTO_DATA_SIZE + 100, 0x55);
+
+    // 1. Timestamp wraparound: older frame at UINT32_MAX arriving after newer frame at 0
+    //    must be dropped, and newer frame at 0 arriving after UINT32_MAX must be accepted.
+    {
+        MockSessionData sd;
+        RTPSession *session = rtp_new(log, RTP_TYPE_VIDEO, mono_time, mock_send_packet, &sd,
+            nullptr, nullptr, nullptr, &sd, mock_m_cb);
+        ASSERT_NE(session, nullptr);
+
+        rtp_send_data(log, session, data.data(), data.size(), false);  // ts = UINT32_MAX, seq = 0
+        tm.t = static_cast<std::uint64_t>(UINT32_MAX) + 1;  // wraps uint32_t ts to 0
+        mono_time_update(mono_time);
+        rtp_send_data(log, session, data.data(), data.size(), false);  // ts = 0, seq = 1
+        ASSERT_EQ(sd.sent_packets.size(), 4u);
+
+        // Deliver newer frame (ts=0) first part, then older frame (ts=UINT32_MAX), then newer
+        // second part.
+        for (const std::size_t idx : {2u, 0u, 1u, 3u}) {
+            rtp_receive_packet(session, sd.sent_packets[idx].data(), sd.sent_packets[idx].size());
+        }
+        ASSERT_EQ(sd.received_sequnums.size(), 1u);
+        EXPECT_EQ(sd.received_sequnums[0], 1u);
+        rtp_kill(log, session);
+    }
+
+    // 2. Timestamp wraparound in-order: UINT32_MAX followed by 0 must deliver both.
+    {
+        MockSessionData sd;
+        RTPSession *session = rtp_new(log, RTP_TYPE_VIDEO, mono_time, mock_send_packet, &sd,
+            nullptr, nullptr, nullptr, &sd, mock_m_cb);
+        ASSERT_NE(session, nullptr);
+
+        tm.t = UINT32_MAX;
+        mono_time_update(mono_time);
+        rtp_send_data(log, session, data.data(), data.size(), false);  // ts = UINT32_MAX, seq = 0
+        tm.t = static_cast<std::uint64_t>(UINT32_MAX) + 1;  // ts = 0
+        mono_time_update(mono_time);
+        rtp_send_data(log, session, data.data(), data.size(), false);  // ts = 0, seq = 1
+        ASSERT_EQ(sd.sent_packets.size(), 4u);
+
+        // Start slot 0 with ts=UINT32_MAX, start slot 1 with ts=0, finish slot 1.
+        for (const std::size_t idx : {0u, 2u, 3u}) {
+            rtp_receive_packet(session, sd.sent_packets[idx].data(), sd.sent_packets[idx].size());
+        }
+        ASSERT_EQ(sd.received_sequnums.size(), 2u);
+        EXPECT_EQ(sd.received_sequnums[0], 0u);
+        EXPECT_EQ(sd.received_sequnums[1], 1u);
+        rtp_kill(log, session);
+    }
+
+    // 3. Sequence number wraparound at the same timestamp: 65535 -> 0.
+    {
+        MockSessionData sd;
+        RTPSession *session = rtp_new(log, RTP_TYPE_VIDEO, mono_time, mock_send_packet, &sd,
+            nullptr, nullptr, nullptr, &sd, mock_m_cb);
+        ASSERT_NE(session, nullptr);
+
+        tm.t = 5000;
+        mono_time_update(mono_time);
+        rtp_send_data(log, session, data.data(), data.size(), false);
+        ASSERT_EQ(sd.sent_packets.size(), 2u);
+
+        auto pkts_old = sd.sent_packets;
+        auto pkts_new = sd.sent_packets;
+        for (auto &pkt : pkts_old) {
+            pkt[3] = 0xFF;
+            pkt[4] = 0xFF;  // sequnum = 65535
+        }
+        for (auto &pkt : pkts_new) {
+            pkt[3] = 0x00;
+            pkt[4] = 0x00;  // sequnum = 0 (newer)
+        }
+
+        // Receive newer (seq=0) first part, older (seq=65535) parts, then newer second part.
+        rtp_receive_packet(session, pkts_new[0].data(), pkts_new[0].size());
+        rtp_receive_packet(session, pkts_old[0].data(), pkts_old[0].size());
+        rtp_receive_packet(session, pkts_old[1].data(), pkts_old[1].size());
+        rtp_receive_packet(session, pkts_new[1].data(), pkts_new[1].size());
+
+        ASSERT_EQ(sd.received_sequnums.size(), 1u);
+        EXPECT_EQ(sd.received_sequnums[0], 0u);
+        rtp_kill(log, session);
+    }
+}
+
 TEST_F(RtpPublicTest, HandlingInvalidPackets)
 {
     MockSessionData sd;

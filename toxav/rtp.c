@@ -109,6 +109,11 @@ struct RTPWorkBuffer {
 struct RTPWorkBufferList {
     int8_t next_free_entry;
     struct RTPWorkBuffer work_buffer[USED_RTP_WORKBUFFER_COUNT];
+
+    // The last frame that we decoded, if there is one.
+    bool has_last_frame;
+    uint16_t last_sequnum;
+    uint32_t last_timestamp;
 };
 
 /**
@@ -230,6 +235,23 @@ static struct RTPMessage *_Nullable new_message(const Logger *_Nonnull log, cons
 #define GET_SLOT_RESULT_DROP_INCOMING (-2)
 
 /**
+ * @brief Return true if frame `(a_timestamp, a_sequnum)` is older than or equal
+ *   to `(b_timestamp, b_sequnum)` using wrap-aware comparison.
+ */
+static bool frame_is_older_or_equal(uint32_t a_timestamp, uint16_t a_sequnum,
+                                    uint32_t b_timestamp, uint16_t b_sequnum)
+{
+    const uint32_t ts_age = b_timestamp - a_timestamp;
+
+    if (ts_age == 0) {
+        const uint16_t seq_age = (uint16_t)(b_sequnum - a_sequnum);
+        return seq_age <= INT16_MAX;
+    }
+
+    return ts_age <= INT32_MAX;
+}
+
+/**
  * Find the next free slot in work_buffer for the incoming data packet.
  *
  * - If the data packet belongs to a frame that's already in the work_buffer then
@@ -294,21 +316,21 @@ static int8_t get_slot(const Logger *_Nonnull log, struct RTPWorkBufferList *_No
     // slot 2                       |          | -> ok, start filling in a new slot
     //                              ------------
 
+    // If there is at least one filled slot and the incoming packet is older
+    // than or equal to our newest slot, drop it. This is the first situation
+    // in the above diagram.
+    if (wkbl->next_free_entry > 0) {
+        const struct RTPWorkBuffer *slot = &wkbl->work_buffer[wkbl->next_free_entry - 1];
+
+        if (frame_is_older_or_equal(header->timestamp, header->sequnum,
+                                    slot->buf->header.timestamp, slot->buf->header.sequnum)) {
+            LOGGER_DEBUG(log, "workbuffer:2:timestamp too old");
+            return GET_SLOT_RESULT_DROP_INCOMING;
+        }
+    }
+
     // If there is a free slot:
     if (wkbl->next_free_entry < USED_RTP_WORKBUFFER_COUNT) {
-        // If there is at least one filled slot:
-        if (wkbl->next_free_entry > 0) {
-            // Get the most recently filled slot.
-            const struct RTPWorkBuffer *slot = &wkbl->work_buffer[wkbl->next_free_entry - 1];
-
-            // If the incoming packet is older than our newest slot, drop it.
-            // This is the first situation in the above diagram.
-            if (slot->buf->header.timestamp > header->timestamp) {
-                LOGGER_DEBUG(log, "workbuffer:2:timestamp too old");
-                return GET_SLOT_RESULT_DROP_INCOMING;
-            }
-        }
-
         // Not all slots are filled, and the packet is newer than our most
         // recent slot, so it's a new frame we want to start assembling. This is
         // the second situation in the above diagram.
@@ -341,7 +363,7 @@ static int8_t get_slot(const Logger *_Nonnull log, struct RTPWorkBufferList *_No
     // This is a key frame, not fully received yet, but it's already much older
     // than the incoming frame, so we stop assembling it and send whatever part
     // we did receive to the decoder.
-    if (slot->buf->header.timestamp + VIDEO_KEEP_KEYFRAME_IN_BUFFER_FOR_MS <= header->timestamp) {
+    if ((uint32_t)(header->timestamp - slot->buf->header.timestamp) >= VIDEO_KEEP_KEYFRAME_IN_BUFFER_FOR_MS) {
         return GET_SLOT_RESULT_DROP_OLDEST_SLOT;
     }
 
@@ -383,6 +405,10 @@ static struct RTPMessage *_Nullable process_frame(const Logger *_Nonnull log, st
     struct RTPMessage *msg = slot->buf;
     msg->len = msg->header.data_length_full;
     slot->buf = nullptr;
+
+    wkbl->has_last_frame = true;
+    wkbl->last_sequnum = msg->header.sequnum;
+    wkbl->last_timestamp = msg->header.timestamp;
 
     assert(wkbl->next_free_entry >= 1 && wkbl->next_free_entry <= USED_RTP_WORKBUFFER_COUNT);
 
@@ -511,6 +537,16 @@ static void update_bwc_values(RTPSession *_Nonnull session, const struct RTPMess
     }
 }
 
+/** @brief Return true if we have already decoded this frame or a newer one. */
+static bool is_too_late(const struct RTPWorkBufferList *_Nonnull wkbl, const struct RTPHeader *_Nonnull header)
+{
+    if (!wkbl->has_last_frame) {
+        return false;
+    }
+
+    return frame_is_older_or_equal(header->timestamp, header->sequnum, wkbl->last_timestamp, wkbl->last_sequnum);
+}
+
 /**
  * Handle a single RTP video packet.
  *
@@ -539,6 +575,11 @@ static int handle_video_packet(const Logger *_Nonnull log, RTPSession *_Nonnull 
     // Full frame length in bytes. The frame may be split into multiple packets,
     // but this value is the complete assembled frame size.
     const uint32_t full_frame_length = header->data_length_full;
+
+    if (is_too_late(session->work_buffer_list, header)) {
+        LOGGER_DEBUG(log, "packet is too late");
+        return -1;
+    }
 
     // The sender tells us whether this is a key frame.
     const bool is_keyframe = (header->flags & RTP_KEY_FRAME) != 0;
@@ -607,6 +648,16 @@ static int handle_video_packet(const Logger *_Nonnull log, RTPSession *_Nonnull 
                 incoming_data_length)) {
         // Memory allocation failed. Return error.
         return -1;
+    }
+
+    // Decode the older frames first, even if they have missing parts. We can't use them later. Only
+    // a key frame is worth waiting for.
+    while (slot_id > 0 && !session->work_buffer_list->work_buffer[0].is_keyframe) {
+        struct RTPMessage *m_old = process_frame(log, session->work_buffer_list, 0);
+        assert(m_old != nullptr);
+        update_bwc_values(session, m_old);
+        session->mcb(session->mono_time, session->cs, m_old);
+        --slot_id;
     }
 
     struct RTPMessage *m_new = process_frame(log, session->work_buffer_list, slot_id);
@@ -749,7 +800,8 @@ void rtp_receive_packet(RTPSession *session, const uint8_t *data, size_t length)
             }
         } else {
             /* Second case */
-            if (session->mp->header.timestamp > header.timestamp) {
+            if (frame_is_older_or_equal(header.timestamp, header.sequnum,
+                    session->mp->header.timestamp, session->mp->header.sequnum)) {
                 /* The received message part is from the old message;
                  * discard it.
                  */
