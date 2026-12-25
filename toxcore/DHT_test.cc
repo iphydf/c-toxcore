@@ -6,7 +6,9 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <memory>
 #include <random>
+#include <vector>
 
 #include "../testing/support/public/simulated_environment.hh"
 #include "DHT_test_util.hh"
@@ -366,6 +368,73 @@ TEST(FriendSearch, FindsAFriendWhoContactsUs)
     IP_Port found;
     ASSERT_EQ(dht_getfriendip(alice.get_dht(), bob.dht_public_key(), &found), 1);
     EXPECT_TRUE(ipport_equal(&found, &bob_ip_port));
+}
+
+// Alice and Bob know their addresses from other nodes, but can't reach each other directly.
+TEST(HolePunching, SlowsDownIfItNeverWorks)
+{
+    SimulatedEnvironment env{12345};
+    std::vector<std::unique_ptr<WrappedDHT>> nodes;
+    for (int i = 0; i < 10; ++i) {
+        nodes.push_back(std::make_unique<WrappedDHT>(env, 33445));
+        const IP_Port ip_port = nodes[0]->get_ip_port();
+        dht_bootstrap(nodes[i]->get_dht(), &ip_port, nodes[0]->dht_public_key());
+    }
+    WrappedDHT &alice = *nodes[8];
+    WrappedDHT &bob = *nodes[9];
+
+    int num_packets = 0;
+    bool has_moved = false;
+    const IP_Port alice_ip_port = alice.get_ip_port();
+    const IP_Port bob_ip_port = bob.get_ip_port();
+    IP_Port new_ip_port = bob_ip_port;
+    new_ip_port.ip.value.v4.uint32 = net_htonl(0x15010101);
+    env.simulation().net().add_filter([&](Packet &p) {
+        if (has_moved && ip_equal(&p.to.ip, &bob_ip_port.ip)) {
+            return false;
+        }
+        if (ip_equal(&p.to.ip, &new_ip_port.ip)) {
+            p.to.ip = bob_ip_port.ip;
+        }
+        const bool from_alice = ip_equal(&p.from.ip, &alice_ip_port.ip);
+        const bool from_bob = ip_equal(&p.from.ip, &bob_ip_port.ip);
+        const bool to_alice = ip_equal(&p.to.ip, &alice_ip_port.ip);
+        const bool to_bob = ip_equal(&p.to.ip, &bob_ip_port.ip);
+        if (from_alice && to_bob) {
+            ++num_packets;
+        }
+        if (from_bob && has_moved) {
+            p.from.ip = new_ip_port.ip;
+        }
+        return !(from_alice && to_bob) && !(from_bob && to_alice);
+    });
+
+    std::uint32_t token;
+    ASSERT_EQ(dht_addfriend(alice.get_dht(), bob.dht_public_key(), nullptr, nullptr, 0, &token), 0);
+    ASSERT_EQ(dht_addfriend(bob.get_dht(), alice.dht_public_key(), nullptr, nullptr, 0, &token), 0);
+
+    const auto run_minutes = [&](int minutes) {
+        for (int i = 0; i < minutes * 60; ++i) {
+            for (const auto &node : nodes) {
+                node->poll();
+            }
+            env.advance_time(1000);
+        }
+    };
+
+    run_minutes(1);
+    EXPECT_GT(num_packets, 100);
+    run_minutes(4);
+    num_packets = 0;
+    run_minutes(10);
+    // Fewer than 2 packets per second.
+    EXPECT_LT(num_packets, 1200);
+
+    // It may work after Bob moved to another network, so they try that soon.
+    has_moved = true;
+    num_packets = 0;
+    run_minutes(3);
+    EXPECT_GT(num_packets, 150);
 }
 
 TEST(AnnounceNodes, SetAndTest)
