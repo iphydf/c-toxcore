@@ -183,6 +183,29 @@ TEST_F(RtpPublicTest, OutOfOrderVideoPackets)
     rtp_kill(log, session);
 }
 
+TEST_F(RtpPublicTest, DecodesVideoFramesInOrder)
+{
+    MockSessionData sd;
+    RTPSession *session = rtp_new(log, RTP_TYPE_VIDEO, mono_time, mock_send_packet, &sd,
+        mock_add_recv, mock_add_lost, &sd, &sd, mock_m_cb);
+
+    const std::vector<std::uint8_t> data(MAX_CRYPTO_DATA_SIZE + 100, 0x55);
+    for (int i = 0; i < 3; ++i) {
+        rtp_send_data(log, session, data.data(), data.size(), false);
+    }
+    ASSERT_EQ(sd.sent_packets.size(), 6);
+
+    // The second part of the first frame comes too late.
+    for (const int i : {0, 2, 3, 1, 4, 5}) {
+        rtp_receive_packet(session, sd.sent_packets[i].data(), sd.sent_packets[i].size());
+    }
+    ASSERT_EQ(sd.received_sequnums.size(), 3);
+    EXPECT_EQ(sd.received_sequnums[1] - sd.received_sequnums[0], 1);
+    EXPECT_EQ(sd.received_sequnums[2] - sd.received_sequnums[1], 1);
+
+    rtp_kill(log, session);
+}
+
 TEST_F(RtpPublicTest, HandlingInvalidPackets)
 {
     MockSessionData sd;
