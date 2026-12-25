@@ -321,6 +321,42 @@ TEST_F(GroupLossless, ReceivesAMessageSentWhenHeJoins)
     EXPECT_EQ(received_, std::vector<std::string>{"welcome"});
 }
 
+TEST_F(GroupLossless, ForgetsEarlyMessagesWhenThePeerReconnects)
+{
+    // Bob can't handle the short messages without the long one.
+    drop_ = [&](const tox::test::Packet &p) {
+        return is_group_packet(p, NET_PACKET_GC_LOSSLESS, *bob_node_) && p.data.size() > 400;
+    };
+    send(std::string(400, 'x'));
+    for (int i = 0; i < 10; ++i) {
+        send("old" + std::to_string(i));
+    }
+    run_for(200);
+    EXPECT_TRUE(received_.empty());
+
+    // Bob must not hear her leave.
+    drop_ = [&](const tox::test::Packet &p) { return ip_equal(&p.to.ip, &bob_node_->ip); };
+    uint8_t chat_id[TOX_GROUP_CHAT_ID_SIZE];
+    ASSERT_TRUE(tox_group_get_chat_id(alice_.get(), alice_group_, chat_id, nullptr));
+    ASSERT_TRUE(tox_group_disconnect(alice_.get(), alice_group_, nullptr));
+    run_for(1000);
+    drop_ = nullptr;
+    const uint8_t name[] = "alice";
+    Tox_Err_Group_Join err;
+    tox_group_join(alice_.get(), chat_id, name, sizeof(name) - 1, nullptr, 0, &err);
+    ASSERT_EQ(err, TOX_ERR_GROUP_JOIN_OK);
+    run_for(20000);
+    ASSERT_NE(conn(alice_.get(), alice_group_), nullptr);
+
+    std::vector<std::string> messages;
+    for (int i = 0; i < 30; ++i) {
+        messages.push_back("new" + std::to_string(i));
+        send(messages.back());
+    }
+    run_for(10000);
+    EXPECT_EQ(received_, messages);
+}
+
 // Bob's client restarts with a new name before Alice times him out, so only
 // his peer info carries it.
 TEST_F(GroupLossless, ReportsANameChangedWhileAway)
