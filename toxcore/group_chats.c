@@ -2612,7 +2612,7 @@ static bool send_gc_lossless_packet_all_peers(const GC_Chat *_Nonnull chat, cons
 
         assert(gconn != nullptr);
 
-        if (!gconn->confirmed) {
+        if (!gconn->confirmed || gconn->pending_delete) {
             continue;
         }
 
@@ -2641,7 +2641,7 @@ static bool send_gc_lossy_packet_all_peers(const GC_Chat *_Nonnull chat, const u
 
         assert(gconn != nullptr);
 
-        if (!gconn->confirmed) {
+        if (!gconn->confirmed || gconn->pending_delete) {
             continue;
         }
 
