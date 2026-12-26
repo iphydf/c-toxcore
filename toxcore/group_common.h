@@ -148,6 +148,7 @@ typedef struct GC_Connection {
     bool        sync_requested;  /* whether we asked this peer for its peers */
     bool        needs_peer_exchange;  /* whether this peer accepted us, but we didn't exchange peer info yet */
     uint16_t    sync_responses;  /* the sync responses this peer sent since we last asked */
+    uint32_t    settings_version;  /* the version of the shared state that this peer says it has */
     uint8_t     oob_relay_pk[CRYPTO_PUBLIC_KEY_SIZE];
     bool        self_is_closer; /* true if we're "closer" to the chat_id than this peer (uses real pk's) */
 
@@ -326,6 +327,7 @@ typedef struct GC_Chat {
     GC_SharedState  shared_state;
     GC_SharedState  signed_state;  // `shared_state` as the founder signed it. We may have typed another password.
     uint8_t         shared_state_sig[SIGNATURE_SIZE];  // signed by founder using the chat secret key
+    uint32_t        refused_version;  // The newest state of a member who refused our password. We tell the client only once.
 
     GC_TopicInfo    topic_info;
     uint8_t         topic_sig[SIGNATURE_SIZE];  // signed by the peer who set the current topic
