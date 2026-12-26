@@ -2398,20 +2398,99 @@ static int handle_gc_invite_response(GC_Chat *_Nonnull chat, GC_Connection *_Non
     return 0;
 }
 
+/** The version of the shared state and a hash. */
+#define GC_SETTINGS_PROOF_SIZE (sizeof(uint32_t) + CRYPTO_SHA256_SIZE)
+
+/** @brief Tells the client that a member refused our password and has a newer state than we do.
+ *
+ * We can't check whether that's true. So we stay connected to the others.
+ */
+static void handle_gc_refused_password(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat, const GC_Connection *_Nonnull gconn,
+                                       void *_Nullable userdata)
+{
+    if (gconn->settings_version <= chat->shared_state.version) {
+        return;
+    }
+
+    for (size_t i = 0; i < GC_MAX_REFUSED_VERSIONS; ++i) {
+        if (chat->refused_versions[i] == gconn->settings_version) {
+            return;
+        }
+    }
+
+    chat->refused_versions[chat->refused_versions_index] = gconn->settings_version;
+    chat->refused_versions_index = (chat->refused_versions_index + 1) % GC_MAX_REFUSED_VERSIONS;
+
+    if (c->rejected != nullptr) {
+        c->rejected(c->messenger, chat->group_number, GJ_INVALID_PASSWORD, userdata);
+    }
+}
+
+/** @brief Handles a proof that a peer has the shared state.
+ *
+ * Return 0 on success.
+ * Return -1 if packet has invalid size.
+ */
+static int handle_gc_settings_proof(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat, GC_Connection *_Nonnull gconn,
+                                    const uint8_t *_Nonnull data, uint16_t length, void *_Nullable userdata)
+{
+    if (length < GC_SETTINGS_PROOF_SIZE) {
+        return -1;
+    }
+
+    if (gconn->has_settings_proof || gconn->needs_password || gconn->confirmed) {
+        return 0;
+    }
+
+    net_unpack_u32(data, &gconn->settings_version);
+    gconn->has_settings_proof = true;
+
+    if (gconn->password_refused && gconn->settings_version > chat->shared_state.version) {
+        handle_gc_refused_password(c, chat, gconn, userdata);
+        gcc_mark_for_deletion(gconn, chat->tcp_conn, GC_EXIT_TYPE_DISCONNECTED, nullptr, 0);
+    }
+
+    return 0;
+}
+
+/** @brief Proves to a peer that we have the shared state.
+ *
+ * If it has the same one, it now knows that we have the same password. Others only learn the version.
+ *
+ * Return true on success.
+ */
+static bool send_gc_settings_proof(const GC_Chat *_Nonnull chat, GC_Connection *_Nonnull gconn)
+{
+    if (chat->signed_state.version == 0 || has_unconfirmed_password(chat)) {
+        return false;
+    }
+
+    uint8_t input[SIGNATURE_SIZE + ENC_PUBLIC_KEY_SIZE + ENC_PUBLIC_KEY_SIZE];
+    memcpy(input, chat->shared_state_sig, SIGNATURE_SIZE);
+    memcpy(input + SIGNATURE_SIZE, chat->self_public_key.enc, ENC_PUBLIC_KEY_SIZE);
+    memcpy(input + SIGNATURE_SIZE + ENC_PUBLIC_KEY_SIZE, gconn->addr.public_key.enc, ENC_PUBLIC_KEY_SIZE);
+
+    uint8_t data[GC_SETTINGS_PROOF_SIZE];
+    net_pack_u32(data, chat->signed_state.version);
+    crypto_sha256(data + sizeof(uint32_t), input, sizeof(input));
+
+    return send_lossy_group_packet(chat, gconn, data, sizeof(data), GP_SETTINGS_PROOF);
+}
+
 /**
  * @brief Handles an invite response reject packet.
  *
  * Return 0 if packet is handled correctly.
  * Return -1 if packet has invalid size.
  */
-static int handle_gc_invite_response_reject(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat, const GC_Connection *_Nonnull gconn,
+static int handle_gc_invite_response_reject(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat, GC_Connection *_Nonnull gconn,
         const uint8_t *_Nonnull data, uint16_t length, void *_Nullable userdata)
 {
     if (length < sizeof(uint8_t)) {
         return -1;
     }
 
-    if (gc_get_self_role(chat) == GR_FOUNDER) {
+    if (gc_get_self_role(chat) == GR_FOUNDER || gconn->needs_password || gconn->confirmed) {
         return 0;
     }
 
@@ -2424,6 +2503,17 @@ static int handle_gc_invite_response_reject(const GC_Session *_Nonnull c, GC_Cha
     if (type == GJ_INVALID_PASSWORD && chat->shared_state.version > 0) {
         // Other members may have an old one. The founder is always right.
         if (!gconn_is_founder(chat, gconn)) {
+            if (gconn->password_refused) {
+                return 0;
+            }
+
+            gconn->password_refused = true;
+
+            if (gconn->has_settings_proof && gconn->settings_version > chat->shared_state.version) {
+                handle_gc_refused_password(c, chat, gconn, userdata);
+                gcc_mark_for_deletion(gconn, chat->tcp_conn, GC_EXIT_TYPE_DISCONNECTED, nullptr, 0);
+            }
+
             return 0;
         }
     } else if (chat->connection_state == CS_CONNECTED) {
@@ -2512,6 +2602,11 @@ static int handle_gc_invite_request(GC_Chat *_Nonnull chat, uint32_t peer_number
     return 0;
 
 FAILED_INVITE:
+    if (invite_error == GJ_INVALID_PASSWORD) {
+        // If our version is newer, the peer has an old password.
+        send_gc_settings_proof(chat, gconn);
+    }
+
     send_gc_invite_response_reject(chat, gconn, invite_error);
 
     // The peer may know the new password. Then we need the answer to our own request.
@@ -6705,6 +6800,10 @@ static int handle_gc_lossy_packet_decoded(
             return handle_gc_invite_response_reject(c, chat, gconn, data, payload_len, userdata);
         }
 
+        case GP_SETTINGS_PROOF: {
+            return handle_gc_settings_proof(c, chat, gconn, data, payload_len, userdata);
+        }
+
         case GP_CUSTOM_PACKET: {
             return handle_gc_custom_packet(c, chat, peer, data, payload_len, false, userdata);
         }
@@ -8285,6 +8384,8 @@ int gc_rejoin_group(GC_Session *c, GC_Chat *chat, const uint8_t *passwd, uint16_
         }
     }
 
+    memset(chat->refused_versions, 0, sizeof(chat->refused_versions));
+    chat->refused_versions_index = 0;
     chat->time_connected = 0;
 
     if (group_can_handle_packets(chat)) {
