@@ -3086,6 +3086,9 @@ static int handle_gc_peer_info_response(const GC_Session *_Nonnull c, GC_Chat *_
         }
 
         unpacked_len += sizeof(uint16_t) + MAX_GC_PASSWORD_SIZE;
+    } else if (length >= sizeof(uint16_t) + MAX_GC_PASSWORD_SIZE + PACKED_GC_PEER_SIZE) {
+        // The peer doesn't know yet that there is no password any more.
+        unpacked_len += sizeof(uint16_t) + MAX_GC_PASSWORD_SIZE;
     }
 
     if (length <= unpacked_len) {
