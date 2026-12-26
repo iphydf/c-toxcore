@@ -849,6 +849,24 @@ TEST_F(GroupNewPeer, GetsASettingsProofForAWrongPassword)
             0xca, 0x69, 0x82, 0x1d, 0xb9, 0xd4, 0x06, 0x9b, 0xdd, 0x8b, 0x43, 0x69}));
 }
 
+// The password was removed, but Alice doesn't know it yet.
+TEST_F(GroupNewPeer, DoesNotHaveTheOldPasswordAsItsName)
+{
+    const std::string password = "secret";
+    const std::string name = "Alice";
+    std::vector<uint8_t> info(sizeof(uint16_t) + MAX_GC_PASSWORD_SIZE);
+    info[1] = password.size();
+    std::copy(password.begin(), password.end(), info.begin() + sizeof(uint16_t));
+    const size_t name_start = info.size() + sizeof(uint16_t);
+    info.resize(name_start + MAX_GC_NICK_SIZE + 1);
+    info[name_start - 1] = name.size();
+    std::copy(name.begin(), name.end(), info.begin() + name_start);
+    receive(alice_, info, GP_PEER_INFO_RESPONSE);
+
+    const GC_Peer &alice = chat_->group[alice_];
+    EXPECT_EQ(std::string(alice.nick, alice.nick + alice.nick_length), name);
+}
+
 class GroupSyncFlood : public GroupHandshake {
 protected:
     void SetUp() override
