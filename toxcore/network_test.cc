@@ -9,6 +9,7 @@
 #include <netinet/in.h>
 #endif /* __linux__ */
 
+#include <cerrno>
 #include <cstddef>
 #include <cstring>
 
@@ -209,6 +210,77 @@ TEST(IpportCmp, InvalidAlwaysComparesEqual)
     b.ip.value.v4.uint8[0] = 0xba;
 
     EXPECT_EQ(ipport_cmp_handler(&a, &b, sizeof(IP_Port)), 0);
+}
+
+// The network of a phone. The system can take its socket away.
+struct PhoneNetwork {
+    static const Network_Funcs *_Nullable funcs;
+    static int lost_socket;
+
+    static int recvfrom(void *_Nullable obj, Socket sock, std::uint8_t *_Nonnull buf,
+        std::size_t len, IP_Port *_Nonnull addr)
+    {
+        if (sock.value == lost_socket) {
+            errno = ENOTCONN;
+            return -1;
+        }
+        return funcs->recvfrom(obj, sock, buf, len, addr);
+    }
+
+    static Socket socket(void *_Nullable obj, int domain, int type, int protocol)
+    {
+        last_socket = funcs->socket(obj, domain, type, protocol);
+        return last_socket;
+    }
+
+    static Socket last_socket;
+};
+
+const Network_Funcs *_Nullable PhoneNetwork::funcs = nullptr;
+int PhoneNetwork::lost_socket = -1;
+Socket PhoneNetwork::last_socket = {-1};
+
+TEST(NetworkingPoll, OpensANewSocketWhenTheSystemTakesOurs)
+{
+    tox::test::SimulatedEnvironment env{12345};
+    auto phone = env.create_node();
+    auto computer = env.create_node();
+    PhoneNetwork::funcs = phone->c_network.funcs;
+    Network_Funcs funcs = *PhoneNetwork::funcs;
+    funcs.recvfrom = PhoneNetwork::recvfrom;
+    funcs.socket = PhoneNetwork::socket;
+    const Network net = {&funcs, phone->c_network.obj};
+
+    Logger *log = logger_new(&phone->c_memory);
+    IP ip;
+    ip_init(&ip, false);
+    Networking_Core *ours = new_networking_ex(log, &phone->c_memory, &net, &ip, 0, 0, nullptr);
+    Networking_Core *theirs
+        = new_networking_ex(log, &computer->c_memory, &computer->c_network, &ip, 0, 0, nullptr);
+    ASSERT_NE(ours, nullptr);
+    ASSERT_NE(theirs, nullptr);
+    const std::uint16_t port = net_port(ours);
+    int num_packets = 0;
+    networking_registerhandler(
+        ours, 42,
+        [](void *_Nullable object, const IP_Port *_Nonnull, const std::uint8_t *_Nonnull,
+            std::uint16_t, void *_Nullable) { return ++*static_cast<int *>(object); },
+        &num_packets);
+
+    PhoneNetwork::lost_socket = PhoneNetwork::last_socket.value;
+    networking_poll(ours, nullptr);
+
+    const IP_Port phone_address = {phone->node->ip, port};
+    const std::uint8_t packet[] = {42};
+    sendpacket(theirs, &phone_address, packet, sizeof(packet));
+    env.advance_time(100);
+    networking_poll(ours, nullptr);
+    EXPECT_EQ(net_port(ours), port);
+    EXPECT_EQ(num_packets, 1);
+
+    kill_networking(ours);
+    kill_networking(theirs);
+    logger_kill(log);
 }
 
 }  // namespace

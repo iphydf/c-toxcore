@@ -205,6 +205,11 @@ static bool should_ignore_connect_error(int err)
     return err == EWOULDBLOCK || err == EINPROGRESS;
 }
 
+static bool is_socket_lost(int err)
+{
+    return err == ENOTCONN;
+}
+
 static const char *_Nullable inet_ntop4(const struct in_addr *_Nonnull addr, char *_Nonnull buf, size_t bufsize)
 {
     return inet_ntop(AF_INET, addr, buf, bufsize);
@@ -237,6 +242,11 @@ static bool should_ignore_recv_error(int err)
 static bool should_ignore_connect_error(int err)
 {
     return err == WSAEWOULDBLOCK || err == WSAEINPROGRESS;
+}
+
+static bool is_socket_lost(int err)
+{
+    return err == WSAENOTCONN;
 }
 
 static const char *_Nullable inet_ntop4(const struct in_addr *_Nonnull addr, char *_Nonnull buf, size_t bufsize)
@@ -345,6 +355,11 @@ bool net_should_ignore_recv_error(int err)
 bool net_should_ignore_connect_error(int err)
 {
     return should_ignore_connect_error(err);
+}
+
+bool net_is_socket_lost(int err)
+{
+    return is_socket_lost(err);
 }
 
 static int sys_close(void *_Nullable obj, Socket sock)
