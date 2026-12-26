@@ -1306,6 +1306,7 @@ cc_test(
     srcs = ["onion_client_test.cc"],
     deps = [
         ":DHT_test_util",
+        ":TCP_common",
         ":attributes",
         ":crypto_core",
         ":group_onion_announce",

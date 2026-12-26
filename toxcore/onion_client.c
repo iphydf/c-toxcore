@@ -328,6 +328,39 @@ uint16_t onion_backup_nodes(const Onion_Client *onion_c, Node_format *nodes, uin
     return i;
 }
 
+/** @brief Find bootstrap nodes that are online, apart from the TCP relay at the start of the path.
+ *
+ * We don't know this about most of them. But if we're connected to the relay of a node, it's online.
+ *
+ * @return the number of nodes, at most ONION_PATH_LENGTH.
+ */
+static uint16_t online_bootstrap_nodes(const Onion_Client *_Nonnull onion_c, TCP_Connections_Number first_relay, Node_format nodes[_Nonnull ONION_PATH_LENGTH])
+{
+    const TCP_Connections *tcp_c = nc_get_tcp_c(onion_c->c);
+    const uint8_t *first_public_key = tcp_connections_relay_public_key(tcp_c, first_relay);
+    const uint16_t num_nodes_bs = min_u16(onion_c->path_nodes_index_bs, MAX_PATH_NODES);
+
+    Node_format relays[ONION_PATH_LENGTH];
+    const uint32_t num_relays = tcp_copy_connected_relays(tcp_c, relays, ONION_PATH_LENGTH);
+    uint16_t num_nodes = 0;
+
+    for (uint32_t i = 0; i < num_relays; ++i) {
+        if (first_public_key == nullptr || pk_equal(relays[i].public_key, first_public_key)) {
+            continue;
+        }
+
+        for (uint16_t j = 0; j < num_nodes_bs; ++j) {
+            if (pk_equal(relays[i].public_key, onion_c->path_nodes_bs[j].public_key)) {
+                nodes[num_nodes] = onion_c->path_nodes_bs[j];
+                ++num_nodes;
+                break;
+            }
+        }
+    }
+
+    return num_nodes;
+}
+
 /** @brief Put up to max_num random nodes in nodes, and how to reach the first one in first_hop.
  *
  * return the number of nodes.
@@ -375,9 +408,18 @@ static uint16_t random_nodes_path_onion(const Onion_Client *_Nonnull onion_c, No
                 return 0;
             }
 
-            for (unsigned int i = 1; i < max_num; ++i) {
-                const uint32_t rand_idx = random_range_u32(onion_c->rng, num_nodes_bs);
-                nodes[i] = onion_c->path_nodes_bs[rand_idx];
+            Node_format online[ONION_PATH_LENGTH];
+            const uint16_t num_online = online_bootstrap_nodes(onion_c, random_tcp, online);
+
+            if (num_online > 0) {
+                for (unsigned int i = 1; i < max_num; ++i) {
+                    nodes[i] = online[i % num_online];
+                }
+            } else {
+                for (unsigned int i = 1; i < max_num; ++i) {
+                    const uint32_t rand_idx = random_range_u32(onion_c->rng, num_nodes_bs);
+                    nodes[i] = onion_c->path_nodes_bs[rand_idx];
+                }
             }
         }
     }

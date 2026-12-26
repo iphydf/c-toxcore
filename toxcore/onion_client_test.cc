@@ -16,6 +16,7 @@
 
 #include "../testing/support/public/simulated_environment.hh"
 #include "DHT_test_util.hh"
+#include "TCP_common.h"
 #include "attributes.h"
 #include "crypto_core.h"
 #include "group_onion_announce.h"
@@ -83,6 +84,7 @@ public:
 
     IP_Port get_ip_port() const { return dht_wrapper_.get_ip_port(); }
     tox::test::ScopedToxSystem &node() { return dht_wrapper_.node(); }
+    const Onion *_Nonnull get_onion() { return REQUIRE_NOT_NULL(onion_server_.get()); }
     Onion_Announce *_Nonnull get_onion_announce()
     {
         return REQUIRE_NOT_NULL(onion_announce_.get());
@@ -1020,6 +1022,157 @@ TEST_F(OnionSearchTest, SendsOurDhtKeyAgainWhenItGetsLost)
     run_until([]() { return false; }, 1000);
     lose_data_ = false;
     EXPECT_TRUE(run_until([&]() { return found_bob; }, 10000));
+}
+
+// A TCP relay for one client. The real one doesn't work with simulated sockets yet.
+class OnionRelay {
+public:
+    static constexpr std::uint16_t kPort = 443;
+
+    explicit OnionRelay(OnionNode &node)
+        : node_(node)
+        , mem_(&node.node().c_memory)
+        , ns_(&node.node().c_network)
+        , listening_(net_socket(ns_, IP_TYPE_V4, TOX_SOCK_STREAM, TOX_PROTO_TCP))
+    {
+        set_socket_nonblock(ns_, listening_);
+        bind_to_port(ns_, listening_, IP_TYPE_V4, kPort);
+        net_listen(ns_, listening_, 1);
+    }
+
+    void poll()
+    {
+        if (!sock_valid(client_)) {
+            client_ = net_accept(ns_, listening_);
+        } else if (!connected_) {
+            connected_ = handle_handshake();
+        } else {
+            handle_packets();
+        }
+    }
+
+private:
+    bool handle_handshake()
+    {
+        std::uint8_t request[TCP_CLIENT_HANDSHAKE_SIZE];
+        const int length = read_tcp_packet(
+            node_.get_logger(), mem_, ns_, client_, request, sizeof(request), &address_);
+        if (length != sizeof(request)) {
+            return false;
+        }
+
+        std::uint8_t handshake_key[CRYPTO_SHARED_KEY_SIZE];
+        encrypt_precompute(request, node_.dht_secret_key(), handshake_key);
+        const std::uint8_t *nonce = request + CRYPTO_PUBLIC_KEY_SIZE;
+        std::uint8_t plain[TCP_HANDSHAKE_PLAIN_SIZE];
+        decrypt_data_symmetric(mem_, handshake_key, nonce, nonce + CRYPTO_NONCE_SIZE,
+            sizeof(plain) + CRYPTO_MAC_SIZE, plain);
+        std::copy_n(plain + CRYPTO_PUBLIC_KEY_SIZE, CRYPTO_NONCE_SIZE, nonce_);
+
+        std::uint8_t secret_key[CRYPTO_SECRET_KEY_SIZE];
+        std::uint8_t response_plain[TCP_HANDSHAKE_PLAIN_SIZE];
+        crypto_new_keypair(node_.get_random(), response_plain, secret_key);
+        random_nonce(node_.get_random(), response_plain + CRYPTO_PUBLIC_KEY_SIZE);
+        std::copy_n(response_plain + CRYPTO_PUBLIC_KEY_SIZE, CRYPTO_NONCE_SIZE, sent_nonce_);
+        encrypt_precompute(plain, secret_key, shared_key_);
+
+        std::uint8_t response[TCP_SERVER_HANDSHAKE_SIZE];
+        random_nonce(node_.get_random(), response);
+        encrypt_data_symmetric(mem_, handshake_key, response, response_plain,
+            sizeof(response_plain), response + CRYPTO_NONCE_SIZE);
+        net_send(ns_, node_.get_logger(), client_, response, sizeof(response), &address_, nullptr);
+        return true;
+    }
+
+    void handle_packets()
+    {
+        std::uint8_t packet[MAX_PACKET_SIZE];
+        const int length = read_packet_tcp_secure_connection(node_.get_logger(), mem_, ns_, client_,
+            &next_packet_length_, shared_key_, nonce_, packet, sizeof(packet), &address_);
+        if (length > 0 && packet[0] == TCP_PACKET_ONION_REQUEST) {
+            Destination source{};
+            source.type = DESTINATION_TYPE_TCP_CLIENT;
+            onion_send_1(node_.get_onion(), packet + 1 + CRYPTO_NONCE_SIZE,
+                length - 1 - CRYPTO_NONCE_SIZE, &source, packet + 1);
+        } else if (length > 0 && packet[0] == TCP_PACKET_PING) {
+            packet[0] = TCP_PACKET_PONG;
+            std::vector<std::uint8_t> response(sizeof(std::uint16_t) + length + CRYPTO_MAC_SIZE);
+            net_pack_u16(response.data(), length + CRYPTO_MAC_SIZE);
+            encrypt_data_symmetric(mem_, shared_key_, sent_nonce_, packet, length,
+                response.data() + sizeof(std::uint16_t));
+            increment_nonce(sent_nonce_);
+            net_send(ns_, node_.get_logger(), client_, response.data(), response.size(), &address_,
+                nullptr);
+        }
+    }
+
+    OnionNode &node_;
+    const Memory *mem_;
+    const Network *ns_;
+    Socket listening_;
+    Socket client_ = net_invalid_socket();
+    IP_Port address_{};
+    bool connected_ = false;
+    std::uint8_t shared_key_[CRYPTO_SHARED_KEY_SIZE];
+    std::uint8_t nonce_[CRYPTO_NONCE_SIZE];
+    std::uint8_t sent_nonce_[CRYPTO_NONCE_SIZE];
+    std::uint16_t next_packet_length_ = 0;
+};
+
+// Alice only uses TCP. The first of her bootstrap nodes are online, and some of these have a relay.
+class OnionRelayTest : public OnionClientTest {
+protected:
+    void run(int num_nodes, int num_online, int num_relays, int seconds)
+    {
+        OnionNode alice(env, 33445);
+        std::vector<std::unique_ptr<OnionNode>> nodes;
+        for (int i = 0; i < num_nodes; ++i) {
+            nodes.push_back(std::make_unique<OnionNode>(env, 33445));
+            const IP_Port ip_port = nodes[i]->get_ip_port();
+            onion_add_bs_path_node(alice.get_onion_client(), &ip_port, nodes[i]->dht_public_key());
+        }
+        std::vector<std::unique_ptr<OnionRelay>> relays;
+        for (int i = 0; i < num_relays; ++i) {
+            relays.push_back(std::make_unique<OnionRelay>(*nodes[i]));
+            IP_Port ip_port = nodes[i]->get_ip_port();
+            ip_port.port = net_htons(OnionRelay::kPort);
+            add_tcp_relay(alice.get_net_crypto(), &ip_port, nodes[i]->dht_public_key());
+        }
+
+        env.simulation().net().add_observer([&](const Packet &p) {
+            if (p.data.empty()
+                || (p.data[0] != NET_PACKET_ONION_SEND_1 && p.data[0] != NET_PACKET_ONION_SEND_2)) {
+                return;
+            }
+            for (int i = 0; i < num_nodes; ++i) {
+                const IP_Port ip_port = nodes[i]->get_ip_port();
+                if (ip_equal(&p.to.ip, &ip_port.ip)) {
+                    ++(i < num_online ? num_packets_online_ : num_packets_offline_);
+                }
+            }
+        });
+
+        for (int i = 0; i < seconds * 10; ++i) {
+            for (int j = 0; j < num_online; ++j) {
+                nodes[j]->poll(false);
+            }
+            for (const auto &relay : relays) {
+                relay->poll();
+            }
+            alice.poll();
+            env.advance_time(100);
+        }
+    }
+
+    int num_packets_online_ = 0;
+    int num_packets_offline_ = 0;
+};
+
+TEST_F(OnionRelayTest, StartsPathsThroughNodesThatAreOnline)
+{
+    run(10, 3, 3, 30);
+    EXPECT_GT(num_packets_online_, 20);
+    EXPECT_EQ(num_packets_offline_, 0);
 }
 
 }  // namespace
