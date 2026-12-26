@@ -114,6 +114,12 @@ int send_packet_tcp_connection(const TCP_Connections *_Nonnull tcp_c, int connec
  */
 bool get_random_tcp_onion_conn_number(const TCP_Connections *_Nonnull tcp_c, TCP_Connections_Number *_Nonnull number);
 
+/** @brief Return the public key of the relay with this TCP connection number.
+ *
+ * @retval NULL if we aren't connected to it.
+ */
+const uint8_t *_Nullable tcp_connections_relay_public_key(const TCP_Connections *_Nonnull tcp_c, TCP_Connections_Number number);
+
 /** @brief Put IP_Port of a random onion TCP connection in ip_port.
  *
  * return true on success.
