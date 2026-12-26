@@ -175,6 +175,7 @@ struct Onion_Client {
 
     unsigned int onion_connected;
     bool udp_connected;
+    bool only_lan;  // whether we can only reach nodes in our own network
 
     onion_group_announce_cb *_Nullable group_announce_response;
     void *_Nullable group_announce_response_user_data;
@@ -276,6 +277,54 @@ bool onion_add_bs_path_node(Onion_Client *onion_c, const IP_Port *ip_port, const
     return true;
 }
 
+/** @brief Check whether we can only reach nodes in our own network.
+ *
+ * Some networks block UDP. Then we need a TCP relay outside.
+ */
+static bool onion_only_lan(const Onion_Client *_Nonnull onion_c)
+{
+    if (dht_non_lan_connected(onion_c->dht)) {
+        return false;
+    }
+
+    Node_format relays[NUM_ONION_TCP_CONNECTIONS];
+    const uint32_t num_relays = tcp_copy_connected_relays(nc_get_tcp_c(onion_c->c), relays, NUM_ONION_TCP_CONNECTIONS);
+
+    for (uint32_t i = 0; i < num_relays; ++i) {
+        if (!ip_is_lan(&relays[i].ip_port.ip)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+/** @brief Check whether our paths start with UDP instead of TCP. */
+static bool onion_uses_udp(const Onion_Client *_Nonnull onion_c)
+{
+    return dht_isconnected(onion_c->dht) && (onion_c->only_lan || dht_non_lan_connected(onion_c->dht));
+}
+
+/** @brief Forget the path nodes in our own network. Nobody outside can reach them. */
+static void remove_lan_path_nodes(Onion_Client *_Nonnull onion_c)
+{
+    const uint16_t num_nodes = min_u16(onion_c->path_nodes_index, MAX_PATH_NODES);
+    uint16_t num_kept = 0;
+
+    for (uint16_t i = 0; i < num_nodes; ++i) {
+        if (!ip_is_lan(&onion_c->path_nodes[i].ip_port.ip)) {
+            onion_c->path_nodes[num_kept] = onion_c->path_nodes[i];
+            ++num_kept;
+        }
+    }
+
+    for (uint16_t i = num_kept; i < num_nodes; ++i) {
+        onion_c->path_nodes[i] = empty_node_format;
+    }
+
+    onion_c->path_nodes_index = num_kept;
+}
+
 /** @brief Add a node to the path_nodes array.
  *
  * return -1 on failure
@@ -284,6 +333,11 @@ bool onion_add_bs_path_node(Onion_Client *onion_c, const IP_Port *ip_port, const
 static int onion_add_path_node(Onion_Client *_Nonnull onion_c, const IP_Port *_Nonnull ip_port, const uint8_t *_Nonnull public_key)
 {
     if (ip_port->ip.type != IP_TYPE_V4 && ip_port->ip.type != IP_TYPE_V6) {
+        return -1;
+    }
+
+    // Nobody outside can reach them.
+    if (ip_is_lan(&ip_port->ip) && !onion_c->only_lan) {
         return -1;
     }
 
@@ -445,8 +499,7 @@ static uint16_t random_nodes_path_onion(const Onion_Client *_Nonnull onion_c, No
 
     const uint16_t num_nodes = min_u16(onion_c->path_nodes_index, MAX_PATH_NODES);
 
-    // if (dht_non_lan_connected(onion_c->dht)) {
-    if (dht_isconnected(onion_c->dht)) {
+    if (onion_uses_udp(onion_c)) {
         if (num_nodes == 0) {
             return 0;
         }
@@ -608,7 +661,7 @@ static int random_path(const Onion_Client *_Nonnull onion_c, Onion_Client_Paths 
 
     // If we only know a few nodes, some of them may be offline or behind a firewall. Then we need
     // every path that works.
-    const bool knows_enough = dht_isconnected(onion_c->dht)
+    const bool knows_enough = onion_uses_udp(onion_c)
                               ? onion_c->path_nodes_index >= 2 * ONION_PATH_LENGTH
                               : onion_c->path_nodes_index + onion_c->path_nodes_index_bs > 2 * (ONION_PATH_LENGTH - 1);
     const bool avoid_dest = knows_enough && !onion_gets_no_answers(onion_c);
@@ -1012,7 +1065,7 @@ static int client_add_to_list(Onion_Client *_Nonnull onion_c, uint32_t num, cons
     node_list[index].ip_port = *ip_port;
 
     // Anyone can run nodes close to our public key, so we only use these for paths if we have no others.
-    if (!dht_isconnected(onion_c->dht)) {
+    if (!onion_uses_udp(onion_c)) {
         onion_add_path_node(onion_c, ip_port, public_key);
     }
 
@@ -2431,6 +2484,14 @@ void do_onion_client(Onion_Client *onion_c)
         return;
     }
 
+    const bool only_lan = onion_only_lan(onion_c);
+
+    if (onion_c->only_lan && !only_lan) {
+        remove_lan_path_nodes(onion_c);
+    }
+
+    onion_c->only_lan = only_lan;
+
     if (mono_time_is_timeout(onion_c->mono_time, onion_c->first_run, ONION_CONNECTION_SECONDS)) {
         populate_path_nodes(onion_c);
         do_announce(onion_c);
@@ -2452,10 +2513,10 @@ void do_onion_client(Onion_Client *onion_c)
         }
     }
 
-    onion_c->udp_connected = dht_non_lan_connected(onion_c->dht);
+    onion_c->udp_connected = onion_uses_udp(onion_c);
 
     if (mono_time_is_timeout(onion_c->mono_time, onion_c->first_run, ONION_CONNECTION_SECONDS * 2)) {
-        set_tcp_onion_status(nc_get_tcp_c(onion_c->c), !onion_c->udp_connected);
+        set_tcp_onion_status(nc_get_tcp_c(onion_c->c), !dht_non_lan_connected(onion_c->dht));
     }
 
     if (onion_paths_work(onion_c)) {

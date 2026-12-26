@@ -1,17 +1,21 @@
 // clang-format off
 #include "../testing/support/public/simulated_environment.hh"
+#include "../testing/support/public/simulation.hh"
 #include "tox.h"
 // clang-format on
 
 #include <gtest/gtest.h>
 
 #include <array>
+#include <memory>
+#include <utility>
 #include <vector>
 
 #include "Messenger.h"
 #include "attributes.h"
 #include "crypto_core.h"
 #include "group.h"
+#include "network.h"
 #include "tox_dispatch.h"
 #include "tox_log_level.h"
 #include "tox_options.h"
@@ -566,6 +570,79 @@ TEST(Tox, PrivateNullArgumentsGetTheirDocumentedErrors)
     EXPECT_EQ(nodes_err, TOX_ERR_DHT_SEND_NODES_REQUEST_NULL);
 
     tox_kill(tox);
+}
+
+// The network of Alice and Carol blocks UDP to the internet, but they know each other from LAN
+// discovery.
+TEST(Tox, FindsFriendsIfOnlyTheLanAllowsUdp)
+{
+    tox::test::Simulation sim{12345};
+    const auto is_lan = [](const IP &ip) { return ip.value.v4.uint8[0] == 192; };
+    sim.net().add_filter([&](const tox::test::Packet &p) {
+        return p.is_tcp || is_lan(p.from.ip) == is_lan(p.to.ip);
+    });
+
+    constexpr uint16_t kHttpsPort = 443;
+    constexpr size_t kNumRelays = 4;
+    std::vector<std::unique_ptr<tox::test::SimulatedNode>> nodes;
+    std::vector<tox::test::SimulatedNode::ToxPtr> toxes;
+    const auto create = [&](std::unique_ptr<tox::test::SimulatedNode> node) {
+        std::unique_ptr<Tox_Options, decltype(&tox_options_free)> opts(
+            tox_options_new(nullptr), tox_options_free);
+        tox_options_set_ipv6_enabled(opts.get(), false);
+        tox_options_set_local_discovery_enabled(opts.get(), false);
+        tox_options_set_tcp_port(opts.get(), nodes.size() < kNumRelays ? kHttpsPort : 0);
+        nodes.push_back(std::move(node));
+        toxes.push_back(nodes.back()->create_tox(opts.get()));
+        return toxes.back().get();
+    };
+    const auto bootstrap = [&](Tox *tox, size_t to) {
+        uint8_t dht_id[TOX_PUBLIC_KEY_SIZE];
+        tox_self_get_dht_id(toxes[to].get(), dht_id);
+        char ip[TOX_INET_ADDRSTRLEN];
+        ip_parse_addr(&nodes[to]->ip, ip, sizeof(ip));
+        const uint16_t port = tox_self_get_udp_port(toxes[to].get(), nullptr);
+        EXPECT_TRUE(tox_bootstrap(tox, ip, port, dht_id, nullptr));
+        if (to < kNumRelays) {
+            EXPECT_TRUE(tox_add_tcp_relay(tox, ip, kHttpsPort, dht_id, nullptr));
+        }
+    };
+    const auto add_friend = [](Tox *tox, const Tox *other) {
+        uint8_t pk[TOX_PUBLIC_KEY_SIZE];
+        tox_self_get_public_key(other, pk);
+        tox_friend_add_norequest(tox, pk, nullptr);
+    };
+
+    for (size_t i = 0; i < kNumRelays; ++i) {
+        create(sim.create_node());
+    }
+    Tox *bob = create(sim.create_node());
+    Tox *alice = create(sim.create_node(tox::test::make_ip(0xC0A80002)));
+    Tox *carol = create(sim.create_node(tox::test::make_ip(0xC0A80003)));
+    for (size_t i = 0; i < toxes.size(); ++i) {
+        for (size_t to = 0; to < kNumRelays; ++to) {
+            if (to != i) {
+                bootstrap(toxes[i].get(), to);
+            }
+        }
+    }
+    bootstrap(alice, toxes.size() - 1);
+    bootstrap(carol, toxes.size() - 2);
+    add_friend(alice, bob);
+    add_friend(bob, alice);
+
+    const auto sees_bob = [alice]() {
+        return tox_friend_get_connection_status(alice, 0, nullptr) != TOX_CONNECTION_NONE;
+    };
+    sim.run_until(
+        [&]() {
+            for (const auto &tox : toxes) {
+                tox_iterate(tox.get(), nullptr);
+            }
+            return sees_bob();
+        },
+        60000);
+    EXPECT_TRUE(sees_bob());
 }
 
 TEST(Tox, FreeFunctionsTakeNull)
