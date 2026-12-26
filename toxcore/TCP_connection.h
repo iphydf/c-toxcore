@@ -94,6 +94,9 @@ uint32_t tcp_connections_count(const TCP_Connections *_Nonnull tcp_c);
 /** @brief Returns the number of connected TCP relays. */
 uint32_t tcp_connected_relays_count(const TCP_Connections *_Nonnull tcp_c);
 
+/** @brief Returns true if we are connected to at least one non-LAN TCP relay. */
+bool tcp_has_non_lan_connected_relay(const TCP_Connections *_Nonnull tcp_c);
+
 /** @brief Returns true if we are currently connected to the TCP relay with the passed public key. */
 bool tcp_relay_is_connected(const TCP_Connections *_Nonnull tcp_c, const uint8_t *_Nonnull relay_pk);
 

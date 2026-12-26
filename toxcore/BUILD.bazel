@@ -1672,6 +1672,7 @@ cc_test(
         ":attributes",
         ":crypto_core",
         ":group",
+        ":network",
         ":os_random",
         ":tox",
         ":tox_dispatch",

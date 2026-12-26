@@ -239,7 +239,12 @@ void Simulation::tick_complete(uint32_t next_delay_ms)
 
 std::unique_ptr<SimulatedNode> Simulation::create_node()
 {
-    auto node = std::make_unique<SimulatedNode>(*this, ++node_count_);
+    return create_node(make_node_ip(node_count_ + 1));
+}
+
+std::unique_ptr<SimulatedNode> Simulation::create_node(const IP &ip)
+{
+    auto node = std::make_unique<SimulatedNode>(*this, ++node_count_, ip);
     if (net_->is_verbose()) {
         uint32_t ip4 = net_ntohl(node->ip.value.v4.uint32);
         std::cerr << "[Simulation] Created node " << node_count_ << " with IP "
@@ -251,15 +256,15 @@ std::unique_ptr<SimulatedNode> Simulation::create_node()
 
 // --- SimulatedNode ---
 
-SimulatedNode::SimulatedNode(Simulation &sim, uint32_t node_id)
+SimulatedNode::SimulatedNode(Simulation &sim, uint32_t node_id, const IP &node_ip)
     : sim_(sim)
-    , network_(std::make_unique<FakeNetworkStack>(sim.net(), make_node_ip(node_id)))
+    , network_(std::make_unique<FakeNetworkStack>(sim.net(), node_ip))
     , random_(std::make_unique<FakeRandom>(sim.seed() + node_id))
     , memory_(std::make_unique<FakeMemory>())
     , c_network(network_->c_network())
     , c_random(random_->c_random())
     , c_memory(memory_->c_memory())
-    , ip(make_node_ip(node_id))
+    , ip(node_ip)
 {
 }
 

@@ -310,6 +310,27 @@ uint32_t tcp_connected_relays_count(const TCP_Connections *tcp_c)
     return count;
 }
 
+bool tcp_has_non_lan_connected_relay(const TCP_Connections *tcp_c)
+{
+    const uint32_t size = tcp_connections_count(tcp_c);
+
+    for (uint32_t i = 0; i < size; ++i) {
+        const TCP_con *tcp_con = get_tcp_connection(tcp_c, i);
+
+        if (tcp_con == nullptr || tcp_con->status != TCP_CONN_CONNECTED || tcp_con->connection == nullptr) {
+            continue;
+        }
+
+        const IP_Port ip_port = tcp_con_ip_port(tcp_con->connection);
+
+        if (!ip_is_lan(&ip_port.ip)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 /** @brief Send a packet to the TCP connection.
  *
  * return -1 on failure.
