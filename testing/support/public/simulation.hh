@@ -161,6 +161,8 @@ public:
 
     // Node Factory
     std::unique_ptr<SimulatedNode> create_node();
+    // Create a node with this address. It can be in a LAN.
+    std::unique_ptr<SimulatedNode> create_node(const IP &ip);
 
 private:
     std::unique_ptr<FakeClock> clock_;
@@ -191,7 +193,7 @@ private:
  */
 class SimulatedNode : public Environment {
 public:
-    explicit SimulatedNode(Simulation &sim, uint32_t node_id);
+    SimulatedNode(Simulation &sim, uint32_t node_id, const IP &ip);
     ~SimulatedNode() override;
 
     // Environment Interface
