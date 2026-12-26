@@ -424,78 +424,126 @@ static bool peer_has_voice(const GC_Peer *_Nonnull peer, Group_Voice_State voice
     }
 }
 
+/** @brief Packs a saved peer into `data` after the first `packed_len` bytes.
+ *
+ * If `allow_empty` is true, an entry with no IP_Port or TCP relay is still packed with
+ * a placeholder zero relay (used as a separator before never-met peers).
+ *
+ * Return false if buffer is too small.
+ */
+static bool pack_gc_saved_peer(const Logger *_Nonnull log, const GC_SavedPeerInfo *_Nonnull saved_peer, uint8_t *_Nonnull data, uint16_t length,
+                               uint16_t *_Nonnull packed_len, uint16_t *_Nonnull count, bool allow_empty)
+{
+    if (!allow_empty && !saved_peer_is_valid(saved_peer)) {
+        return true;
+    }
+
+    int packed_ipp_len = 0;
+    int packed_tcp_len = 0;
+
+    if (ipport_isset(&saved_peer->ip_port)) {
+        if (*packed_len > length) {
+            return false;
+        }
+
+        packed_ipp_len = pack_ip_port(log, data + *packed_len, length - *packed_len, &saved_peer->ip_port);
+
+        if (packed_ipp_len > 0) {
+            *packed_len += packed_ipp_len;
+        }
+    }
+
+    if (*packed_len > length) {
+        return false;
+    }
+
+    // Always write a relay, because otherwise the public key could be mistaken for one.
+    Node_format tcp_relay = saved_peer->tcp_relay;
+
+    if (!ipport_isset(&tcp_relay.ip_port)) {
+        tcp_relay = (Node_format) {
+            0
+        };
+        tcp_relay.transport = TRANSPORT_TCP;
+        tcp_relay.ip_port.ip.type = IP_TYPE_V4;
+    }
+
+    packed_tcp_len = pack_nodes(log, data + *packed_len, length - *packed_len, &tcp_relay, 1);
+
+    if (packed_tcp_len > 0) {
+        *packed_len += packed_tcp_len;
+    }
+
+    if (*packed_len + ENC_PUBLIC_KEY_SIZE > length) {
+        return false;
+    }
+
+    if (packed_tcp_len > 0 || packed_ipp_len > 0) {
+        memcpy(data + *packed_len, saved_peer->public_key, ENC_PUBLIC_KEY_SIZE);
+        *packed_len += ENC_PUBLIC_KEY_SIZE;
+        ++*count;
+    } else {
+        LOGGER_WARNING(log, "Failed to pack saved peer");
+    }
+
+    return true;
+}
+
 int pack_gc_saved_peers(const GC_Chat *chat, uint8_t *data, uint16_t length, uint16_t *processed)
 {
     uint16_t packed_len = 0;
     uint16_t count = 0;
 
-    for (uint16_t i = 0; i < chat->num_own_relays; ++i) {
-        const int relay_len = pack_nodes(chat->log, data + packed_len, length - packed_len, &chat->own_relays[i], 1);
+    bool has_never_met = false;
 
-        if (relay_len <= 0 || packed_len + relay_len + ENC_PUBLIC_KEY_SIZE > length) {
-            return -1;
+    for (uint16_t i = 0; i < GC_MAX_SAVED_PEERS; ++i) {
+        if (saved_peer_is_valid(&chat->saved_peers[i]) && chat->saved_peers[i].never_met) {
+            has_never_met = true;
+            break;
         }
-
-        packed_len += relay_len;
-        memcpy(data + packed_len, chat->self_public_key.enc, ENC_PUBLIC_KEY_SIZE);
-        packed_len += ENC_PUBLIC_KEY_SIZE;
-        ++count;
     }
 
+    const uint16_t num_separators = chat->num_own_relays > 0 ? chat->num_own_relays : (has_never_met ? 1 : 0);
+
     // Leave out the last few peers if there isn't enough space.
-    for (uint32_t i = 0; i < GC_MAX_SAVED_PEERS && count < GC_MAX_SAVED_PEERS; ++i) {
+    for (uint16_t i = 0; i < GC_MAX_SAVED_PEERS && count + num_separators < GC_MAX_SAVED_PEERS; ++i) {
         const GC_SavedPeerInfo *saved_peer = &chat->saved_peers[i];
 
-        if (!saved_peer_is_valid(saved_peer)) {
-            continue;
+        if (!saved_peer->never_met && !pack_gc_saved_peer(chat->log, saved_peer, data, length, &packed_len, &count, false)) {
+            return -1;
         }
+    }
 
-        int packed_ipp_len = 0;
-        int packed_tcp_len = 0;
+    const uint16_t count_before_sep = count;
 
-        if (ipport_isset(&saved_peer->ip_port)) {
-            if (packed_len > length) {
+    if (chat->num_own_relays > 0) {
+        for (uint16_t i = 0; i < chat->num_own_relays; ++i) {
+            GC_SavedPeerInfo own_relay = {{0}};
+            memcpy(own_relay.public_key, chat->self_public_key.enc, ENC_PUBLIC_KEY_SIZE);
+            own_relay.tcp_relay = chat->own_relays[i];
+
+            if (!pack_gc_saved_peer(chat->log, &own_relay, data, length, &packed_len, &count, false)) {
                 return -1;
             }
+        }
+    } else if (has_never_met && count + 1 < GC_MAX_SAVED_PEERS) {
+        // Without own relays, write a self-keyed sentinel with an unset relay so unpacking
+        // still distinguishes never-met peers from met ones (and older versions ignore it).
+        GC_SavedPeerInfo sentinel = {{0}};
+        memcpy(sentinel.public_key, chat->self_public_key.enc, ENC_PUBLIC_KEY_SIZE);
 
-            packed_ipp_len = pack_ip_port(chat->log, data + packed_len, length - packed_len, &saved_peer->ip_port);
+        if (!pack_gc_saved_peer(chat->log, &sentinel, data, length, &packed_len, &count, true)) {
+            return -1;
+        }
+    }
 
-            if (packed_ipp_len > 0) {
-                packed_len += packed_ipp_len;
+    if (count > count_before_sep) {
+        for (uint16_t i = 0; i < GC_MAX_SAVED_PEERS && count < GC_MAX_SAVED_PEERS; ++i) {
+            const GC_SavedPeerInfo *saved_peer = &chat->saved_peers[i];
+
+            if (saved_peer->never_met && !pack_gc_saved_peer(chat->log, saved_peer, data, length, &packed_len, &count, false)) {
+                return -1;
             }
-        }
-
-        if (packed_len > length) {
-            return -1;
-        }
-
-        // Always write a relay, because otherwise the public key could be mistaken for one.
-        Node_format tcp_relay = saved_peer->tcp_relay;
-
-        if (!ipport_isset(&tcp_relay.ip_port)) {
-            tcp_relay = (Node_format) {
-                0
-            };
-            tcp_relay.transport = TRANSPORT_TCP;
-            tcp_relay.ip_port.ip.type = IP_TYPE_V4;
-        }
-
-        packed_tcp_len = pack_nodes(chat->log, data + packed_len, length - packed_len, &tcp_relay, 1);
-
-        if (packed_tcp_len > 0) {
-            packed_len += packed_tcp_len;
-        }
-
-        if (packed_len + ENC_PUBLIC_KEY_SIZE > length) {
-            return -1;
-        }
-
-        if (packed_tcp_len > 0 || packed_ipp_len > 0) {
-            memcpy(data + packed_len, chat->saved_peers[i].public_key, ENC_PUBLIC_KEY_SIZE);
-            packed_len += ENC_PUBLIC_KEY_SIZE;
-            ++count;
-        } else {
-            LOGGER_WARNING(chat->log, "Failed to pack saved peer");
         }
     }
 
@@ -510,6 +558,7 @@ int unpack_gc_saved_peers(GC_Chat *chat, const uint8_t *data, uint16_t length)
 {
     uint16_t count = 0;
     uint16_t unpacked_len = 0;
+    bool seen_self = false;
 
     for (size_t i = 0; unpacked_len < length && i < GC_MAX_SAVED_PEERS; ++i) {
         GC_SavedPeerInfo *saved_peer = &chat->saved_peers[i];
@@ -549,7 +598,9 @@ int unpack_gc_saved_peers(GC_Chat *chat, const uint8_t *data, uint16_t length)
         }
 
         if (pk_equal(saved_peer->public_key, chat->self_public_key.enc)) {
-            if (chat->num_own_relays < NUM_ONION_TCP_CONNECTIONS) {
+            seen_self = true;
+
+            if (ipport_isset(&saved_peer->tcp_relay.ip_port) && chat->num_own_relays < NUM_ONION_TCP_CONNECTIONS) {
                 chat->own_relays[chat->num_own_relays] = saved_peer->tcp_relay;
                 ++chat->num_own_relays;
             }
@@ -559,6 +610,14 @@ int unpack_gc_saved_peers(GC_Chat *chat, const uint8_t *data, uint16_t length)
                     0
                 }
             };
+        } else {
+            // Peers that we never met come after our own relays (or the self sentinel).
+            saved_peer->never_met = seen_self;
+
+            if (seen_self) {
+                ++chat->never_met_seq;
+                saved_peer->never_met_order = chat->never_met_seq;
+            }
         }
     }
 
@@ -852,6 +911,9 @@ static void copy_gc_saved_peer(const Random *_Nonnull rng, const GC_Connection *
     }
 
     addr->ip_port = gconn->addr.ip_port;
+    addr->never_met = !gconn->confirmed;
+    addr->never_met_order = 0;
+    addr->never_met_tries = 0;
     memcpy(addr->public_key, gconn->addr.public_key.enc, ENC_PUBLIC_KEY_SIZE);
 }
 
@@ -898,7 +960,8 @@ static void saved_peers_remove_entry(GC_Chat *_Nonnull chat, const uint8_t *_Non
  * A vacant entry is an entry that does not have either an IP_port or tcp relay set (invalid),
  * or an entry containing info on a peer that is not presently online (offline).
  *
- * Invalid entries are given priority over offline entries.
+ * Invalid entries are given priority over offline entries. We take the offline entry
+ * that we haven't heard from for the longest time.
  *
  * Returns -1 if there are no vacant indices.
  */
@@ -921,7 +984,7 @@ static int saved_peers_get_new_index(const GC_Chat *_Nonnull chat, const uint8_t
     }
 
     // now look for entries with offline peers
-    for (uint16_t i = 0; i < GC_MAX_SAVED_PEERS; ++i) {
+    for (int i = GC_MAX_SAVED_PEERS - 1; i >= 0; --i) {
         const GC_SavedPeerInfo *saved_peer = &chat->saved_peers[i];
 
         const int peernumber = get_peer_number_of_enc_pk(chat, saved_peer->public_key, true);
@@ -951,8 +1014,66 @@ static void add_gc_saved_peers(GC_Chat *_Nonnull chat, const GC_Connection *_Non
         return;
     }
 
-    GC_SavedPeerInfo *saved_peer = &chat->saved_peers[idx];
-    copy_gc_saved_peer(chat->rng, gconn, saved_peer);
+    memmove(&chat->saved_peers[1], &chat->saved_peers[0], idx * sizeof(GC_SavedPeerInfo));
+    copy_gc_saved_peer(chat->rng, gconn, &chat->saved_peers[0]);
+}
+
+/** @brief Saves a peer that another member told us about.
+ *
+ * If it's offline, we try to connect to it later. When all never-met slots are
+ * full, the entry with the most failed attempts (oldest on a tie) is replaced so
+ * online, dead or forged peers cannot permanently block new ones.
+ */
+static void add_gc_peer_never_met(GC_Chat *_Nonnull chat, const GC_Connection *_Nonnull gconn)
+{
+    const int known_idx = saved_peer_index(chat, gconn->addr.public_key.enc);
+
+    if (known_idx != -1) {
+        if (chat->saved_peers[known_idx].never_met) {
+            const uint64_t never_met_order = chat->saved_peers[known_idx].never_met_order;
+            const uint16_t never_met_tries = chat->saved_peers[known_idx].never_met_tries;
+            copy_gc_saved_peer(chat->rng, gconn, &chat->saved_peers[known_idx]);
+            chat->saved_peers[known_idx].never_met_order = never_met_order;
+            chat->saved_peers[known_idx].never_met_tries = never_met_tries;
+        }
+
+        return;
+    }
+
+    int free_idx = -1;
+    int evict_idx = -1;
+    uint16_t num_never_met = 0;
+
+    for (uint16_t i = 0; i < GC_MAX_SAVED_PEERS; ++i) {
+        const GC_SavedPeerInfo *peer = &chat->saved_peers[i];
+
+        if (!saved_peer_is_valid(peer)) {
+            free_idx = i;
+        } else if (peer->never_met) {
+            ++num_never_met;
+
+            if (evict_idx == -1
+                    || peer->never_met_tries > chat->saved_peers[evict_idx].never_met_tries
+                    || (peer->never_met_tries == chat->saved_peers[evict_idx].never_met_tries
+                        && peer->never_met_order < chat->saved_peers[evict_idx].never_met_order)) {
+                evict_idx = i;
+            }
+        }
+    }
+
+    int target_idx = -1;
+
+    if (free_idx != -1 && num_never_met < GC_MAX_SAVED_PEERS_NEVER_MET) {
+        target_idx = free_idx;
+    } else if (evict_idx != -1) {
+        target_idx = evict_idx;
+    }
+
+    if (target_idx != -1) {
+        copy_gc_saved_peer(chat->rng, gconn, &chat->saved_peers[target_idx]);
+        ++chat->never_met_seq;
+        chat->saved_peers[target_idx].never_met_order = chat->never_met_seq;
+    }
 }
 
 /** @brief Finds the first vacant spot in the saved peers list and fills it with a present
@@ -1961,6 +2082,10 @@ static bool unpack_gc_sync_announce(GC_Chat *_Nonnull chat, const uint8_t *_Nonn
 
         new_gconn->pending_handshake_type = HS_PEER_INFO_EXCHANGE;
 
+        if (!is_public_chat(chat)) {
+            add_gc_peer_never_met(chat, new_gconn);
+        }
+
         return true;
     }
 
@@ -2000,8 +2125,11 @@ static int handle_gc_sync_response(const GC_Session *_Nonnull c, GC_Chat *_Nonnu
         return 0;
     }
 
-    // A peer sends one sync response for each of its peers.
-    if (gconn->sync_responses >= get_gc_peer_limit(chat)) {
+    // A peer sends one sync response for each of its peers (plus offline peers in private groups).
+    const uint32_t max_sync_responses = (uint32_t)get_gc_peer_limit(chat)
+                                        + (is_public_chat(chat) ? 0 : GC_SYNC_RESPONSE_MAX_OFFLINE_PEERS);
+
+    if (gconn->sync_responses >= max_sync_responses) {
         LOGGER_DEBUG(chat->log, "Ignoring sync response over the peer limit from peer %u", peer_number);
         return 0;
     }
@@ -2074,6 +2202,61 @@ static bool create_sync_announce(const GC_Chat *_Nonnull chat, const GC_Connecti
     return true;
 }
 
+/** @brief Tells a peer about the offline members that we saw last.
+ *
+ * When they come back, we may be offline ourselves.
+ *
+ * Return the number of members we sent.
+ */
+static uint32_t send_gc_offline_peers(const GC_Chat *_Nonnull chat, GC_Connection *_Nonnull gconn)
+{
+    uint32_t num_sent = 0;
+
+    for (uint16_t i = 0; i < GC_MAX_SAVED_PEERS && num_sent < GC_SYNC_RESPONSE_MAX_OFFLINE_PEERS; ++i) {
+        const GC_SavedPeerInfo *saved_peer = &chat->saved_peers[i];
+
+        // Somebody may have made them up.
+        if (!saved_peer_is_valid(saved_peer) || saved_peer->never_met) {
+            continue;
+        }
+
+        if (get_peer_number_of_enc_pk(chat, saved_peer->public_key, true) != -1
+                || pk_equal(saved_peer->public_key, gconn->addr.public_key.enc)) {
+            continue;
+        }
+
+        GC_Announce announce = {0};
+        memcpy(announce.peer_public_key, saved_peer->public_key, ENC_PUBLIC_KEY_SIZE);
+
+        if (ipport_isset(&saved_peer->ip_port)) {
+            announce.ip_port = saved_peer->ip_port;
+            announce.ip_port_is_set = true;
+        }
+
+        if (ipport_isset(&saved_peer->tcp_relay.ip_port)) {
+            announce.tcp_relays[0] = saved_peer->tcp_relay;
+            announce.tcp_relays_count = 1;
+        }
+
+        uint8_t data[GCA_ANNOUNCE_MAX_SIZE];
+        const int length = gca_pack_announce(chat->log, data, sizeof(data), &announce);
+
+        if (length <= 0) {
+            LOGGER_WARNING(chat->log, "Failed to pack announce: %d", length);
+            continue;
+        }
+
+        if (!send_gc_sync_response(chat, gconn, data, (uint16_t)length)) {
+            LOGGER_WARNING(chat->log, "Failed to send peer announce info");
+            continue;
+        }
+
+        ++num_sent;
+    }
+
+    return num_sent;
+}
+
 static bool sync_response_send_peers(GC_Chat *_Nonnull chat, GC_Connection *_Nonnull gconn, uint32_t peer_number, bool first_sync)
 {
     // Always respond to a peer's first sync request
@@ -2124,6 +2307,11 @@ static bool sync_response_send_peers(GC_Chat *_Nonnull chat, GC_Connection *_Non
     }
 
     mem_delete(chat->mem, response);
+
+    // Peers of public groups find each other on the DHT.
+    if (first_sync && !is_public_chat(chat)) {
+        num_announces += send_gc_offline_peers(chat, gconn);
+    }
 
     if (num_announces == 0) {
         // we send an empty sync response even if we didn't send any peers as an acknowledgement
@@ -7457,8 +7645,13 @@ int peer_add(GC_Chat *chat, const IP_Port *ipp, const uint8_t *public_key)
     }
 
     // Only confirmed peers count towards the peer limit, so limit the
-    // unconfirmed ones too. Joining a full group adds about that many.
-    if (chat->numpeers - get_gc_confirmed_numpeers(chat) >= min_u16(get_gc_peer_limit(chat), MAX_GC_UNCONFIRMED_PEERS)) {
+    // unconfirmed ones too. Joining a full group adds about that many
+    // (plus offline peers in private groups).
+    const uint32_t max_unconfirmed = min_u32((uint32_t)get_gc_peer_limit(chat)
+                                     + (is_public_chat(chat) ? 0 : GC_SYNC_RESPONSE_MAX_OFFLINE_PEERS),
+                                     MAX_GC_UNCONFIRMED_PEERS);
+
+    if (chat->numpeers - get_gc_confirmed_numpeers(chat) >= max_unconfirmed) {
         LOGGER_DEBUG(chat->log, "Not adding peer: too many unconfirmed peers");
         return -1;
     }
@@ -8106,7 +8299,7 @@ static void do_saved_peers_reconn(GC_Chat *_Nonnull chat)
 
         const GC_SavedPeerInfo *saved_peer = &chat->saved_peers[idx];
 
-        if (!saved_peer_is_valid(saved_peer)) {
+        if (!saved_peer_is_valid(saved_peer) || saved_peer->never_met) {
             continue;
         }
 
@@ -8120,6 +8313,45 @@ static void do_saved_peers_reconn(GC_Chat *_Nonnull chat)
     }
 }
 
+/** After this many failed reconnect attempts, forget a peer we never met. */
+#define GC_NEVER_MET_MAX_TRIES 100
+
+/** @brief Attempts to connect to one of the peers that we never met.
+ *
+ * When such a peer comes back, it may not know about us.
+ */
+static void do_never_met_peers(GC_Chat *_Nonnull chat)
+{
+    if (is_public_chat(chat)
+            || !mono_time_is_timeout(chat->mono_time, chat->last_never_met_try, GC_NEVER_MET_INTERVAL)) {
+        return;
+    }
+
+    chat->last_never_met_try = mono_time_get(chat->mono_time);
+
+    for (uint16_t i = 0; i < GC_MAX_SAVED_PEERS; ++i) {
+        chat->never_met_index = (chat->never_met_index + 1) % GC_MAX_SAVED_PEERS;
+        GC_SavedPeerInfo *saved_peer = &chat->saved_peers[chat->never_met_index];
+
+        if (!saved_peer_is_valid(saved_peer) || !saved_peer->never_met) {
+            continue;
+        }
+
+        if (saved_peer->never_met_tries >= GC_NEVER_MET_MAX_TRIES) {
+            *saved_peer = (GC_SavedPeerInfo) {
+                {
+                    0
+                }
+            };
+            continue;
+        }
+
+        if (load_gc_peers(chat, saved_peer, 1) == 1) {
+            ++saved_peer->never_met_tries;
+            return;
+        }
+    }
+}
 /** @brief Resends our exit message until every peer has acked it, then deletes the group.
  *
  * After `GC_PING_TIMEOUT` seconds, peers that haven't acked are taken to be gone.
@@ -8194,6 +8426,7 @@ void do_gc(GC_Session *c, void *userdata)
             do_gc_ping_and_key_rotation(chat);
             do_timed_out_reconn(chat);
             do_saved_peers_reconn(chat);
+            do_never_met_peers(chat);
         }
 
         do_new_connection_cooldown(chat);
