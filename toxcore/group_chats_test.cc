@@ -814,6 +814,41 @@ TEST_F(GroupNewPeer, ExchangesPeerInfoWhenAnotherPeerSendsIt)
     EXPECT_EQ(count_sent(alice_, GP_PEER_INFO_RESPONSE, nullptr), 1);
 }
 
+// Other clients must be able to compute the same hash.
+TEST_F(GroupNewPeer, GetsASettingsProofForAWrongPassword)
+{
+    const auto packets = std::make_shared<std::vector<std::vector<uint8_t>>>();
+    env_.simulation().net().add_observer([packets](const tox::test::Packet &p) {
+        if (p.data[0] == NET_PACKET_GC_LOSSY) {
+            packets->push_back(p.data);
+        }
+    });
+
+    std::memset(chat_->shared_state_sig, 1, SIGNATURE_SIZE);
+    std::memset(chat_->self_public_key.enc, 2, ENC_PUBLIC_KEY_SIZE);
+    std::memset(connection(bob_).addr.public_key.enc, 3, ENC_PUBLIC_KEY_SIZE);
+    chat_->shared_state.version = 258;
+    chat_->shared_state.password_length = 1;
+    const std::vector<uint8_t> request(sizeof(uint16_t) + MAX_GC_PASSWORD_SIZE);
+    EXPECT_FALSE(handle_gc_lossless_helper(tox_->m->group_handler, chat_, bob_, request.data(),
+        request.size(), GP_INVITE_REQUEST, nullptr));
+    ASSERT_FALSE(packets->empty());
+
+    const uint8_t *nonce = packets->front().data() + 1 + ENC_PUBLIC_KEY_SIZE;
+    const uint8_t *encrypted = nonce + CRYPTO_NONCE_SIZE;
+    const size_t length = packets->front().size() - (encrypted - packets->front().data());
+    std::vector<uint8_t> plain(length - CRYPTO_MAC_SIZE);
+    ASSERT_EQ(decrypt_data_symmetric(&host_->c_memory, connection(bob_).session_keys->shared_key,
+                  nonce, encrypted, length, plain.data()),
+        static_cast<int>(plain.size()));
+    // Skip the padding.
+    plain.erase(plain.begin(), std::find(plain.begin(), plain.end(), GP_SETTINGS_PROOF));
+    EXPECT_EQ(plain,
+        (std::vector<uint8_t>{GP_SETTINGS_PROOF, 0, 0, 1, 2, 0xb7, 0xcb, 0xd1, 0xfa, 0x0f, 0x3b,
+            0xd5, 0x28, 0x50, 0x65, 0x2f, 0x05, 0x50, 0xb1, 0xb1, 0x64, 0x0e, 0x71, 0x5f, 0x2d,
+            0xca, 0x69, 0x82, 0x1d, 0xb9, 0xd4, 0x06, 0x9b, 0xdd, 0x8b, 0x43, 0x69}));
+}
+
 class GroupSyncFlood : public GroupHandshake {
 protected:
     void SetUp() override
@@ -1741,13 +1776,13 @@ protected:
         ASSERT_NE(alice_, nullptr);
         ASSERT_NE(bob_, nullptr);
         sim_.net().add_filter([this](tox::test::Packet &p) {
-            return !alice_is_offline_
-                || !(
-                    ip_equal(&p.from.ip, &alice_node_->ip) || ip_equal(&p.to.ip, &alice_node_->ip));
+            return !(alice_is_offline_ && is_from_or_to(p, *alice_node_))
+                && !(carol_is_offline_ && is_from_or_to(p, *carol_node_));
         });
         tox_callback_group_join_fail(
             bob_.get(), [](Tox *, uint32_t, Tox_Group_Join_Fail fail_type, void *user_data) {
                 static_cast<GroupOfflineMember *>(user_data)->join_fail_ = fail_type;
+                ++static_cast<GroupOfflineMember *>(user_data)->join_fails_;
             });
 
         bootstrap(bob_.get(), alice_.get(), *alice_node_);
@@ -1773,6 +1808,11 @@ protected:
         tox_options_set_ipv6_enabled(opts.get(), false);
         tox_options_set_local_discovery_enabled(opts.get(), false);
         return node.create_tox(opts.get());
+    }
+
+    static bool is_from_or_to(const tox::test::Packet &p, const tox::test::SimulatedNode &node)
+    {
+        return ip_equal(&p.from.ip, &node.ip) || ip_equal(&p.to.ip, &node.ip);
     }
 
     static void bootstrap(Tox *tox, const Tox *to, const tox::test::SimulatedNode &to_node)
@@ -1814,9 +1854,13 @@ protected:
     bool connected() const
     {
         const GC_Chat *chat = gc_get_group(bob_->m->group_handler, 0);
-        const GC_Connection *gconn
-            = chat != nullptr && chat->numpeers > 1 ? get_gc_connection(chat, 1) : nullptr;
-        return gconn != nullptr && gconn->confirmed;
+        for (uint32_t i = 1; chat != nullptr && i < chat->numpeers; ++i) {
+            const GC_Connection *gconn = get_gc_connection(chat, i);
+            if (gconn != nullptr && gconn->confirmed) {
+                return true;
+            }
+        }
+        return false;
     }
 
     void set_password(const std::string &password)
@@ -1835,7 +1879,9 @@ protected:
     tox::test::SimulatedNode::ToxPtr bob_ = create_tox(*bob_node_);
     tox::test::SimulatedNode::ToxPtr carol_;
     bool alice_is_offline_ = false;
+    bool carol_is_offline_ = false;
     std::optional<Tox_Group_Join_Fail> join_fail_;
+    int join_fails_ = 0;
 };
 
 TEST_F(GroupOfflineMember, ComesBackAfterTheGroupBecamePrivate)
@@ -1870,13 +1916,55 @@ TEST_F(GroupOfflineMember, IsToldThatThePasswordChangedEvenIfNotAlone)
     EXPECT_EQ(join_fail_, TOX_GROUP_JOIN_FAIL_INVALID_PASSWORD);
 }
 
-// Another member could have the old password, so only the founder is right for sure.
-TEST_F(GroupOfflineMember, OnlyBelievesTheFounder)
+// Alice isn't the founder here. Bob keeps trying, but only hears about it once.
+TEST_F(GroupOfflineMember, IsToldByAMemberWithANewerState)
 {
     set_password("new");
     GC_Chat *chat = gc_get_group(bob_->m->group_handler, 0);
     ASSERT_NE(chat, nullptr);
     chat->shared_state.founder_public_key.enc[0] ^= 1;
+    alice_is_offline_ = false;
+    join(bob_.get(), "old");
+    run_until([this]() { return join_fail_.has_value(); }, 60000);
+    EXPECT_EQ(join_fail_, TOX_GROUP_JOIN_FAIL_INVALID_PASSWORD);
+
+    run(10 * 60 * 1000);
+    EXPECT_EQ(join_fails_, 1);
+}
+
+// Alice could also lie about her state. Bob must not give up on Carol, who has the old password.
+TEST_F(GroupOfflineMember, StillConnectsToTheOthersIfAMemberRefusesThePassword)
+{
+    carol_ = create_tox(*carol_node_);
+    bootstrap(carol_.get(), bob_.get(), *bob_node_);
+    join(carol_.get(), "old");
+    run_until([this]() { return connected(); }, 120000);
+    ASSERT_TRUE(connected());
+
+    set_password("new");
+    for (const Tox *tox : {bob_.get(), carol_.get()}) {
+        GC_Chat *chat = gc_get_group(tox->m->group_handler, 0);
+        ASSERT_NE(chat, nullptr);
+        chat->shared_state.founder_public_key.enc[0] ^= 1;
+    }
+    carol_is_offline_ = true;
+    alice_is_offline_ = false;
+    join(bob_.get(), "old");
+    run_until([this]() { return join_fail_.has_value(); }, 60000);
+    EXPECT_EQ(join_fail_, TOX_GROUP_JOIN_FAIL_INVALID_PASSWORD);
+
+    carol_is_offline_ = false;
+    run_until([this]() { return connected(); }, 120000);
+    EXPECT_TRUE(connected());
+}
+
+TEST_F(GroupOfflineMember, DoesNotBelieveAMemberWithAnOlderState)
+{
+    set_password("new");
+    GC_Chat *chat = gc_get_group(bob_->m->group_handler, 0);
+    ASSERT_NE(chat, nullptr);
+    chat->shared_state.founder_public_key.enc[0] ^= 1;
+    chat->shared_state.version += 10;
     alice_is_offline_ = false;
     join(bob_.get(), "old");
     run(60000);

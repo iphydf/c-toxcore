@@ -88,6 +88,7 @@ typedef enum Group_Packet_Type {
     GP_PING                     = 0x01,
     GP_MESSAGE_ACK              = 0x02,
     GP_INVITE_RESPONSE_REJECT   = 0x03,
+    GP_SETTINGS_PROOF           = 0x20,
 
     /* lossless packets */
     GP_CUSTOM_PRIVATE_PACKET    = 0xee,
