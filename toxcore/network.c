@@ -131,7 +131,8 @@ struct Networking_Core {
     Packet_Handler packethandlers[256];
     const Network *_Nonnull ns;
 
-    IP_Type type;
+    /* The address of our UDP socket. The type is `IP_TYPE_UNSPEC` if we don't have one. */
+    IP ip;
     uint16_t port;
     /* Our UDP socket. */
     Socket sock;
@@ -149,7 +150,7 @@ Destination destination_udp(const IP_Port *ip_port)
 
 IP_Type net_ip_type(const Networking_Core *net)
 {
-    return net->type;
+    return net->ip.type;
 }
 
 uint16_t net_port(const Networking_Core *net)
@@ -179,7 +180,7 @@ static int ip_type_to_af(IP_Type type)
 
 bool net_socket_family_compatible(const Networking_Core *net, const IP_Port *ip_port, bool log_warning)
 {
-    if (net->type != IP_TYPE_V4 || ip_port->ip.type == IP_TYPE_V4) {
+    if (net->ip.type != IP_TYPE_V4 || ip_port->ip.type == IP_TYPE_V4) {
         return true;
     }
     Ip_Ntoa ip_str;
@@ -203,7 +204,7 @@ int net_send_packet(const Networking_Core *net, const IP_Port *ip_port, Net_Pack
         return -1;
     }
 
-    if (net->type == IP_TYPE_UNSPEC) { /* Socket not initialized */
+    if (net->ip.type == IP_TYPE_UNSPEC) { /* Socket not initialized */
         // TODO(iphydf): Make this an error. Currently, the onion client calls
         // this via DHT nodes requests.
         LOGGER_WARNING(net->log, "attempted to send message of length %u on uninitialised socket", packet.length);
@@ -217,7 +218,7 @@ int net_send_packet(const Networking_Core *net, const IP_Port *ip_port, Net_Pack
         return -1;
     }
 
-    if (ipp_copy.ip.type == IP_TYPE_V4 && net->type == IP_TYPE_V6) {
+    if (ipp_copy.ip.type == IP_TYPE_V4 && net->ip.type == IP_TYPE_V6) {
         /* must convert to IPV4-in-IPV6 address */
         IP6 ip6;
 
@@ -255,24 +256,120 @@ int sendpacket(const Networking_Core *net, const IP_Port *ip_port, const uint8_t
     return net_send_packet(net, ip_port, packet);
 }
 
+/** @brief Open a UDP socket and set its options.
+ *
+ * @return an invalid socket on failure.
+ */
+static Socket open_udp_socket(const Network *_Nonnull ns, const Logger *_Nonnull log, IP_Type type)
+{
+    const Socket sock = net_socket(ns, type, TOX_SOCK_DGRAM, TOX_PROTO_UDP);
+
+    /* Check for socket error. */
+    if (!sock_valid(sock)) {
+        const int neterror = net_error();
+        Net_Strerror error_str;
+        LOGGER_ERROR(log, "failed to get a socket?! %d, %s", neterror, net_strerror(neterror, &error_str));
+        return sock;
+    }
+
+    /* Functions to increase the size of the send and receive UDP buffers.
+     */
+    if (!net_set_socket_buffer_size(ns, sock, 1024 * 1024 * 2)) {
+        LOGGER_WARNING(log, "failed to set socket buffer size");
+    }
+
+    /* Enable broadcast on socket */
+    if (!net_set_socket_broadcast(ns, sock)) {
+        LOGGER_ERROR(log, "failed to set socket broadcast");
+    }
+
+    /* Let routers split large packets. Otherwise, they may just drop them. */
+    if (!net_set_socket_fragmentation(ns, sock)) {
+        LOGGER_WARNING(log, "failed to allow fragmentation");
+    }
+
+    /* iOS UDP sockets are weird and apparently can SIGPIPE */
+    if (!set_socket_nosigpipe(ns, sock)) {
+        kill_sock(ns, sock);
+        return net_invalid_socket();
+    }
+
+    /* Set socket nonblocking. */
+    if (!set_socket_nonblock(ns, sock)) {
+        kill_sock(ns, sock);
+        return net_invalid_socket();
+    }
+
+    if (type == IP_TYPE_V6) {
+        const bool is_dualstack = set_socket_dualstack(ns, sock);
+
+        if (is_dualstack) {
+            LOGGER_TRACE(log, "Dual-stack socket: enabled");
+        } else {
+            LOGGER_ERROR(log, "Dual-stack socket failed to enable, won't be able to receive from/send to IPv4 addresses");
+        }
+
+        if (!net_join_multicast(ns, sock, type)) {
+            const int neterror = net_error();
+            Net_Strerror error_str;
+            LOGGER_INFO(log, "Failed to activate local multicast membership in FF02::1. (%d, %s)", neterror, net_strerror(neterror, &error_str));
+        } else {
+            const int neterror = net_error();
+            Net_Strerror error_str;
+            LOGGER_TRACE(log, "Local multicast group joined successfully. (%d, %s)", neterror, net_strerror(neterror, &error_str));
+        }
+    }
+
+    return sock;
+}
+
+/** @brief Replace a socket that the system took away by a new one on the same port.
+ *
+ * If this fails, we try again in the next `networking_poll`.
+ */
+static void replace_socket(Networking_Core *_Nonnull net)
+{
+    const Socket sock = open_udp_socket(net->ns, net->log, net->ip.type);
+
+    if (!sock_valid(sock)) {
+        return;
+    }
+
+    kill_sock(net->ns, net->sock);
+    net->sock = sock;
+
+    IP_Port addr;
+    addr.ip = net->ip;
+    addr.port = net->port;
+
+    // If this fails, the system chooses another port when we send something.
+    if (ns_bind(net->ns, sock, &addr) != 0) {
+        LOGGER_WARNING(net->log, "port %u isn't free any more", net_ntohs(net->port));
+    }
+
+    LOGGER_INFO(net->log, "the system took our UDP socket away, so we opened a new one");
+}
+
 /** @brief Function to receive data
  * ip and port of sender is put into ip_port.
  * Packet data is put into data.
  * Packet length is put into length.
  */
-static int receivepacket(const Network *_Nonnull ns, const Logger *_Nonnull log, Socket sock, IP_Port *_Nonnull ip_port, uint8_t *_Nonnull data, uint32_t *_Nonnull length)
+static int receivepacket(Networking_Core *_Nonnull net, IP_Port *_Nonnull ip_port, uint8_t *_Nonnull data, uint32_t *_Nonnull length)
 {
     ipport_reset(ip_port);
     *length = 0;
 
-    const int fail_or_len = ns_recvfrom(ns, sock, data, MAX_UDP_PACKET_SIZE, ip_port);
+    const int fail_or_len = ns_recvfrom(net->ns, net->sock, data, MAX_UDP_PACKET_SIZE, ip_port);
 
     if (fail_or_len < 0) {
         const int error = net_error();
 
-        if (!net_should_ignore_recv_error(error)) {
+        if (net_is_socket_lost(error)) {
+            replace_socket(net);
+        } else if (!net_should_ignore_recv_error(error)) {
             Net_Strerror error_str;
-            LOGGER_ERROR(log, "unexpected error reading from socket: %u, %s", (unsigned int)error, net_strerror(error, &error_str));
+            LOGGER_ERROR(net->log, "unexpected error reading from socket: %u, %s", (unsigned int)error, net_strerror(error, &error_str));
         }
 
         return -1; /* Nothing received. */
@@ -286,7 +383,7 @@ static int receivepacket(const Network *_Nonnull ns, const Logger *_Nonnull log,
         ip_port->ip.value.v4.uint32 = ip4;
     }
 
-    net_log_data(log, "=>O", data, MAX_UDP_PACKET_SIZE, ip_port, *length);
+    net_log_data(net->log, "=>O", data, MAX_UDP_PACKET_SIZE, ip_port, *length);
 
     return 0;
 }
@@ -297,9 +394,9 @@ void networking_registerhandler(Networking_Core *net, uint8_t byte, packet_handl
     net->packethandlers[byte].object = object;
 }
 
-void networking_poll(const Networking_Core *net, void *userdata)
+void networking_poll(Networking_Core *net, void *userdata)
 {
-    if (net->type == IP_TYPE_UNSPEC) {
+    if (net->ip.type == IP_TYPE_UNSPEC) {
         /* Socket not initialized */
         return;
     }
@@ -308,7 +405,7 @@ void networking_poll(const Networking_Core *net, void *userdata)
     uint8_t data[MAX_UDP_PACKET_SIZE] = {0};
     uint32_t length;
 
-    while (receivepacket(net->ns, net->log, net->sock, &ip_port, data, &length) != -1) {
+    while (receivepacket(net, &ip_port, data, &length) != -1) {
         if (length < 1) {
             continue;
         }
@@ -386,58 +483,15 @@ Networking_Core *new_networking_ex(
     temp->ns = ns;
     temp->log = log;
     temp->mem = mem;
-    temp->type = ip->type;
+    temp->ip = *ip;
     temp->port = 0;
 
     /* Initialize our socket. */
-    /* add log message what we're creating */
-    temp->sock = net_socket(ns, temp->type, TOX_SOCK_DGRAM, TOX_PROTO_UDP);
+    temp->sock = open_udp_socket(ns, log, ip->type);
 
-    /* Check for socket error. */
     if (!sock_valid(temp->sock)) {
-        const int neterror = net_error();
-        Net_Strerror error_str;
-        LOGGER_ERROR(log, "failed to get a socket?! %d, %s", neterror, net_strerror(neterror, &error_str));
         netprof_kill(mem, temp->udp_net_profile);
         mem_delete(mem, temp);
-
-        if (error != nullptr) {
-            *error = 1;
-        }
-
-        return nullptr;
-    }
-
-    /* Functions to increase the size of the send and receive UDP buffers.
-     */
-    if (!net_set_socket_buffer_size(ns, temp->sock, 1024 * 1024 * 2)) {
-        LOGGER_WARNING(log, "failed to set socket buffer size");
-    }
-
-    /* Enable broadcast on socket */
-    if (!net_set_socket_broadcast(ns, temp->sock)) {
-        LOGGER_ERROR(log, "failed to set socket broadcast");
-    }
-
-    /* Let routers split large packets. Otherwise, they may just drop them. */
-    if (!net_set_socket_fragmentation(ns, temp->sock)) {
-        LOGGER_WARNING(log, "failed to allow fragmentation");
-    }
-
-    /* iOS UDP sockets are weird and apparently can SIGPIPE */
-    if (!set_socket_nosigpipe(ns, temp->sock)) {
-        kill_networking(temp);
-
-        if (error != nullptr) {
-            *error = 1;
-        }
-
-        return nullptr;
-    }
-
-    /* Set socket nonblocking. */
-    if (!set_socket_nonblock(ns, temp->sock)) {
-        kill_networking(temp);
 
         if (error != nullptr) {
             *error = 1;
@@ -449,35 +503,15 @@ Networking_Core *new_networking_ex(
     /* Bind our socket to port PORT and the given IP address (usually 0.0.0.0 or ::) */
     uint16_t *portptr = nullptr;
     IP_Port addr;
-    ip_init(&addr.ip, temp->type == IP_TYPE_V6);
+    ip_init(&addr.ip, temp->ip.type == IP_TYPE_V6);
 
-    if (temp->type == IP_TYPE_V4 || temp->type == IP_TYPE_V6) {
+    if (temp->ip.type == IP_TYPE_V4 || temp->ip.type == IP_TYPE_V6) {
         ip_copy(&addr.ip, ip);
         addr.port = 0;
         portptr = &addr.port;
     } else {
         mem_delete(mem, temp);
         return nullptr;
-    }
-
-    if (ip->type == IP_TYPE_V6) {
-        const bool is_dualstack = set_socket_dualstack(ns, temp->sock);
-
-        if (is_dualstack) {
-            LOGGER_TRACE(log, "Dual-stack socket: enabled");
-        } else {
-            LOGGER_ERROR(log, "Dual-stack socket failed to enable, won't be able to receive from/send to IPv4 addresses");
-        }
-
-        if (!net_join_multicast(ns, temp->sock, ip->type)) {
-            const int neterror = net_error();
-            Net_Strerror error_str;
-            LOGGER_INFO(log, "Failed to activate local multicast membership in FF02::1. (%d, %s)", neterror, net_strerror(neterror, &error_str));
-        } else {
-            const int neterror = net_error();
-            Net_Strerror error_str;
-            LOGGER_TRACE(log, "Local multicast group joined successfully. (%d, %s)", neterror, net_strerror(neterror, &error_str));
-        }
     }
 
     /* A hanging program or a different user might block the standard port.
@@ -569,7 +603,7 @@ void kill_networking(Networking_Core *net)
         return;
     }
 
-    if (net->type != IP_TYPE_UNSPEC) {
+    if (net->ip.type != IP_TYPE_UNSPEC) {
         /* Socket is initialized, so we close it. */
         kill_sock(net->ns, net->sock);
     }
