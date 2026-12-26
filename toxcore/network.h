@@ -367,7 +367,7 @@ int sendpacket(const Networking_Core *_Nonnull net, const IP_Port *_Nonnull ip_p
 /** Function to call when packet beginning with byte is received. */
 void networking_registerhandler(Networking_Core *_Nonnull net, uint8_t byte, packet_handler_cb *_Nullable cb, void *_Nullable object);
 /** Call this several times a second. */
-void networking_poll(const Networking_Core *_Nonnull net, void *_Nullable userdata);
+void networking_poll(Networking_Core *_Nonnull net, void *_Nullable userdata);
 typedef enum Net_Err_Connect {
     NET_ERR_CONNECT_OK,
     NET_ERR_CONNECT_INVALID_FAMILY,

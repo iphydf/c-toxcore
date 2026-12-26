@@ -149,6 +149,11 @@ int net_inet_pton6(const char *_Nonnull addr_string, IP6 *_Nonnull addrbuf);
 
 bool net_should_ignore_recv_error(int err);
 bool net_should_ignore_connect_error(int err);
+/** @brief Check whether the system took our socket away.
+ *
+ * iOS does this while an app is suspended.
+ */
+bool net_is_socket_lost(int err);
 
 size_t net_pack_bool(uint8_t *_Nonnull bytes, bool v);
 size_t net_pack_u16(uint8_t *_Nonnull bytes, uint16_t v);
