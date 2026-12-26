@@ -53,6 +53,7 @@ extern "C" {
 #define MAX_GC_UNCONFIRMED_PEERS 1024
 #define MAX_GC_SAVED_TIMEOUTS 12
 #define GC_MAX_SAVED_PEERS 100
+#define GC_MAX_SAVED_PEERS_NEVER_MET 20
 #define GC_SAVED_PEER_SIZE (ENC_PUBLIC_KEY_SIZE + sizeof(Node_format) + sizeof(IP_Port))
 
 /* Max size of a complete encrypted packet including headers. */
@@ -243,6 +244,7 @@ typedef struct GC_SavedPeerInfo {
     uint8_t     public_key[ENC_PUBLIC_KEY_SIZE];
     Node_format tcp_relay;
     IP_Port     ip_port;
+    bool        never_met;  // true if this peer never gave us its info
 } GC_SavedPeerInfo;
 
 /** Holds info about peers who recently timed out */
@@ -367,6 +369,9 @@ typedef struct GC_Chat {
      * spots (older connections get priority). An entry is removed only when the list
      * is full, its respective peer goes offline, and an online peer who isn't yet
      * present in the list can be added.
+     *
+     * The list starts with the peer that we heard from last. It also has a few peers
+     * that we never met.
      */
     GC_SavedPeerInfo saved_peers[GC_MAX_SAVED_PEERS];
     Node_format own_relays[NUM_ONION_TCP_CONNECTIONS];  /* where the others can always find us */
@@ -376,6 +381,9 @@ typedef struct GC_Chat {
     GC_TimedOutPeer timeout_list[MAX_GC_SAVED_TIMEOUTS];
     size_t      timeout_list_index;
     uint64_t    last_timed_out_reconn_try;  // the last time we tried to reconnect to timed out peers
+
+    uint16_t    never_met_index;  // the last peer in `saved_peers` that we tried to meet
+    uint64_t    last_never_met_try;  // the last time we tried to meet one
 
     bool        update_self_announces;  // true if we should try to update our announcements
     uint64_t    last_self_announce_check;  // the last time we checked if we should update our announcements
@@ -467,6 +475,7 @@ int unpack_gc_saved_peers(GC_Chat *_Nonnull chat, const uint8_t *_Nonnull data, 
 /** @brief Packs our own relays and all valid entries from saved peerlist into `data`.
  *
  * The relays are saved like peers, but with our own public key. Older versions ignore them.
+ * Peers that we never met come last.
  *
  * If `processed` is non-null it will be set to the length of the packed data
  * on success, and will be untouched on error.

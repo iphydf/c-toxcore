@@ -34,6 +34,12 @@ extern "C" {
 #define GC_CONFIRMED_PEER_TIMEOUT (GC_PING_TIMEOUT * 4 + 10)
 #define GC_UNCONFIRMED_PEER_TIMEOUT GC_PING_TIMEOUT
 
+/** How often in seconds we try to connect to one of the peers that we never met. */
+#define GC_NEVER_MET_INTERVAL (60 * 3)
+
+/** How many offline peers we send in a sync response. */
+#define GC_SYNC_RESPONSE_MAX_OFFLINE_PEERS 10
+
 #define GC_JOIN_DATA_LENGTH (ENC_PUBLIC_KEY_SIZE + CHAT_ID_SIZE)
 
 /** Group topic lock states. */
