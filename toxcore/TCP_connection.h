@@ -94,6 +94,9 @@ uint32_t tcp_connections_count(const TCP_Connections *_Nonnull tcp_c);
 /** @brief Returns the number of connected TCP relays. */
 uint32_t tcp_connected_relays_count(const TCP_Connections *_Nonnull tcp_c);
 
+/** @brief Returns true if we are currently connected to the TCP relay with the passed public key. */
+bool tcp_relay_is_connected(const TCP_Connections *_Nonnull tcp_c, const uint8_t *_Nonnull relay_pk);
+
 /** @brief Returns true if we know of a valid TCP relay with the passed public key. */
 bool tcp_relay_is_valid(const TCP_Connections *_Nonnull tcp_c, const uint8_t *_Nonnull relay_pk);
 
@@ -113,6 +116,12 @@ int send_packet_tcp_connection(const TCP_Connections *_Nonnull tcp_c, int connec
  * return false on failure.
  */
 bool get_random_tcp_onion_conn_number(const TCP_Connections *_Nonnull tcp_c, TCP_Connections_Number *_Nonnull number);
+
+/** @brief Return the public key of the relay with this TCP connection number.
+ *
+ * @retval NULL if we aren't connected to it.
+ */
+const uint8_t *_Nullable tcp_connections_relay_public_key(const TCP_Connections *_Nonnull tcp_c, TCP_Connections_Number number);
 
 /** @brief Put IP_Port of a random onion TCP connection in ip_port.
  *

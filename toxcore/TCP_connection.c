@@ -419,6 +419,17 @@ bool get_random_tcp_onion_conn_number(const TCP_Connections *tcp_c, TCP_Connecti
     return false;
 }
 
+const uint8_t *tcp_connections_relay_public_key(const TCP_Connections *tcp_c, TCP_Connections_Number number)
+{
+    const TCP_con *tcp_con = get_tcp_connection(tcp_c, tcp_connections_number_to_int(number));
+
+    if (tcp_con == nullptr || tcp_con->connection == nullptr) {
+        return nullptr;
+    }
+
+    return tcp_con_public_key(tcp_con->connection);
+}
+
 /** @brief Return TCP connection number of active TCP connection with ip_port.
  *
  * return TCP connection number on success.
@@ -669,6 +680,12 @@ static int find_tcp_connection_relay(const TCP_Connections *tcp_c, const uint8_t
     }
 
     return -1;
+}
+
+bool tcp_relay_is_connected(const TCP_Connections *tcp_c, const uint8_t *relay_pk)
+{
+    const TCP_con *tcp_con = get_tcp_connection(tcp_c, find_tcp_connection_relay(tcp_c, relay_pk));
+    return tcp_con != nullptr && tcp_con->status == TCP_CONN_CONNECTED;
 }
 
 bool tcp_relay_is_valid(const TCP_Connections *tcp_c, const uint8_t *relay_pk)

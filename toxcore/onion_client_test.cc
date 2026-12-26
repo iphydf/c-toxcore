@@ -11,11 +11,13 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <queue>
 #include <set>
 #include <vector>
 
 #include "../testing/support/public/simulated_environment.hh"
 #include "DHT_test_util.hh"
+#include "TCP_server.h"
 #include "attributes.h"
 #include "crypto_core.h"
 #include "group_onion_announce.h"
@@ -83,6 +85,8 @@ public:
 
     IP_Port get_ip_port() const { return dht_wrapper_.get_ip_port(); }
     tox::test::ScopedToxSystem &node() { return dht_wrapper_.node(); }
+    const Mono_Time *_Nonnull get_mono_time() { return dht_wrapper_.mono_time(); }
+    Onion *_Nonnull get_onion() { return REQUIRE_NOT_NULL(onion_server_.get()); }
     Onion_Announce *_Nonnull get_onion_announce()
     {
         return REQUIRE_NOT_NULL(onion_announce_.get());
@@ -1020,6 +1024,914 @@ TEST_F(OnionSearchTest, SendsOurDhtKeyAgainWhenItGetsLost)
     run_until([]() { return false; }, 1000);
     lose_data_ = false;
     EXPECT_TRUE(run_until([&]() { return found_bob; }, 10000));
+}
+
+bool is_onion_request(const Packet &p)
+{
+    return !p.data.empty()
+        && (p.data[0] == NET_PACKET_ANNOUNCE_REQUEST || p.data[0] == NET_PACKET_ANNOUNCE_REQUEST_OLD
+            || p.data[0] == NET_PACKET_ONION_DATA_REQUEST);
+}
+
+// Record the paths of all onion packets that our clients send.
+class OnionPathTest : public OnionClientTest {
+protected:
+    static constexpr std::uint64_t kStepMs = 100;
+
+    explicit OnionPathTest(std::size_t num_nodes = 16, std::size_t num_clients = 3)
+        : num_nodes_(num_nodes)
+        , num_clients_(num_clients)
+    {
+    }
+
+    void SetUp() override
+    {
+        for (std::size_t i = 0; i < num_nodes_; ++i) {
+            add_node();
+        }
+        run(10000);
+        env.simulation().net().add_observer([this](const Packet &p) {
+            if (is_onion_request(p)) {
+                // Nodes send the packets in order.
+                auto &waiting = waiting_[p.from.ip.value.v4.uint32];
+                ASSERT_FALSE(waiting.empty());
+                destinations_[waiting.front()] = p.to.ip.value.v4.uint32;
+                waiting.pop();
+                return;
+            }
+            if (p.data.size() < 1 + CRYPTO_NONCE_SIZE || p.data[0] < NET_PACKET_ONION_SEND_INITIAL
+                || p.data[0] > NET_PACKET_ONION_SEND_2) {
+                return;
+            }
+            // Nodes don't change the nonce.
+            const std::vector<std::uint8_t> nonce(
+                p.data.begin() + 1, p.data.begin() + 1 + CRYPTO_NONCE_SIZE);
+            const std::uint32_t sender = p.from.ip.value.v4.uint32;
+            if ((p.data[0] == NET_PACKET_ONION_SEND_INITIAL && clients_.count(sender) != 0)
+                || paths_.count(nonce) != 0) {
+                paths_[nonce].push_back(p.to.ip.value.v4.uint32);
+            }
+            if (p.data[0] == NET_PACKET_ONION_SEND_2) {
+                waiting_[p.to.ip.value.v4.uint32].push(nonce);
+            }
+        });
+        for (std::size_t i = 0; i < num_clients_; ++i) {
+            add_node();
+            clients_.insert(nodes_.back()->get_ip_port().ip.value.v4.uint32);
+        }
+    }
+
+    void add_node()
+    {
+        nodes_.push_back(std::make_unique<OnionNode>(env, 33445));
+        const IP_Port ip_port = nodes_.front()->get_ip_port();
+        const std::uint8_t *public_key = nodes_.front()->dht_public_key();
+        dht_bootstrap(nodes_.back()->get_dht(), &ip_port, public_key);
+        onion_add_bs_path_node(nodes_.back()->get_onion_client(), &ip_port, public_key);
+    }
+
+    void run(std::uint64_t ms)
+    {
+        for (std::uint64_t time = 0; time < ms; time += kStepMs) {
+            for (const auto &node : nodes_) {
+                node->poll();
+            }
+            env.advance_time(kStepMs);
+        }
+    }
+
+    void check_paths(std::size_t min_paths)
+    {
+        std::size_t complete = 0;
+        for (const auto &path : paths_) {
+            const std::vector<std::uint32_t> &nodes = path.second;
+            if (nodes.size() == ONION_PATH_LENGTH) {
+                ++complete;
+                EXPECT_EQ(std::set<std::uint32_t>(nodes.begin(), nodes.end()).size(), nodes.size());
+            }
+        }
+        EXPECT_GT(complete, min_paths);
+    }
+
+    const std::size_t num_nodes_;
+    const std::size_t num_clients_;
+    std::vector<std::unique_ptr<OnionNode>> nodes_;
+    std::set<std::uint32_t> clients_;
+    // The nonce is the key.
+    std::map<std::vector<std::uint8_t>, std::vector<std::uint32_t>> paths_;
+    std::map<std::vector<std::uint8_t>, std::uint32_t> destinations_;
+    std::map<std::uint32_t, std::queue<std::vector<std::uint8_t>>> waiting_;
+};
+
+TEST_F(OnionPathTest, GoesThroughDifferentNodes)
+{
+    run(60000);
+    check_paths(100);
+}
+
+// This node sees our IP address. It must not see our public key.
+TEST_F(OnionPathTest, DoesNotStartAtItsDestination)
+{
+    for (std::size_t i = num_nodes_; i < nodes_.size(); ++i) {
+        std::uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE];
+        std::uint8_t secret_key[CRYPTO_SECRET_KEY_SIZE];
+        crypto_new_keypair(nodes_[i]->get_random(), public_key, secret_key);
+        ASSERT_NE(onion_addfriend(nodes_[i]->get_onion_client(), public_key), -1);
+    }
+    run(20000);
+
+    std::size_t complete = 0;
+    for (const auto &path : paths_) {
+        const auto destination = destinations_.find(path.first);
+        if (destination != destinations_.end()) {
+            ++complete;
+            EXPECT_NE(path.second.front(), destination->second);
+        }
+    }
+    EXPECT_GT(complete, 100);
+}
+
+// We announce ourselves to the nodes closest to our key, and anyone can run such a node.
+TEST_F(OnionPathTest, DoesNotStartAtNodesThatOnlyTheOnionKnows)
+{
+    // Half of the nodes don't answer the DHT packets of our clients.
+    std::set<std::uint32_t> hidden;
+    for (std::size_t i = num_nodes_ / 2; i < num_nodes_; ++i) {
+        hidden.insert(nodes_[i]->get_ip_port().ip.value.v4.uint32);
+    }
+    env.simulation().net().add_filter([&](const Packet &p) {
+        const std::uint32_t from = p.from.ip.value.v4.uint32;
+        const std::uint32_t to = p.to.ip.value.v4.uint32;
+        return hidden.count(from) == 0 || clients_.count(to) == 0
+            || p.data[0] > NET_PACKET_NODES_RESPONSE;
+    });
+    run(20000);
+
+    // Now they announce themselves. They need new paths to look for a friend.
+    paths_.clear();
+    for (std::size_t i = num_nodes_; i < nodes_.size(); ++i) {
+        std::uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE];
+        std::uint8_t secret_key[CRYPTO_SECRET_KEY_SIZE];
+        crypto_new_keypair(nodes_[i]->get_random(), public_key, secret_key);
+        ASSERT_NE(onion_addfriend(nodes_[i]->get_onion_client(), public_key), -1);
+    }
+    run(20000);
+    EXPECT_GT(paths_.size(), 50);
+    for (const auto &path : paths_) {
+        EXPECT_EQ(hidden.count(path.second.front()), 0);
+    }
+}
+
+// After that, the first node that answers must not be the only one in our paths.
+TEST_F(OnionPathTest, GoesThroughDifferentNodesAfterAnOutage)
+{
+    run(20000);
+    const std::uint32_t first_node = nodes_.front()->get_ip_port().ip.value.v4.uint32;
+    bool has_network = false;
+    env.simulation().net().add_filter([&](const Packet &p) {
+        const std::uint32_t from = p.from.ip.value.v4.uint32;
+        const std::uint32_t to = p.to.ip.value.v4.uint32;
+        if (clients_.count(from) == 0 && clients_.count(to) == 0) {
+            return true;
+        }
+        return has_network && (from == first_node || to == first_node);
+    });
+    run(BAD_NODE_TIMEOUT * 1000 + 10000);
+
+    has_network = true;
+    for (std::size_t i = num_nodes_; i < nodes_.size(); ++i) {
+        const IP_Port ip_port = nodes_.front()->get_ip_port();
+        dht_bootstrap(nodes_[i]->get_dht(), &ip_port, nodes_.front()->dht_public_key());
+    }
+    paths_.clear();
+    run(40000);
+    check_paths(5);
+}
+
+// Fresh clients whose DHT responses arrive before their first do_onion_client() call must still
+// enforce path privacy on startup (last_time_alone initialized properly).
+TEST_F(OnionPathTest, StartupPathsAreDistinctWhenAlreadyBootstrapped)
+{
+    clients_.clear();
+    std::vector<std::unique_ptr<OnionNode>> fresh_clients;
+    for (std::size_t c = 0; c < 6; ++c) {
+        fresh_clients.push_back(std::make_unique<OnionNode>(env, 33445));
+        clients_.insert(fresh_clients.back()->get_ip_port().ip.value.v4.uint32);
+        for (std::size_t i = 0; i < 10; ++i) {
+            const IP_Port ip_port = nodes_[i]->get_ip_port();
+            dht_bootstrap(fresh_clients.back()->get_dht(), &ip_port, nodes_[i]->dht_public_key());
+            onion_add_bs_path_node(
+                fresh_clients.back()->get_onion_client(), &ip_port, nodes_[i]->dht_public_key());
+        }
+    }
+
+    // Advance while infra nodes reply, before fresh clients ever call do_onion_client().
+    for (int i = 0; i < 2; ++i) {
+        for (std::size_t n = 0; n < num_nodes_; ++n) {
+            nodes_[n]->poll();
+        }
+        env.advance_time(50);
+    }
+
+    paths_.clear();
+    destinations_.clear();
+    for (int t = 0; t < 150; ++t) {
+        for (std::size_t n = 0; n < num_nodes_; ++n) {
+            nodes_[n]->poll();
+        }
+        for (const auto &client : fresh_clients) {
+            client->poll();
+        }
+        env.advance_time(100);
+    }
+
+    check_paths(50);
+    for (const auto &path : paths_) {
+        const auto dest = destinations_.find(path.first);
+        if (dest != destinations_.end() && path.second.size() == ONION_PATH_LENGTH) {
+            EXPECT_NE(path.second.front(), dest->second);
+        }
+    }
+}
+
+// We want to announce ourselves to 12 nodes, but there aren't that many.
+class OnionSmallNetworkTest : public OnionPathTest {
+protected:
+    OnionSmallNetworkTest()
+        : OnionPathTest(9, 1)
+    {
+    }
+};
+
+TEST_F(OnionSmallNetworkTest, DoesNotLookForMoreNodesAllTheTime)
+{
+    run(60000);
+    paths_.clear();
+    run(60000);
+    EXPECT_GT(paths_.size(), 10);
+    EXPECT_LT(paths_.size(), 100);
+}
+
+// Alice only uses TCP. The first of her bootstrap nodes are online, and some of these have a relay.
+class OnionRelayTest : public OnionClientTest {
+protected:
+    static constexpr std::uint16_t kRelayPort = 443;
+
+    void run(int num_nodes, int num_online, int num_relays, int seconds)
+    {
+        OnionNode alice(env, 33445);
+        std::vector<std::unique_ptr<OnionNode>> nodes;
+        for (int i = 0; i < num_nodes; ++i) {
+            nodes.push_back(std::make_unique<OnionNode>(env, 33445));
+            const IP_Port ip_port = nodes[i]->get_ip_port();
+            onion_add_bs_path_node(alice.get_onion_client(), &ip_port, nodes[i]->dht_public_key());
+        }
+        std::vector<std::unique_ptr<TCP_Server, decltype(&kill_tcp_server)>> relays;
+        for (int i = 0; i < num_relays; ++i) {
+            relays.emplace_back(
+                new_tcp_server(nodes[i]->get_logger(), &nodes[i]->node().c_memory,
+                    nodes[i]->get_random(), &nodes[i]->node().c_network, false, 1, &kRelayPort,
+                    nodes[i]->dht_secret_key(), nodes[i]->get_onion(), nullptr),
+                kill_tcp_server);
+            IP_Port ip_port = nodes[i]->get_ip_port();
+            ip_port.port = net_htons(kRelayPort);
+            add_tcp_relay(alice.get_net_crypto(), &ip_port, nodes[i]->dht_public_key());
+        }
+
+        const IP_Port relay_ip_port = nodes[0]->get_ip_port();
+        env.simulation().net().add_observer([&](const Packet &p) {
+            const bool is_end
+                = is_onion_request(p) || (!p.data.empty() && p.data[0] == NET_PACKET_ONION_SEND_2);
+            if (is_end && ip_equal(&p.to.ip, &relay_ip_port.ip)) {
+                ++num_paths_to_relay_;
+            }
+            if (p.data.empty()
+                || (p.data[0] != NET_PACKET_ONION_SEND_1 && p.data[0] != NET_PACKET_ONION_SEND_2)) {
+                return;
+            }
+            for (int i = 0; i < num_nodes; ++i) {
+                const IP_Port ip_port = nodes[i]->get_ip_port();
+                if (ip_equal(&p.to.ip, &ip_port.ip)) {
+                    ++(i < num_online ? num_packets_online_ : num_packets_offline_);
+                    if (p.data[0] == NET_PACKET_ONION_SEND_1) {
+                        ++(i < num_online ? num_hop2_online_ : num_hop2_offline_);
+                    }
+                }
+            }
+        });
+
+        for (int i = 0; i < seconds * 10; ++i) {
+            for (int j = 0; j < num_online; ++j) {
+                nodes[j]->poll(false);
+            }
+            for (int j = 0; j < num_relays; ++j) {
+                do_tcp_server(relays[j].get(), nodes[j]->get_mono_time());
+            }
+            alice.poll();
+            env.advance_time(100);
+            if (online_time_ms_ < 0
+                && onion_connection_status(alice.get_onion_client())
+                    == ONION_CONNECTION_STATUS_TCP) {
+                online_time_ms_ = (i + 1) * 100;
+            }
+        }
+    }
+
+    int num_packets_online_ = 0;
+    int num_packets_offline_ = 0;
+    int num_hop2_online_ = 0;
+    int num_hop2_offline_ = 0;
+    int num_paths_to_relay_ = 0;
+    int online_time_ms_ = -1;
+};
+
+TEST_F(OnionRelayTest, StartsPathsThroughNodesThatAreOnline)
+{
+    run(10, 3, 3, 30);
+    // Hop 2 (ONION_SEND_1) uses the other online connected relays. When all non-relay bootstrap
+    // nodes are offline, Alice falls back to another connected relay as exit after the initial
+    // privacy window and comes online promptly instead of waiting for ONION_OFFLINE_TIMEOUT.
+    EXPECT_GT(num_hop2_online_, 20);
+    EXPECT_EQ(num_hop2_offline_, 0);
+    EXPECT_GE(online_time_ms_, 0);
+    EXPECT_LT(online_time_ms_, 20000);
+}
+
+TEST_F(OnionRelayTest, IsNotTheEndOfAPath)
+{
+    run(6, 6, 1, 60);
+    EXPECT_GT(num_packets_online_, 50);
+    EXPECT_EQ(num_paths_to_relay_, 0);
+}
+
+TEST_F(OnionRelayTest, IsTheOnlyNodeOnline)
+{
+    run(3, 1, 1, 60);
+    EXPECT_GT(num_paths_to_relay_, 0);
+}
+
+// Some clients have an old list of nodes.
+TEST_F(OnionRelayTest, IsTheOnlyNodeOnlineInALongList)
+{
+    run(8, 1, 1, 300);
+    EXPECT_GT(num_paths_to_relay_, 0);
+}
+
+// Connected relays whose inbound UDP is firewalled must not lock a TCP-only client offline forever
+// when other bootstrap nodes have working UDP.
+TEST_F(OnionRelayTest, ConnectsWhenRelaysHaveBlockedInboundUdp)
+{
+    constexpr std::size_t kNumRelays = 2;
+    constexpr std::size_t kNumHealthy = 6;
+    std::vector<std::unique_ptr<OnionNode>> relays;
+    std::vector<std::unique_ptr<TCP_Server, decltype(&kill_tcp_server)>> tcp_servers;
+    std::vector<std::unique_ptr<OnionNode>> healthy;
+
+    for (std::size_t i = 0; i < kNumRelays; ++i) {
+        relays.push_back(std::make_unique<OnionNode>(env, 33445));
+        tcp_servers.emplace_back(
+            new_tcp_server(relays.back()->get_logger(), &relays.back()->node().c_memory,
+                relays.back()->get_random(), &relays.back()->node().c_network, false, 1,
+                &kRelayPort, relays.back()->dht_secret_key(), relays.back()->get_onion(), nullptr),
+            kill_tcp_server);
+    }
+    for (std::size_t i = 0; i < kNumHealthy; ++i) {
+        healthy.push_back(std::make_unique<OnionNode>(env, 33445));
+    }
+
+    const std::uint32_t r0_ip = relays[0]->get_ip_port().ip.value.v4.uint32;
+    const std::uint32_t r1_ip = relays[1]->get_ip_port().ip.value.v4.uint32;
+    constexpr std::uint16_t kR0NatPort = 41000;
+    constexpr std::uint16_t kR1NatPort = 41001;
+    env.simulation().net().add_filter([=](Packet &p) {
+        if (p.is_tcp) {
+            return true;
+        }
+        if ((p.to.ip.value.v4.uint32 == r0_ip || p.to.ip.value.v4.uint32 == r1_ip)
+            && net_ntohs(p.to.port) == 33445) {
+            return false;
+        }
+        if (p.from.ip.value.v4.uint32 == r0_ip && net_ntohs(p.from.port) == 33445) {
+            p.from.port = net_htons(kR0NatPort);
+        } else if (p.from.ip.value.v4.uint32 == r1_ip && net_ntohs(p.from.port) == 33445) {
+            p.from.port = net_htons(kR1NatPort);
+        }
+        if (p.to.ip.value.v4.uint32 == r0_ip && net_ntohs(p.to.port) == kR0NatPort) {
+            p.to.port = net_htons(33445);
+        } else if (p.to.ip.value.v4.uint32 == r1_ip && net_ntohs(p.to.port) == kR1NatPort) {
+            p.to.port = net_htons(33445);
+        }
+        return true;
+    });
+
+    for (std::size_t i = 0; i < kNumHealthy; ++i) {
+        for (std::size_t j = 0; j < kNumHealthy; ++j) {
+            if (i != j) {
+                const IP_Port ip = healthy[j]->get_ip_port();
+                dht_bootstrap(healthy[i]->get_dht(), &ip, healthy[j]->dht_public_key());
+            }
+        }
+    }
+
+    OnionNode alice(env, 33445);
+    for (std::size_t i = 0; i < kNumRelays; ++i) {
+        IP_Port udp_ip = relays[i]->get_ip_port();
+        onion_add_bs_path_node(alice.get_onion_client(), &udp_ip, relays[i]->dht_public_key());
+        IP_Port tcp_ip = udp_ip;
+        tcp_ip.port = net_htons(kRelayPort);
+        add_tcp_relay(alice.get_net_crypto(), &tcp_ip, relays[i]->dht_public_key());
+    }
+    for (std::size_t i = 0; i < kNumHealthy; ++i) {
+        const IP_Port ip = healthy[i]->get_ip_port();
+        onion_add_bs_path_node(alice.get_onion_client(), &ip, healthy[i]->dht_public_key());
+    }
+
+    for (int step = 0; step < 180 * 10; ++step) {
+        for (auto &r : relays) {
+            r->poll(false);
+        }
+        for (std::size_t i = 0; i < kNumRelays; ++i) {
+            do_tcp_server(tcp_servers[i].get(), relays[i]->get_mono_time());
+        }
+        for (auto &h : healthy) {
+            h->poll(false);
+        }
+        alice.poll();
+        env.advance_time(100);
+        if (onion_connection_status(alice.get_onion_client()) == ONION_CONNECTION_STATUS_TCP) {
+            break;
+        }
+    }
+
+    EXPECT_EQ(onion_connection_status(alice.get_onion_client()), ONION_CONNECTION_STATUS_TCP);
+}
+
+// With multiple connected TCP relays and healthy non-relay bootstrap nodes, no connected TCP relay
+// should act as hop 3 (exit hop) of Alice's onion paths.
+TEST_F(OnionRelayTest, MultipleRelaysAreNotExitHopOnStartup)
+{
+    constexpr std::size_t kNumNodes = 8;
+    constexpr std::size_t kNumRelays = 2;
+    std::vector<std::unique_ptr<OnionNode>> nodes;
+    std::vector<std::unique_ptr<TCP_Server, decltype(&kill_tcp_server)>> relays;
+    std::set<std::uint32_t> relay_ips;
+
+    for (std::size_t i = 0; i < kNumNodes; ++i) {
+        nodes.push_back(std::make_unique<OnionNode>(env, 33445));
+        if (i < kNumRelays) {
+            relay_ips.insert(nodes.back()->get_ip_port().ip.value.v4.uint32);
+            relays.emplace_back(
+                new_tcp_server(nodes.back()->get_logger(), &nodes.back()->node().c_memory,
+                    nodes.back()->get_random(), &nodes.back()->node().c_network, false, 1,
+                    &kRelayPort, nodes.back()->dht_secret_key(), nodes.back()->get_onion(),
+                    nullptr),
+                kill_tcp_server);
+        }
+    }
+    for (std::size_t i = 0; i < kNumNodes; ++i) {
+        for (std::size_t j = 0; j < kNumNodes; ++j) {
+            if (i != j) {
+                const IP_Port ip = nodes[j]->get_ip_port();
+                dht_bootstrap(nodes[i]->get_dht(), &ip, nodes[j]->dht_public_key());
+            }
+        }
+    }
+    for (int i = 0; i < 100; ++i) {
+        for (auto &n : nodes) {
+            n->poll(false);
+        }
+        env.advance_time(100);
+    }
+
+    OnionNode alice(env, 33445);
+    for (std::size_t i = 0; i < kNumNodes; ++i) {
+        const IP_Port ip = nodes[i]->get_ip_port();
+        onion_add_bs_path_node(alice.get_onion_client(), &ip, nodes[i]->dht_public_key());
+        if (i < kNumRelays) {
+            IP_Port tcp_ip = ip;
+            tcp_ip.port = net_htons(kRelayPort);
+            add_tcp_relay(alice.get_net_crypto(), &tcp_ip, nodes[i]->dht_public_key());
+        }
+    }
+
+    int relay_as_hop3 = 0;
+    int alice_announces = 0;
+    env.simulation().net().add_observer([&](const Packet &p) {
+        if (p.is_tcp || p.data.empty()) {
+            return;
+        }
+        if ((p.data[0] == NET_PACKET_ANNOUNCE_REQUEST
+                || p.data[0] == NET_PACKET_ANNOUNCE_REQUEST_OLD)
+            && p.data.size() >= 1 + CRYPTO_NONCE_SIZE + CRYPTO_PUBLIC_KEY_SIZE
+            && std::memcmp(p.data.data() + 1 + CRYPTO_NONCE_SIZE, alice.real_public_key(),
+                   CRYPTO_PUBLIC_KEY_SIZE)
+                == 0) {
+            ++alice_announces;
+            if (relay_ips.count(p.from.ip.value.v4.uint32) != 0) {
+                ++relay_as_hop3;
+            }
+        }
+    });
+
+    for (int step = 0; step < 30 * 10; ++step) {
+        for (auto &n : nodes) {
+            n->poll(false);
+        }
+        for (std::size_t i = 0; i < kNumRelays; ++i) {
+            do_tcp_server(relays[i].get(), nodes[i]->get_mono_time());
+        }
+        alice.poll();
+        env.advance_time(100);
+    }
+
+    EXPECT_GT(alice_announces, 0);
+    EXPECT_EQ(relay_as_hop3, 0);
+    EXPECT_EQ(onion_connection_status(alice.get_onion_client()), ONION_CONNECTION_STATUS_TCP);
+}
+
+// When only 1 TCP relay is online in a 5-node bootstrap list, clients stay stably online (no 75s
+// flapping), discover each other, and expire degenerate paths once non-relay nodes come online.
+TEST_F(OnionRelayTest, SingleOnlineRelayStaysOnlineFindsFriendsAndRecoversPrivacy)
+{
+    constexpr std::size_t kNumNodes = 6;
+    std::vector<std::unique_ptr<OnionNode>> nodes;
+    for (std::size_t i = 0; i < kNumNodes; ++i) {
+        nodes.push_back(std::make_unique<OnionNode>(env, 33445));
+    }
+    std::unique_ptr<TCP_Server, decltype(&kill_tcp_server)> relay(
+        new_tcp_server(nodes[0]->get_logger(), &nodes[0]->node().c_memory, nodes[0]->get_random(),
+            &nodes[0]->node().c_network, false, 1, &kRelayPort, nodes[0]->dht_secret_key(),
+            nodes[0]->get_onion(), nullptr),
+        kill_tcp_server);
+
+    OnionNode alice(env, 33445);
+    OnionNode bob(env, 33445);
+    for (OnionNode *c : {&alice, &bob}) {
+        for (std::size_t i = 0; i < kNumNodes; ++i) {
+            const IP_Port ip = nodes[i]->get_ip_port();
+            onion_add_bs_path_node(c->get_onion_client(), &ip, nodes[i]->dht_public_key());
+        }
+        IP_Port tcp_ip = nodes[0]->get_ip_port();
+        tcp_ip.port = net_htons(kRelayPort);
+        add_tcp_relay(c->get_net_crypto(), &tcp_ip, nodes[0]->dht_public_key());
+    }
+
+    const int bob_num = onion_addfriend(alice.get_onion_client(), bob.real_public_key());
+    ASSERT_NE(bob_num, -1);
+    ASSERT_NE(onion_addfriend(bob.get_onion_client(), alice.real_public_key()), -1);
+    bool alice_found_bob = false;
+    onion_dht_pk_callback(
+        alice.get_onion_client(), bob_num,
+        [](void *obj, std::int32_t, const std::uint8_t *, void *) {
+            *static_cast<bool *>(obj) = true;
+        },
+        &alice_found_bob, 0);
+
+    bool others_online = false;
+    auto tick = [&](int seconds) {
+        for (int s = 0; s < seconds * 10; ++s) {
+            nodes[0]->poll(false);
+            if (others_online) {
+                for (std::size_t i = 1; i < kNumNodes; ++i) {
+                    nodes[i]->poll(false);
+                }
+            }
+            do_tcp_server(relay.get(), nodes[0]->get_mono_time());
+            alice.poll();
+            bob.poll();
+            env.advance_time(100);
+        }
+    };
+
+    // Wait for both Alice and Bob to come online with only nodes[0] running.
+    bool both_online = false;
+    for (int s = 0; s < 240; ++s) {
+        tick(1);
+        if (onion_connection_status(alice.get_onion_client()) == ONION_CONNECTION_STATUS_TCP
+            && onion_connection_status(bob.get_onion_client()) == ONION_CONNECTION_STATUS_TCP) {
+            both_online = true;
+            break;
+        }
+    }
+    ASSERT_TRUE(both_online);
+
+    // Stay online for 160s (> 2 * ONION_OFFLINE_TIMEOUT) with 0 drops and discover Bob.
+    int drops = 0;
+    for (int s = 0; s < 160; ++s) {
+        tick(1);
+        if (onion_connection_status(alice.get_onion_client()) != ONION_CONNECTION_STATUS_TCP) {
+            ++drops;
+        }
+    }
+    EXPECT_EQ(drops, 0);
+    EXPECT_TRUE(alice_found_bob);
+
+    // Bring the other 5 nodes online and mesh them with the relay: degenerate paths must expire
+    // well before ONION_PATH_MAX_LIFETIME (1200s).
+    others_online = true;
+    for (std::size_t i = 1; i < kNumNodes; ++i) {
+        const IP_Port r_ip = nodes[0]->get_ip_port();
+        dht_bootstrap(nodes[i]->get_dht(), &r_ip, nodes[0]->dht_public_key());
+        const IP_Port n_ip = nodes[i]->get_ip_port();
+        dht_bootstrap(nodes[0]->get_dht(), &n_ip, nodes[i]->dht_public_key());
+    }
+    tick(60);
+
+    const std::uint32_t relay_ip = nodes[0]->get_ip_port().ip.value.v4.uint32;
+    int hop3_relay_packets = 0;
+    int total_hop3_packets = 0;
+    env.simulation().net().add_observer([&](const Packet &p) {
+        if (!p.is_tcp && !p.data.empty() && p.data[0] == NET_PACKET_ONION_SEND_2) {
+            ++total_hop3_packets;
+            if (p.to.ip.value.v4.uint32 == relay_ip) {
+                ++hop3_relay_packets;
+            }
+        }
+    });
+    tick(60);
+    EXPECT_GT(total_hop3_packets, 0);
+    EXPECT_EQ(hop3_relay_packets, 0);
+}
+
+// With 3 online TCP relays and 7 offline bootstrap nodes, a TCP-only client must come online
+// promptly (instead of stalling until ONION_OFFLINE_TIMEOUT) and switch to non-relay exits as soon
+// as live non-relay nodes become available.
+TEST_F(OnionRelayTest, OnlineRelaysWithOfflineBootstrapListConnectFastAndRecoverPrivacy)
+{
+    constexpr std::size_t kNumNodes = 10;
+    constexpr std::size_t kNumRelays = 3;
+    std::vector<std::unique_ptr<OnionNode>> nodes;
+    std::vector<std::unique_ptr<TCP_Server, decltype(&kill_tcp_server)>> relays;
+    std::set<std::uint32_t> relay_ips;
+
+    for (std::size_t i = 0; i < kNumNodes; ++i) {
+        nodes.push_back(std::make_unique<OnionNode>(env, 33445));
+        if (i < kNumRelays) {
+            relay_ips.insert(nodes.back()->get_ip_port().ip.value.v4.uint32);
+            relays.emplace_back(
+                new_tcp_server(nodes.back()->get_logger(), &nodes.back()->node().c_memory,
+                    nodes.back()->get_random(), &nodes.back()->node().c_network, false, 1,
+                    &kRelayPort, nodes.back()->dht_secret_key(), nodes.back()->get_onion(),
+                    nullptr),
+                kill_tcp_server);
+        }
+    }
+
+    OnionNode alice(env, 33445);
+    for (std::size_t i = 0; i < kNumNodes; ++i) {
+        const IP_Port ip = nodes[i]->get_ip_port();
+        onion_add_bs_path_node(alice.get_onion_client(), &ip, nodes[i]->dht_public_key());
+        if (i < kNumRelays) {
+            IP_Port tcp_ip = ip;
+            tcp_ip.port = net_htons(kRelayPort);
+            add_tcp_relay(alice.get_net_crypto(), &tcp_ip, nodes[i]->dht_public_key());
+        }
+    }
+
+    bool others_online = false;
+    auto tick = [&](int seconds) {
+        for (int s = 0; s < seconds * 10; ++s) {
+            for (std::size_t i = 0; i < (others_online ? kNumNodes : kNumRelays); ++i) {
+                nodes[i]->poll(false);
+            }
+            for (std::size_t i = 0; i < kNumRelays; ++i) {
+                do_tcp_server(relays[i].get(), nodes[i]->get_mono_time());
+            }
+            alice.poll();
+            env.advance_time(100);
+        }
+    };
+
+    // Phase 1: Only the 3 relays are online; the other 7 bootstrap nodes are offline.
+    // Alice must come online within 20s (not 80-120s).
+    int online_sec = -1;
+    for (int s = 1; s <= 20; ++s) {
+        tick(1);
+        if (onion_connection_status(alice.get_onion_client()) == ONION_CONNECTION_STATUS_TCP) {
+            online_sec = s;
+            break;
+        }
+    }
+    ASSERT_GE(online_sec, 0) << "Alice failed to come online within 20s with 3 online relays";
+
+    // Phase 2: Bring the 7 non-relay nodes online and mesh them with the relays.
+    others_online = true;
+    for (std::size_t i = 0; i < kNumNodes; ++i) {
+        for (std::size_t j = 0; j < kNumNodes; ++j) {
+            if (i != j) {
+                const IP_Port ip = nodes[j]->get_ip_port();
+                dht_bootstrap(nodes[i]->get_dht(), &ip, nodes[j]->dht_public_key());
+            }
+        }
+    }
+    tick(60);
+
+    int hop3_relay_packets = 0;
+    int total_hop3_packets = 0;
+    env.simulation().net().add_observer([&](const Packet &p) {
+        if (!p.is_tcp && !p.data.empty() && p.data[0] == NET_PACKET_ONION_SEND_2) {
+            ++total_hop3_packets;
+            if (relay_ips.count(p.to.ip.value.v4.uint32) != 0) {
+                ++hop3_relay_packets;
+            }
+        }
+    });
+    tick(60);
+    EXPECT_GT(total_hop3_packets, 0);
+    EXPECT_EQ(hop3_relay_packets, 0);
+    EXPECT_EQ(onion_connection_status(alice.get_onion_client()), ONION_CONNECTION_STATUS_TCP);
+}
+
+// When a 2nd TCP relay connects late (more than ONION_RELAY_EXIT_FALLBACK_TIMEOUT after the 1st
+// relay connected), Alice must still give non-relay bootstrap nodes the full privacy window instead
+// of using a connected relay as the exit hop on the first multi-relay announce.
+TEST_F(OnionRelayTest, LateSecondRelayStillTriesNonRelayExitsFirst)
+{
+    constexpr std::size_t kNumNodes = 8;
+    constexpr std::size_t kNumRelays = 2;
+    std::vector<std::unique_ptr<OnionNode>> nodes;
+    std::vector<std::unique_ptr<TCP_Server, decltype(&kill_tcp_server)>> relays;
+    std::set<std::uint32_t> relay_ips;
+
+    for (std::size_t i = 0; i < kNumNodes; ++i) {
+        nodes.push_back(std::make_unique<OnionNode>(env, 33445));
+        if (i < kNumRelays) {
+            relay_ips.insert(nodes.back()->get_ip_port().ip.value.v4.uint32);
+            relays.emplace_back(
+                new_tcp_server(nodes.back()->get_logger(), &nodes.back()->node().c_memory,
+                    nodes.back()->get_random(), &nodes.back()->node().c_network, false, 1,
+                    &kRelayPort, nodes.back()->dht_secret_key(), nodes.back()->get_onion(),
+                    nullptr),
+                kill_tcp_server);
+        }
+    }
+
+    OnionNode alice(env, 33445);
+    IP_Port relay0_tcp = nodes[0]->get_ip_port();
+    relay0_tcp.port = net_htons(kRelayPort);
+    add_tcp_relay(alice.get_net_crypto(), &relay0_tcp, nodes[0]->dht_public_key());
+
+    // Phase 1: Relay 0 connects immediately and stays connected for >10s (>
+    // ONION_RELAY_EXIT_FALLBACK_TIMEOUT) before Alice learns bootstrap nodes and connects to
+    // relay 1. Ending at step 101 places us just past a whole-second tick so relay 1 completes its
+    // TCP handshake before the next do_onion_client() announce tick.
+    for (int step = 0; step < 101; ++step) {
+        nodes[0]->poll(false);
+        do_tcp_server(relays[0].get(), nodes[0]->get_mono_time());
+        alice.poll();
+        env.advance_time(100);
+    }
+    ASSERT_EQ(tcp_connected_relays_count(nc_get_tcp_c(alice.get_net_crypto())), 1u);
+    ASSERT_EQ(onion_connection_status(alice.get_onion_client()), ONION_CONNECTION_STATUS_NONE);
+
+    // Phase 2: Add all 8 bootstrap nodes (2 relays + 6 online non-relay nodes) and connect relay 1.
+    for (std::size_t i = 0; i < kNumNodes; ++i) {
+        const IP_Port ip = nodes[i]->get_ip_port();
+        onion_add_bs_path_node(alice.get_onion_client(), &ip, nodes[i]->dht_public_key());
+        for (std::size_t j = 0; j < kNumNodes; ++j) {
+            if (i != j) {
+                const IP_Port peer_ip = nodes[j]->get_ip_port();
+                dht_bootstrap(nodes[i]->get_dht(), &peer_ip, nodes[j]->dht_public_key());
+            }
+        }
+    }
+    IP_Port relay1_tcp = nodes[1]->get_ip_port();
+    relay1_tcp.port = net_htons(kRelayPort);
+    add_tcp_relay(alice.get_net_crypto(), &relay1_tcp, nodes[1]->dht_public_key());
+
+    int relay_as_hop3 = 0;
+    int hop3_relay_packets = 0;
+    int alice_announces = 0;
+    env.simulation().net().add_observer([&](const Packet &p) {
+        if (p.is_tcp || p.data.empty()) {
+            return;
+        }
+        if (p.data[0] == NET_PACKET_ONION_SEND_2 && relay_ips.count(p.to.ip.value.v4.uint32) != 0) {
+            ++hop3_relay_packets;
+        }
+        if ((p.data[0] == NET_PACKET_ANNOUNCE_REQUEST
+                || p.data[0] == NET_PACKET_ANNOUNCE_REQUEST_OLD)
+            && p.data.size() >= 1 + CRYPTO_NONCE_SIZE + CRYPTO_PUBLIC_KEY_SIZE
+            && std::memcmp(p.data.data() + 1 + CRYPTO_NONCE_SIZE, alice.real_public_key(),
+                   CRYPTO_PUBLIC_KEY_SIZE)
+                == 0) {
+            ++alice_announces;
+            if (relay_ips.count(p.from.ip.value.v4.uint32) != 0) {
+                ++relay_as_hop3;
+            }
+        }
+    });
+
+    for (int step = 0; step < 30 * 10; ++step) {
+        for (auto &n : nodes) {
+            n->poll(false);
+        }
+        for (std::size_t i = 0; i < kNumRelays; ++i) {
+            do_tcp_server(relays[i].get(), nodes[i]->get_mono_time());
+        }
+        alice.poll();
+        env.advance_time(100);
+    }
+
+    EXPECT_EQ(onion_connection_status(alice.get_onion_client()), ONION_CONNECTION_STATUS_TCP);
+    EXPECT_GT(alice_announces, 0);
+    EXPECT_EQ(relay_as_hop3, 0);
+    EXPECT_EQ(hop3_relay_packets, 0);
+}
+
+// When path_nodes has only 1 live non-relay node (so path selection falls back to path_nodes_bs
+// for intermediate hops) and all non-relay bootstrap nodes are offline, that 1 live non-relay node
+// must still be used as the exit hop instead of stalling on dead bootstrap nodes.
+TEST_F(OnionRelayTest, SingleLiveNonRelayPathNodeUsedAsExitWithoutStalling)
+{
+    OnionNode r0(env, 33445);
+    std::unique_ptr<TCP_Server, decltype(&kill_tcp_server)> r0_server(
+        new_tcp_server(r0.get_logger(), &r0.node().c_memory, r0.get_random(), &r0.node().c_network,
+            false, 1, &kRelayPort, r0.dht_secret_key(), r0.get_onion(), nullptr),
+        kill_tcp_server);
+    OnionNode live_exit(env, 33445);
+
+    OnionNode alice(env, 33445);
+    const IP_Port live_exit_ip = live_exit.get_ip_port();
+    onion_add_bs_path_node(alice.get_onion_client(), &live_exit_ip, live_exit.dht_public_key());
+    IP_Port r0_tcp = r0.get_ip_port();
+    r0_tcp.port = net_htons(kRelayPort);
+    add_tcp_relay(alice.get_net_crypto(), &r0_tcp, r0.dht_public_key());
+
+    // Phase 1: Come online with only live_exit in path_nodes (path_nodes_index == 1).
+    for (int step = 0; step < 30 * 10; ++step) {
+        r0.poll(false);
+        do_tcp_server(r0_server.get(), r0.get_mono_time());
+        live_exit.poll(false);
+        alice.poll();
+        env.advance_time(100);
+        if (onion_connection_status(alice.get_onion_client()) == ONION_CONNECTION_STATUS_TCP) {
+            break;
+        }
+    }
+    ASSERT_EQ(onion_connection_status(alice.get_onion_client()), ONION_CONNECTION_STATUS_TCP);
+
+    // Phase 2: Replace r0 with two new online relays (r1, r2) and fill all MAX_PATH_NODES slots of
+    // path_nodes_bs with r1, r2, and 30 offline nodes so live_exit is no longer in path_nodes_bs.
+    std::vector<std::unique_ptr<OnionNode>> new_relays;
+    std::vector<std::unique_ptr<TCP_Server, decltype(&kill_tcp_server)>> new_servers;
+    std::set<std::uint32_t> relay_ips;
+    for (int i = 0; i < 2; ++i) {
+        new_relays.push_back(std::make_unique<OnionNode>(env, 33445));
+        relay_ips.insert(new_relays.back()->get_ip_port().ip.value.v4.uint32);
+        new_servers.emplace_back(
+            new_tcp_server(new_relays.back()->get_logger(), &new_relays.back()->node().c_memory,
+                new_relays.back()->get_random(), &new_relays.back()->node().c_network, false, 1,
+                &kRelayPort, new_relays.back()->dht_secret_key(), new_relays.back()->get_onion(),
+                nullptr),
+            kill_tcp_server);
+        const IP_Port udp_ip = new_relays.back()->get_ip_port();
+        onion_add_bs_path_node(
+            alice.get_onion_client(), &udp_ip, new_relays.back()->dht_public_key());
+        IP_Port tcp_ip = udp_ip;
+        tcp_ip.port = net_htons(kRelayPort);
+        add_tcp_relay(alice.get_net_crypto(), &tcp_ip, new_relays.back()->dht_public_key());
+    }
+    std::vector<std::unique_ptr<OnionNode>> offline_bs;
+    for (int i = 0; i < MAX_PATH_NODES - 2; ++i) {
+        offline_bs.push_back(std::make_unique<OnionNode>(env, 33445));
+        const IP_Port ip = offline_bs.back()->get_ip_port();
+        onion_add_bs_path_node(alice.get_onion_client(), &ip, offline_bs.back()->dht_public_key());
+    }
+    r0_server.reset();
+
+    const std::uint32_t live_exit_ip_u32 = live_exit_ip.ip.value.v4.uint32;
+    int hop3_to_live_exit = 0;
+    int hop3_to_relays = 0;
+    env.simulation().net().add_observer([&](const Packet &p) {
+        if (!p.is_tcp && !p.data.empty() && p.data[0] == NET_PACKET_ONION_SEND_2) {
+            if (p.to.ip.value.v4.uint32 == live_exit_ip_u32) {
+                ++hop3_to_live_exit;
+            }
+            if (relay_ips.count(p.to.ip.value.v4.uint32) != 0) {
+                ++hop3_to_relays;
+            }
+        }
+    });
+
+    int drops = 0;
+    for (int step = 0; step < 120 * 10; ++step) {
+        for (std::size_t i = 0; i < new_relays.size(); ++i) {
+            new_relays[i]->poll(false);
+            do_tcp_server(new_servers[i].get(), new_relays[i]->get_mono_time());
+        }
+        live_exit.poll(false);
+        alice.poll();
+        env.advance_time(100);
+        if (onion_connection_status(alice.get_onion_client()) != ONION_CONNECTION_STATUS_TCP) {
+            ++drops;
+        }
+    }
+
+    EXPECT_EQ(drops, 0);
+    EXPECT_GT(hop3_to_live_exit, 0);
+    EXPECT_EQ(hop3_to_relays, 0);
+    EXPECT_EQ(onion_connection_status(alice.get_onion_client()), ONION_CONNECTION_STATUS_TCP);
 }
 
 }  // namespace
