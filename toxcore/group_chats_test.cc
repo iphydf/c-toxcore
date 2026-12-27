@@ -968,6 +968,45 @@ TEST_F(GroupNewPeer, DeletesAllPendingPeersInOneIteration)
     EXPECT_EQ(chat_->numpeers, 1u);
 }
 
+TEST_F(GroupNewPeer, ShorterLocalPasswordZeroesOldBytes)
+{
+    uint8_t chat_id[TOX_GROUP_CHAT_ID_SIZE];
+    ASSERT_TRUE(tox_group_get_chat_id(tox_, 0, chat_id, nullptr));
+    const uint8_t name[] = "self";
+    const uint8_t long_pw[] = "long_secret_password";
+    ASSERT_EQ(tox_group_join(
+                  tox_, chat_id, name, sizeof(name) - 1, long_pw, sizeof(long_pw) - 1, nullptr),
+        0u);
+    ASSERT_EQ(chat_->shared_state.password_length, sizeof(long_pw) - 1);
+
+    const uint8_t short_pw[] = "ab";
+    ASSERT_EQ(tox_group_join(
+                  tox_, chat_id, name, sizeof(name) - 1, short_pw, sizeof(short_pw) - 1, nullptr),
+        0u);
+    EXPECT_EQ(chat_->shared_state.password_length, sizeof(short_pw) - 1);
+    for (size_t i = sizeof(short_pw) - 1; i < MAX_GC_PASSWORD_SIZE; ++i) {
+        EXPECT_EQ(chat_->shared_state.password[i], 0u) << "non-zero byte at index " << i;
+    }
+}
+
+// The password was removed, but Alice doesn't know it yet.
+TEST_F(GroupNewPeer, DoesNotHaveTheOldPasswordAsItsName)
+{
+    const std::string password = "secret";
+    const std::string name = "Alice";
+    std::vector<uint8_t> info(sizeof(uint16_t) + MAX_GC_PASSWORD_SIZE);
+    info[1] = password.size();
+    std::copy(password.begin(), password.end(), info.begin() + sizeof(uint16_t));
+    const size_t name_start = info.size() + sizeof(uint16_t);
+    info.resize(name_start + MAX_GC_NICK_SIZE + 1);
+    info[name_start - 1] = name.size();
+    std::copy(name.begin(), name.end(), info.begin() + name_start);
+    receive(alice_, info, GP_PEER_INFO_RESPONSE);
+
+    const GC_Peer &alice = chat_->group[alice_];
+    EXPECT_EQ(std::string(alice.nick, alice.nick + alice.nick_length), name);
+}
+
 class GroupSyncFlood : public GroupHandshake {
 protected:
     void SetUp() override
@@ -1301,6 +1340,98 @@ TEST(GcGroupLoad, LeavesNoGroupWhenTheSavedStateIsCutShort)
     }
 
     tox_kill(tox);
+}
+
+// Restart after setting a shorter password.
+class GroupShorterPassword : public ::testing::Test {
+protected:
+    static constexpr uint8_t kName[] = {'t', 'e', 's', 't'};
+    static constexpr uint8_t kOldPassword[] = {'o', 'l', 'd', 'p', 'a', 's', 's'};
+    static constexpr uint8_t kNewPassword[] = {'n', 'e', 'w'};
+
+    void SetUp() override
+    {
+        tox_options_set_ipv6_enabled(opts_.get(), false);
+        tox_options_set_local_discovery_enabled(opts_.get(), false);
+        tox_options_set_experimental_groups_persistence(opts_.get(), true);
+        alice_ = alice_node_->create_tox(opts_.get());
+        ASSERT_NE(alice_, nullptr);
+        tox_group_new(alice_.get(), TOX_GROUP_PRIVACY_STATE_PRIVATE, kName, sizeof(kName), kName,
+            sizeof(kName), nullptr);
+        tox_group_set_password(alice_.get(), 0, kOldPassword, sizeof(kOldPassword), nullptr);
+        ASSERT_TRUE(
+            tox_group_set_password(alice_.get(), 0, kNewPassword, sizeof(kNewPassword), nullptr));
+    }
+
+    GC_SharedState &state()
+    {
+        GC_Chat *chat = gc_get_group(alice_->m->group_handler, 0);
+        if (chat == nullptr) {
+            std::abort();
+        }
+        return chat->shared_state;
+    }
+
+    void restart()
+    {
+        std::vector<uint8_t> saved(tox_get_savedata_size(alice_.get()));
+        tox_get_savedata(alice_.get(), saved.data());
+        tox_options_set_savedata_type(opts_.get(), TOX_SAVEDATA_TYPE_TOX_SAVE);
+        tox_options_set_savedata_data(opts_.get(), saved.data(), saved.size());
+        alice_ = alice_node_->create_tox(opts_.get());
+        ASSERT_NE(alice_, nullptr);
+    }
+
+    bool lets_bob_in()
+    {
+        const auto bob_node = sim_.create_node();
+        const auto bob = bob_node->create_tox();
+        tox::test::connect_friends(sim_, *alice_node_, alice_.get(), *bob_node, bob.get());
+        tox_callback_group_invite(bob.get(),
+            [](Tox *tox, uint32_t friend_number, const uint8_t *data, size_t length,
+                const uint8_t *, size_t, void *) {
+                tox_group_invite_accept(tox, friend_number, data, length, kName, sizeof(kName),
+                    kNewPassword, sizeof(kNewPassword), nullptr);
+            });
+        tox_callback_group_self_join(bob.get(),
+            [](Tox *, uint32_t, void *user_data) { *static_cast<bool *>(user_data) = true; });
+        tox_group_invite_friend(alice_.get(), 0, 0, nullptr);
+
+        bool joined = false;
+        sim_.run_until(
+            [&]() {
+                tox_iterate(alice_.get(), nullptr);
+                tox_iterate(bob.get(), &joined);
+                return joined;
+            },
+            30000);
+        return joined;
+    }
+
+    std::unique_ptr<Tox_Options, decltype(&tox_options_free)> opts_{
+        tox_options_new(nullptr), tox_options_free};
+    tox::test::Simulation sim_{1};
+    std::unique_ptr<tox::test::SimulatedNode> alice_node_ = sim_.create_node();
+    tox::test::SimulatedNode::ToxPtr alice_;
+};
+
+TEST_F(GroupShorterPassword, KeepsTheSignature)
+{
+    const uint32_t version = state().version;
+    restart();
+    EXPECT_EQ(state().version, version);
+    EXPECT_TRUE(lets_bob_in());
+}
+
+// Older versions signed the end of the old password as well.
+TEST_F(GroupShorterPassword, IsSignedAgainAfterAnUpdate)
+{
+    memcpy(state().password + sizeof(kNewPassword), kOldPassword + sizeof(kNewPassword),
+        sizeof(kOldPassword) - sizeof(kNewPassword));
+    // This signs all of it.
+    ASSERT_TRUE(tox_group_set_topic_lock(alice_.get(), 0, TOX_GROUP_TOPIC_LOCK_DISABLED, nullptr));
+    restart();
+    EXPECT_TRUE(lets_bob_in());
 }
 
 // Fills a saved peer with a fully-formed UDP address and TCP relay so that it
