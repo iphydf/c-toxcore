@@ -756,9 +756,11 @@ static bool set_gc_password_local(GC_Chat *_Nonnull chat, const uint8_t *_Nullab
         return false;
     }
 
+    // Clear the rest of the old password. The founder signs the whole buffer, but we only save the new one.
+    memzero(chat->shared_state.password, MAX_GC_PASSWORD_SIZE);
+
     if (passwd == nullptr || length == 0) {
         chat->shared_state.password_length = 0;
-        memzero(chat->shared_state.password, MAX_GC_PASSWORD_SIZE);
     } else {
         chat->shared_state.password_length = length;
         memcpy(chat->shared_state.password, passwd, length);
@@ -1430,6 +1432,16 @@ static int make_gc_shared_state_packet(const GC_Chat *_Nonnull chat, uint8_t *_N
     }
 
     return header_len + packed_len;
+}
+
+/** @brief Return true if the shared state has a valid signature. */
+static bool shared_state_sig_is_valid(const GC_Chat *_Nonnull chat)
+{
+    uint8_t packet[GC_SHARED_STATE_ENC_PACKET_SIZE];
+
+    return make_gc_shared_state_packet(chat, packet, sizeof(packet)) == GC_SHARED_STATE_ENC_PACKET_SIZE
+           && crypto_sign_verify_detached(packet, packet + SIGNATURE_SIZE, GC_PACKED_SHARED_STATE_SIZE,
+                                          get_sig_pk(&chat->chat_public_key)) == 0;
 }
 
 /** @brief Creates a signature for the group's shared state in packed form.
@@ -8002,6 +8014,11 @@ int gc_group_load(GC_Session *c, Bin_Unpack *bu)
         LOGGER_ERROR(chat->log, "Failed to unpack group");
         group_delete(c, chat);
         return -1;
+    }
+
+    // Older versions signed the end of a longer old password as well, but didn't save it.
+    if (self_gc_is_founder(chat) && !shared_state_sig_is_valid(chat) && !sign_gc_shared_state(chat)) {
+        LOGGER_ERROR(chat->log, "Failed to sign the shared state again");
     }
 
     init_gc_moderation(chat);
