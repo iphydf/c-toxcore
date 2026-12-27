@@ -16,7 +16,9 @@ namespace {
 
 TEST(ToxAV, OneSessionPerTox)
 {
-    Tox *tox = tox_new(nullptr, nullptr);
+    tox::test::Simulation sim{1};
+    const auto node = sim.create_node();
+    Tox *tox = node->create_tox().release();
     ASSERT_NE(tox, nullptr);
 
     ToxAV *av = toxav_new(tox, nullptr);
@@ -42,7 +44,9 @@ TEST(ToxAV, NullArgumentsGetTheirDocumentedErrors)
     EXPECT_EQ(toxav_new(nullptr, &new_err), nullptr);
     EXPECT_EQ(new_err, TOXAV_ERR_NEW_NULL);
 
-    Tox *tox = tox_new(nullptr, nullptr);
+    tox::test::Simulation sim{1};
+    const auto node = sim.create_node();
+    Tox *tox = node->create_tox().release();
     ASSERT_NE(tox, nullptr);
     ToxAV *av = toxav_new(tox, nullptr);
     ASSERT_NE(av, nullptr);
