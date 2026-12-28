@@ -135,9 +135,10 @@ uint64_t netprof_get_bytes_total(const Net_Profile *profile, Packet_Direction di
     return dir == PACKET_DIRECTION_SEND ? profile->total_bytes_sent : profile->total_bytes_recv;
 }
 
-Net_Profile *netprof_new(const Logger *log, const Memory *mem)
+Net_Profile *TOX_OWNED _Nullable netprof_new(const Logger *log, const Memory *mem)
 {
-    Net_Profile *np = (Net_Profile *)mem_alloc(mem, sizeof(Net_Profile));
+    (void)mem;
+    Net_Profile *np = (Net_Profile *)calloc(1, sizeof(Net_Profile));
 
     if (np == nullptr) {
         LOGGER_ERROR(log, "failed to allocate memory for net profiler");
@@ -147,9 +148,8 @@ Net_Profile *netprof_new(const Logger *log, const Memory *mem)
     return np;
 }
 
-void netprof_kill(const Memory *mem, Net_Profile *net_profile)
+void netprof_kill(const Memory *mem, Net_Profile *TOX_OWNED _Nullable net_profile)
 {
-    if (net_profile != nullptr) {
-        mem_delete(mem, net_profile);
-    }
+    (void)mem;
+    free(net_profile);
 }

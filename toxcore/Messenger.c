@@ -4,16 +4,19 @@
  */
 
 /**
- * An implementation of a simple text chat only messenger on the tox network core.
+ * An implementation of a simple text chat only messenger on the tox network
+ * core.
  */
 #include "Messenger.h"
 
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
 #include "DHT.h"
+#include "LAN_discovery.h"
 #include "TCP_client.h"
 #include "TCP_connection.h"
 #include "TCP_server.h"
@@ -23,9 +26,11 @@
 #include "bin_unpack.h"
 #include "ccompat.h"
 #include "crypto_core.h"
+#include "ev.h"
 #include "forwarding.h"
 #include "friend_connection.h"
 #include "friend_requests.h"
+#include "group.h"
 #include "group_announce.h"
 #include "group_chats.h"
 #include "group_common.h"
@@ -33,6 +38,7 @@
 #include "logger.h"
 #include "mem.h"
 #include "mono_time.h"
+#include "net.h"
 #include "net_crypto.h"
 #include "net_profile.h"
 #include "network.h"
@@ -40,36 +46,223 @@
 #include "onion_announce.h"
 #include "onion_client.h"
 #include "state.h"
+#include "tox.h"
+#include "tox_event_struct.h"
 #include "util.h"
 
 static_assert(MAX_CONCURRENT_FILE_PIPES <= UINT8_MAX + 1,
               "uint8_t cannot represent all file transfer numbers");
+static_assert(TOX_PUBLIC_KEY_SIZE == CRYPTO_PUBLIC_KEY_SIZE,
+              "TOX_PUBLIC_KEY_SIZE must equal CRYPTO_PUBLIC_KEY_SIZE");
 
-static const Friend empty_friend = {{0}};
-
-static const uint8_t *_Nullable nc_dht_get_shared_key_sent_wrapper(void *_Nonnull obj, const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE])
+void m_put_group_handler(Messenger *m, const Messenger_Env *env, Ev *ev, GC_Session *TOX_OWNED _Nullable c)
 {
-    DHT *dht = (DHT *)obj;
-    return dht_get_shared_key_sent(dht, public_key);
+    GC_Session *old = TOX_TAKE(m->group_handler);
+    m->group_handler = c;
+    kill_dht_groupchats(old, m, env, ev);
 }
 
-static const uint8_t *_Nonnull nc_dht_get_self_public_key_wrapper(const void *_Nonnull obj)
+void m_put_conferences(Messenger *m, const Messenger_Env *env, struct Group_Chats *TOX_OWNED _Nullable g_c)
 {
-    const DHT *dht = (const DHT *)obj;
-    return dht_get_self_public_key(dht);
+    struct Group_Chats *old = TOX_TAKE(m->conferences_object);
+    m->conferences_object = g_c;
+    kill_groupchats(old, m, env);
 }
 
-static const uint8_t *_Nonnull nc_dht_get_self_secret_key_wrapper(const void *_Nonnull obj)
+static Tox_Connection onion_connection_status_to_tox(Onion_Connection_Status status)
 {
-    const DHT *dht = (const DHT *)obj;
-    return dht_get_self_secret_key(dht);
+    switch (status) {
+        case ONION_CONNECTION_STATUS_NONE:
+            return TOX_CONNECTION_NONE;
+        case ONION_CONNECTION_STATUS_TCP:
+            return TOX_CONNECTION_TCP;
+        case ONION_CONNECTION_STATUS_UDP:
+            return TOX_CONNECTION_UDP;
+    }
+
+    return TOX_CONNECTION_NONE;
 }
 
-static const Net_Crypto_DHT_Funcs m_dht_funcs = {
-    nc_dht_get_shared_key_sent_wrapper,
-    nc_dht_get_self_public_key_wrapper,
-    nc_dht_get_self_secret_key_wrapper,
-};
+static Tox_Connection connection_status_to_tox(Connection_Status status)
+{
+    switch (status) {
+        case CONNECTION_NONE:
+            return TOX_CONNECTION_NONE;
+        case CONNECTION_TCP:
+            return TOX_CONNECTION_TCP;
+        case CONNECTION_UDP:
+            return TOX_CONNECTION_UDP;
+    }
+
+    return TOX_CONNECTION_NONE;
+}
+
+static bool userstatus_to_tox(Userstatus status, Tox_User_Status *_Nonnull out)
+{
+    switch (status) {
+        case USERSTATUS_NONE:
+            *out = TOX_USER_STATUS_NONE;
+            return true;
+        case USERSTATUS_AWAY:
+            *out = TOX_USER_STATUS_AWAY;
+            return true;
+        case USERSTATUS_BUSY:
+            *out = TOX_USER_STATUS_BUSY;
+            return true;
+        case USERSTATUS_INVALID:
+            *out = TOX_USER_STATUS_NONE;
+            return false;
+    }
+
+    *out = TOX_USER_STATUS_NONE;
+    return false;
+}
+
+static Tox_Message_Type message_type_to_tox(Message_Type type)
+{
+    switch (type) {
+        case MESSAGE_NORMAL:
+            return TOX_MESSAGE_TYPE_NORMAL;
+        case MESSAGE_ACTION:
+            return TOX_MESSAGE_TYPE_ACTION;
+    }
+
+    return TOX_MESSAGE_TYPE_NORMAL;
+}
+
+static bool filecontrol_to_tox(uint8_t control, Tox_File_Control *_Nonnull out)
+{
+    switch (control) {
+        case FILECONTROL_ACCEPT:
+            *out = TOX_FILE_CONTROL_RESUME;
+            return true;
+        case FILECONTROL_PAUSE:
+            *out = TOX_FILE_CONTROL_PAUSE;
+            return true;
+        case FILECONTROL_KILL:
+            *out = TOX_FILE_CONTROL_CANCEL;
+            return true;
+        default:
+            *out = TOX_FILE_CONTROL_CANCEL;
+            return false;
+    }
+}
+
+static void event_friend_public_key(const Messenger *_Nonnull m, uint32_t friend_number,
+                                    uint8_t public_key[_Nonnull TOX_PUBLIC_KEY_SIZE])
+{
+    if (get_real_pk(m, m_friend_number(friend_number), public_key) == -1) {
+        memzero(public_key, TOX_PUBLIC_KEY_SIZE);
+    }
+}
+
+static void cleanup_friend(Friend *TOX_EMPTIES _Nonnull f)
+{
+    Receipt_Entry *old = TOX_TAKE(f->receipts);
+    TOX_SET(f->receipts, f->receipts_cap, nullptr, 0);
+    free(old);
+    f->receipts_head = 0;
+    f->receipts_count = 0;
+
+    memset(f->real_pk, 0, sizeof(f->real_pk));
+    f->friendcon_id = 0;
+    f->friendrequest_lastsent = 0;
+    f->friendrequest_timeout = 0;
+    f->status = NOFRIEND;
+    memset(f->info, 0, sizeof(f->info));
+    memset(f->name, 0, sizeof(f->name));
+    f->name_length = 0;
+    f->name_sent = false;
+    memset(f->statusmessage, 0, sizeof(f->statusmessage));
+    f->statusmessage_length = 0;
+    f->statusmessage_sent = false;
+    f->userstatus = USERSTATUS_NONE;
+    f->userstatus_sent = false;
+    f->user_istyping = false;
+    f->user_istyping_sent = false;
+    f->is_typing = false;
+    f->info_size = 0;
+    f->message_id = 0;
+    f->friendrequest_nospam = 0;
+    f->last_seen_time = 0;
+    f->last_connection_udp_tcp = CONNECTION_NONE;
+
+    const struct File_Transfers empty_ft = {0};
+    for (uint32_t i = 0; i < MAX_CONCURRENT_FILE_PIPES; ++i) {
+        f->file_sending[i] = empty_ft;
+        f->file_receiving[i] = empty_ft;
+    }
+    f->num_sending_files = 0;
+}
+
+static void move_friend(Friend *_Nonnull dst, Friend *TOX_EMPTIES _Nonnull src)
+{
+    Receipt_Entry *old_dst = TOX_TAKE(dst->receipts);
+    TOX_SET(dst->receipts, dst->receipts_cap, nullptr, 0);
+    free(old_dst);
+
+    memcpy(dst->real_pk, src->real_pk, sizeof(dst->real_pk));
+    dst->friendcon_id = src->friendcon_id;
+    dst->friendrequest_lastsent = src->friendrequest_lastsent;
+    dst->friendrequest_timeout = src->friendrequest_timeout;
+    dst->status = src->status;
+    memcpy(dst->info, src->info, sizeof(dst->info));
+    memcpy(dst->name, src->name, sizeof(dst->name));
+    dst->name_length = src->name_length;
+    dst->name_sent = src->name_sent;
+    memcpy(dst->statusmessage, src->statusmessage, sizeof(dst->statusmessage));
+    dst->statusmessage_length = src->statusmessage_length;
+    dst->statusmessage_sent = src->statusmessage_sent;
+    dst->userstatus = src->userstatus;
+    dst->userstatus_sent = src->userstatus_sent;
+    dst->user_istyping = src->user_istyping;
+    dst->user_istyping_sent = src->user_istyping_sent;
+    dst->is_typing = src->is_typing;
+    dst->info_size = src->info_size;
+    dst->message_id = src->message_id;
+    dst->friendrequest_nospam = src->friendrequest_nospam;
+    dst->last_seen_time = src->last_seen_time;
+    dst->last_connection_udp_tcp = src->last_connection_udp_tcp;
+
+    for (uint32_t i = 0; i < MAX_CONCURRENT_FILE_PIPES; ++i) {
+        dst->file_sending[i] = src->file_sending[i];
+        dst->file_receiving[i] = src->file_receiving[i];
+    }
+    dst->num_sending_files = src->num_sending_files;
+
+    const uint32_t r_cap = src->receipts_cap;
+    Receipt_Entry *r = TOX_TAKE(src->receipts);
+    TOX_SET(src->receipts, src->receipts_cap, nullptr, 0);
+    TOX_SET(dst->receipts, dst->receipts_cap, r, r_cap);
+    dst->receipts_head = src->receipts_head;
+    dst->receipts_count = src->receipts_count;
+
+    cleanup_friend(src);
+}
+
+static Friend *_Nullable get_friend_mut(Messenger *_Nonnull m, int32_t friendnumber)
+{
+    if (friendnumber < 0 || m->friends == nullptr
+            || (uint32_t)friendnumber >= m->num_friends
+            || (uint32_t)friendnumber >= m->friends_cap
+            || m->friends[friendnumber].status == NOFRIEND) {
+        return nullptr;
+    }
+
+    return &m->friends[friendnumber];
+}
+
+static const Friend *_Nullable get_friend_const(const Messenger *_Nonnull m, int32_t friendnumber)
+{
+    if (friendnumber < 0 || m->friends == nullptr
+            || (uint32_t)friendnumber >= m->num_friends
+            || (uint32_t)friendnumber >= m->friends_cap
+            || m->friends[friendnumber].status == NOFRIEND) {
+        return nullptr;
+    }
+
+    return &m->friends[friendnumber];
+}
 
 /**
  * Determines if the friendnumber passed is valid in the Messenger object.
@@ -78,28 +271,51 @@ static const Net_Crypto_DHT_Funcs m_dht_funcs = {
  */
 bool friend_is_valid(const Messenger *m, int32_t friendnumber)
 {
-    return friendnumber >= 0 && (uint32_t)friendnumber < m->num_friends && m->friends[friendnumber].status != 0;
+    return get_friend_const(m, friendnumber) != nullptr;
 }
 
-/** @brief Set the size of the friend list to numfriends.
+/** @brief Set the size of the friend list to num.
  *
- * @retval -1 if mem_vrealloc fails.
+ * @retval -1 if allocation fails.
  */
 static int realloc_friendlist(Messenger *_Nonnull m, uint32_t num)
 {
+    const uint32_t old_cap = m->friends_cap;
+
     if (num == 0) {
-        mem_delete(m->mem, m->friends);
-        m->friends = nullptr;
+        Friend *old = TOX_TAKE(m->friends);
+        TOX_SET(m->friends, m->friends_cap, nullptr, 0);
+        if (old != nullptr) {
+            for (uint32_t i = 0; i < old_cap; ++i) {
+                cleanup_friend(&old[i]);
+            }
+            cleanup_friend(old);
+            free(old);
+        }
         return 0;
     }
 
-    Friend *newfriendlist = (Friend *)mem_vrealloc(m->mem, m->friends, num, sizeof(Friend));
+    Friend *newfriendlist = (Friend *)calloc(num, sizeof(Friend));
 
     if (newfriendlist == nullptr) {
         return -1;
     }
 
-    m->friends = newfriendlist;
+    Friend *old = TOX_TAKE(m->friends);
+    TOX_SET(m->friends, m->friends_cap, newfriendlist, num);
+
+    if (old != nullptr) {
+        const uint32_t move_count = min_u32(old_cap, num);
+        for (uint32_t i = 0; i < move_count; ++i) {
+            move_friend(&m->friends[i], &old[i]);
+        }
+        for (uint32_t i = move_count; i < old_cap; ++i) {
+            cleanup_friend(&old[i]);
+        }
+        cleanup_friend(old);
+        free(old);
+    }
+
     return 0;
 }
 
@@ -108,9 +324,14 @@ static int realloc_friendlist(Messenger *_Nonnull m, uint32_t num)
  */
 int32_t getfriend_id(const Messenger *m, const uint8_t real_pk[CRYPTO_PUBLIC_KEY_SIZE])
 {
-    for (uint32_t i = 0; i < m->num_friends; ++i) {
+    if (m->friends == nullptr) {
+        return -1;
+    }
+
+    const uint32_t limit = min_u32(m->num_friends, m->friends_cap);
+    for (uint32_t i = 0; i < limit; ++i) {
         if (m->friends[i].status > 0 && pk_equal(real_pk, m->friends[i].real_pk)) {
-            return i;
+            return (int32_t)i;
         }
     }
 
@@ -124,13 +345,14 @@ int32_t getfriend_id(const Messenger *m, const uint8_t real_pk[CRYPTO_PUBLIC_KEY
  * @retval 0 if success.
  * @retval -1 if failure.
  */
-int get_real_pk(const Messenger *m, int32_t friendnumber, uint8_t *real_pk)
+int get_real_pk(const Messenger *m, int32_t friendnumber, uint8_t real_pk[CRYPTO_PUBLIC_KEY_SIZE])
 {
-    if (!m_friend_exists(m, friendnumber)) {
+    const Friend *f = get_friend_const(m, friendnumber);
+    if (f == nullptr) {
         return -1;
     }
 
-    memcpy(real_pk, m->friends[friendnumber].real_pk, CRYPTO_PUBLIC_KEY_SIZE);
+    memcpy(real_pk, f->real_pk, CRYPTO_PUBLIC_KEY_SIZE);
     return 0;
 }
 
@@ -139,11 +361,12 @@ int get_real_pk(const Messenger *m, int32_t friendnumber, uint8_t *real_pk)
  */
 int getfriendcon_id(const Messenger *m, int32_t friendnumber)
 {
-    if (!m_friend_exists(m, friendnumber)) {
+    const Friend *f = get_friend_const(m, friendnumber);
+    if (f == nullptr) {
         return -1;
     }
 
-    return m->friends[friendnumber].friendcon_id;
+    return f->friendcon_id;
 }
 
 /**
@@ -153,54 +376,77 @@ int getfriendcon_id(const Messenger *m, int32_t friendnumber)
  */
 void getaddress(const Messenger *m, uint8_t address[FRIEND_ADDRESS_SIZE])
 {
+    if (m->net_crypto == nullptr || m->fr == nullptr) {
+        memzero(address, FRIEND_ADDRESS_SIZE);
+        return;
+    }
+
     pk_copy(address, nc_get_self_public_key(m->net_crypto));
-    uint32_t nospam = get_nospam(m->fr);
+    const uint32_t nospam = get_nospam(m->fr);
     memcpy(address + CRYPTO_PUBLIC_KEY_SIZE, &nospam, sizeof(nospam));
-    uint16_t checksum = data_checksum(address, FRIEND_ADDRESS_SIZE - sizeof(checksum));
+    const uint16_t checksum = data_checksum(address, FRIEND_ADDRESS_SIZE - (uint32_t)sizeof(checksum));
     memcpy(address + CRYPTO_PUBLIC_KEY_SIZE + sizeof(nospam), &checksum, sizeof(checksum));
 }
 
-static bool send_online_packet(const Messenger *_Nonnull m, int friendcon_id)
+static bool send_online_packet(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env, int friendcon_id)
 {
+    if (m->net_crypto == nullptr || m->fr_c == nullptr || m->net == nullptr) {
+        return false;
+    }
+
     const uint8_t packet[1] = {PACKET_ID_ONLINE};
-    return write_cryptpacket(m->net_crypto, friend_connection_crypt_connection_id(m->fr_c, friendcon_id), packet,
-                             sizeof(packet), false) != -1;
+    return write_cryptpacket(m->net_crypto, env->log, env->mono_time, m->net,
+                             friend_connection_crypt_connection_id(m->fr_c, friendcon_id),
+                             packet, sizeof(packet), false) != -1;
 }
 
-static bool send_offline_packet(const Messenger *_Nonnull m, int friendcon_id)
+static bool send_offline_packet(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env, int friendcon_id)
 {
+    if (m->net_crypto == nullptr || m->fr_c == nullptr || m->net == nullptr) {
+        return false;
+    }
+
     const uint8_t packet[1] = {PACKET_ID_OFFLINE};
-    return write_cryptpacket(m->net_crypto, friend_connection_crypt_connection_id(m->fr_c, friendcon_id), packet,
-                             sizeof(packet), false) != -1;
+    return write_cryptpacket(m->net_crypto, env->log, env->mono_time, m->net,
+                             friend_connection_crypt_connection_id(m->fr_c, friendcon_id),
+                             packet, sizeof(packet), false) != -1;
 }
 
-static int m_handle_status(void *_Nonnull object, int friendcon_id, bool status, void *_Nullable userdata);
-static int m_handle_packet(void *_Nonnull object, int friendcon_id, const uint8_t *_Nonnull data, uint16_t length, void *_Nullable userdata);
-static int m_handle_lossy_packet(void *_Nonnull object, int friendcon_id, const uint8_t *_Nonnull data, uint16_t length,
-                                 void *_Nullable userdata);
-static int32_t init_new_friend(Messenger *_Nonnull m, const uint8_t real_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE], uint8_t status)
+static int32_t init_new_friend(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                               const uint8_t real_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE], uint8_t status)
 {
-    if (m->num_friends >= INT32_MAX) {
-        LOGGER_ERROR(m->log, "Friend list full: we have more than 2 billion friends");
+    if (m->fr_c == nullptr || m->onion_c == nullptr) {
+        return FAERR_NOMEM;
+    }
+
+    if (m->num_friends >= (uint32_t)INT32_MAX) {
+        LOGGER_ERROR(env->log, "Friend list full: we have more than 2 billion friends");
         /* This is technically incorrect, but close enough. */
         return FAERR_NOMEM;
     }
 
     /* Resize the friend list if necessary. */
-    if (realloc_friendlist(m, m->num_friends + 1) != 0) {
+    if (m->friends_cap <= m->num_friends) {
+        if (realloc_friendlist(m, m->num_friends + 1U) != 0) {
+            return FAERR_NOMEM;
+        }
+    }
+
+    if (m->friends == nullptr || m->num_friends >= m->friends_cap) {
         return FAERR_NOMEM;
     }
 
-    m->friends[m->num_friends] = empty_friend;
+    cleanup_friend(&m->friends[m->num_friends]);
 
-    const int friendcon_id = new_friend_connection(m->fr_c, real_pk);
+    const int friendcon_id = new_friend_connection(m->fr_c, env->log, m->onion_c, real_pk);
 
     if (friendcon_id == -1) {
         return FAERR_NOMEM;
     }
 
-    for (uint32_t i = 0; i <= m->num_friends; ++i) {
+    for (uint32_t i = 0; i <= m->num_friends && i < m->friends_cap; ++i) {
         if (m->friends[i].status == NOFRIEND) {
+            cleanup_friend(&m->friends[i]);
             m->friends[i].status = status;
             m->friends[i].friendcon_id = friendcon_id;
             m->friends[i].friendrequest_lastsent = 0;
@@ -209,26 +455,30 @@ static int32_t init_new_friend(Messenger *_Nonnull m, const uint8_t real_pk[_Non
             m->friends[i].userstatus = USERSTATUS_NONE;
             m->friends[i].is_typing = false;
             m->friends[i].message_id = 0;
-            friend_connection_callbacks(m->fr_c, friendcon_id, MESSENGER_CALLBACK_INDEX, &m_handle_status, &m_handle_packet,
-                                        &m_handle_lossy_packet, m, i);
+            friend_connection_set_callback_id(m->fr_c, friendcon_id, MESSENGER_CALLBACK_INDEX, true, (int)i);
 
             if (m->num_friends == i) {
                 ++m->num_friends;
             }
 
             if (friend_con_connected(m->fr_c, friendcon_id) == FRIENDCONN_STATUS_CONNECTED) {
-                send_online_packet(m, friendcon_id);
+                send_online_packet(m, env, friendcon_id);
             }
 
-            return i;
+            return (int32_t)i;
         }
     }
 
     return FAERR_NOMEM;
 }
 
-static int32_t m_add_friend_contact_norequest(Messenger *_Nonnull m, const uint8_t real_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE])
+static int32_t m_add_friend_contact_norequest(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+        const uint8_t real_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE])
 {
+    if (m->net_crypto == nullptr) {
+        return FAERR_NOMEM;
+    }
+
     if (getfriend_id(m, real_pk) != -1) {
         return FAERR_ALREADYSENT;
     }
@@ -237,7 +487,7 @@ static int32_t m_add_friend_contact_norequest(Messenger *_Nonnull m, const uint8
         return FAERR_OWNKEY;
     }
 
-    return init_new_friend(m, real_pk, FRIEND_CONFIRMED);
+    return init_new_friend(m, env, real_pk, FRIEND_CONFIRMED);
 }
 
 /**
@@ -251,7 +501,7 @@ static int32_t m_add_friend_contact_norequest(Messenger *_Nonnull m, const uint8
  * @param length is the length.
  *
  * @return the friend number if success.
- * @retval FA_TOOLONG if message length is too long.
+ * @retval FAERR_TOOLONG if message length is too long.
  * @retval FAERR_NOMESSAGE if no message (message length must be >= 1 byte).
  * @retval FAERR_OWNKEY if user's own key.
  * @retval FAERR_ALREADYSENT if friend request already sent or already a friend.
@@ -260,21 +510,27 @@ static int32_t m_add_friend_contact_norequest(Messenger *_Nonnull m, const uint8
  *   (the nospam for that friend was set to the new one).
  * @retval FAERR_NOMEM if increasing the friend list size fails.
  */
-int32_t m_addfriend(Messenger *m, const uint8_t address[FRIEND_ADDRESS_SIZE], const uint8_t *data, uint16_t length)
+int32_t m_addfriend(Messenger *m, const Messenger_Env *env,
+                    const uint8_t address[FRIEND_ADDRESS_SIZE],
+                    const uint8_t *TOX_COUNTED_BY(length) data, uint16_t length)
 {
     if (length > MAX_FRIEND_REQUEST_DATA_SIZE) {
         return FAERR_TOOLONG;
     }
 
-    uint8_t real_pk[CRYPTO_PUBLIC_KEY_SIZE];
+    if (m->net_crypto == nullptr) {
+        return FAERR_NOMEM;
+    }
+
+    uint8_t real_pk[CRYPTO_PUBLIC_KEY_SIZE] = {0};
     pk_copy(real_pk, address);
 
     if (!public_key_valid(real_pk)) {
         return FAERR_BADCHECKSUM;
     }
 
-    uint16_t check;
-    const uint16_t checksum = data_checksum(address, FRIEND_ADDRESS_SIZE - sizeof(checksum));
+    uint16_t check = 0;
+    const uint16_t checksum = data_checksum(address, FRIEND_ADDRESS_SIZE - (uint32_t)sizeof(checksum));
     memcpy(&check, address + CRYPTO_PUBLIC_KEY_SIZE + sizeof(uint32_t), sizeof(check));
 
     if (check != checksum) {
@@ -292,37 +548,52 @@ int32_t m_addfriend(Messenger *m, const uint8_t address[FRIEND_ADDRESS_SIZE], co
     const int32_t friend_id = getfriend_id(m, real_pk);
 
     if (friend_id != -1) {
-        if (m->friends[friend_id].status >= FRIEND_CONFIRMED) {
+        Friend *existing = get_friend_mut(m, friend_id);
+        if (existing == nullptr) {
+            return FAERR_NOMEM;
+        }
+
+        if (existing->status >= FRIEND_CONFIRMED) {
             return FAERR_ALREADYSENT;
         }
 
-        uint32_t nospam;
+        uint32_t nospam = 0;
         memcpy(&nospam, address + CRYPTO_PUBLIC_KEY_SIZE, sizeof(nospam));
 
-        if (m->friends[friend_id].friendrequest_nospam == nospam) {
+        if (existing->friendrequest_nospam == nospam) {
             return FAERR_ALREADYSENT;
         }
 
-        m->friends[friend_id].friendrequest_nospam = nospam;
+        existing->friendrequest_nospam = nospam;
         return FAERR_SETNEWNOSPAM;
     }
 
-    const int32_t ret = init_new_friend(m, real_pk, FRIEND_ADDED);
+    const int32_t ret = init_new_friend(m, env, real_pk, FRIEND_ADDED);
 
     if (ret < 0) {
         return ret;
     }
 
-    m->friends[ret].friendrequest_timeout = FRIENDREQUEST_TIMEOUT;
-    memcpy(m->friends[ret].info, data, length);
-    m->friends[ret].info_size = length;
-    memcpy(&m->friends[ret].friendrequest_nospam, address + CRYPTO_PUBLIC_KEY_SIZE, sizeof(uint32_t));
+    Friend *added = get_friend_mut(m, ret);
+    if (added == nullptr) {
+        return FAERR_NOMEM;
+    }
+
+    added->friendrequest_timeout = FRIENDREQUEST_TIMEOUT;
+    memcpy(added->info, data, length);
+    added->info_size = length;
+    memcpy(&added->friendrequest_nospam, address + CRYPTO_PUBLIC_KEY_SIZE, sizeof(uint32_t));
 
     return ret;
 }
 
-int32_t m_addfriend_norequest(Messenger *m, const uint8_t real_pk[CRYPTO_PUBLIC_KEY_SIZE])
+int32_t m_addfriend_norequest(Messenger *m, const Messenger_Env *env,
+                              const uint8_t real_pk[CRYPTO_PUBLIC_KEY_SIZE])
 {
+    if (m->net_crypto == nullptr) {
+        return FAERR_NOMEM;
+    }
+
     if (!public_key_valid(real_pk)) {
         return FAERR_BADCHECKSUM;
     }
@@ -331,80 +602,93 @@ int32_t m_addfriend_norequest(Messenger *m, const uint8_t real_pk[CRYPTO_PUBLIC_
         return FAERR_OWNKEY;
     }
 
-    return m_add_friend_contact_norequest(m, real_pk);
+    return m_add_friend_contact_norequest(m, env, real_pk);
 }
 
 static int clear_receipts(Messenger *_Nonnull m, int32_t friendnumber)
 {
-    if (!m_friend_exists(m, friendnumber)) {
+    Friend *f = get_friend_mut(m, friendnumber);
+    if (f == nullptr) {
         return -1;
     }
 
-    struct Receipts *receipts = m->friends[friendnumber].receipts_start;
-
-    while (receipts != nullptr) {
-        struct Receipts *temp_r = receipts->next;
-        mem_delete(m->mem, receipts);
-        receipts = temp_r;
-    }
-
-    m->friends[friendnumber].receipts_start = nullptr;
-    m->friends[friendnumber].receipts_end = nullptr;
+    Receipt_Entry *old = TOX_TAKE(f->receipts);
+    TOX_SET(f->receipts, f->receipts_cap, nullptr, 0);
+    free(old);
+    f->receipts_head = 0;
+    f->receipts_count = 0;
     return 0;
 }
 
-static int add_receipt(Messenger *_Nonnull m, int32_t friendnumber, int crypt_connection_id, uint32_t packet_num, uint32_t msg_id)
+static int add_receipt(Messenger *_Nonnull m, int32_t friendnumber, int crypt_connection_id,
+                       uint32_t packet_num, uint32_t msg_id)
 {
-    if (!m_friend_exists(m, friendnumber)) {
+    Friend *f = get_friend_mut(m, friendnumber);
+    if (f == nullptr) {
         return -1;
     }
 
-    struct Receipts *new_receipts = (struct Receipts *)mem_alloc(m->mem, sizeof(struct Receipts));
+    if (f->receipts_count == f->receipts_cap) {
+        const uint32_t new_cap = f->receipts_cap == 0 ? 16U : f->receipts_cap * 2U;
+        if (new_cap < f->receipts_cap) {
+            return -1;
+        }
+        Receipt_Entry *new_buf = (Receipt_Entry *)calloc(new_cap, sizeof(Receipt_Entry));
+        if (new_buf == nullptr) {
+            return -1;
+        }
+        if (f->receipts != nullptr && f->receipts_cap > 0) {
+            for (uint32_t i = 0; i < f->receipts_count; ++i) {
+                new_buf[i] = f->receipts[(f->receipts_head + i) % f->receipts_cap];
+            }
+        }
+        Receipt_Entry *old = TOX_TAKE(f->receipts);
+        TOX_SET(f->receipts, f->receipts_cap, new_buf, new_cap);
+        free(old);
+        f->receipts_head = 0;
+    }
 
-    if (new_receipts == nullptr) {
+    if (f->receipts == nullptr || f->receipts_cap == 0) {
         return -1;
     }
 
-    new_receipts->crypt_connection_id = crypt_connection_id;
-    new_receipts->packet_num = packet_num;
-    new_receipts->msg_id = msg_id;
-    new_receipts->next = nullptr;
-
-    struct Receipts *const last = m->friends[friendnumber].receipts_end;
-
-    if (last == nullptr) {
-        m->friends[friendnumber].receipts_start = new_receipts;
-    } else {
-        last->next = new_receipts;
-    }
-
-    m->friends[friendnumber].receipts_end = new_receipts;
+    const uint32_t tail = (f->receipts_head + f->receipts_count) % f->receipts_cap;
+    f->receipts[tail].crypt_connection_id = crypt_connection_id;
+    f->receipts[tail].packet_num = packet_num;
+    f->receipts[tail].msg_id = msg_id;
+    ++f->receipts_count;
     return 0;
 }
+
 /**
  * return -1 on failure.
  * return 0 if packet was received.
  */
 static int friend_received_packet(const Messenger *_Nonnull m, int32_t friendnumber, uint32_t number)
 {
-    if (!m_friend_exists(m, friendnumber)) {
+    const Friend *f = get_friend_const(m, friendnumber);
+    if (f == nullptr || m->net_crypto == nullptr || m->fr_c == nullptr) {
         return -1;
     }
 
     return cryptpacket_received(m->net_crypto, friend_connection_crypt_connection_id(m->fr_c,
-                                m->friends[friendnumber].friendcon_id), number);
+                                f->friendcon_id), number);
 }
 
-bool m_create_group_connection(Messenger *m, GC_Chat *chat)
+bool m_create_group_connection(Messenger *m, const Messenger_Env *env, GC_Chat *chat)
 {
+    if (m->fr_c == nullptr || m->onion_c == nullptr) {
+        return false;
+    }
+
     random_bytes(m->rng, chat->m_group_public_key, CRYPTO_PUBLIC_KEY_SIZE);
-    const int friendcon_id = new_friend_connection(m->fr_c, chat->m_group_public_key);
+    const int friendcon_id = new_friend_connection(m->fr_c, env->log, m->onion_c, chat->m_group_public_key);
 
     if (friendcon_id == -1) {
         return false;
     }
 
-    const Friend_Conn *connection = get_conn(m->fr_c, friendcon_id);
+    const Friend_Conn *connection = get_conn_const(m->fr_c, friendcon_id);
 
     if (connection == nullptr) {
         return false;
@@ -413,7 +697,12 @@ bool m_create_group_connection(Messenger *m, GC_Chat *chat)
     chat->friend_connection_id = friendcon_id;
 
     if (friend_con_connected(m->fr_c, friendcon_id) == FRIENDCONN_STATUS_CONNECTED) {
-        send_online_packet(m, friendcon_id);
+        send_online_packet(m, env, friendcon_id);
+    }
+
+    connection = get_conn_const(m->fr_c, friendcon_id);
+    if (connection == nullptr) {
+        return false;
     }
 
     const int onion_friend_number = friend_conn_get_onion_friendnum(connection);
@@ -437,48 +726,53 @@ bool m_create_group_connection(Messenger *m, GC_Chat *chat)
 /**
  * Kills the friend connection for a groupchat.
  */
-void m_kill_group_connection(Messenger *m, const GC_Chat *chat)
+void m_kill_group_connection(Messenger *m, const Messenger_Env *env, const GC_Chat *chat)
 {
-    remove_request_received(m->fr, chat->m_group_public_key);
-
-    friend_connection_callbacks(m->fr_c, chat->friend_connection_id, MESSENGER_CALLBACK_INDEX, nullptr,
-                                nullptr, nullptr, nullptr, 0);
-
-    if (friend_con_connected(m->fr_c, chat->friend_connection_id) == FRIENDCONN_STATUS_CONNECTED) {
-        send_offline_packet(m, chat->friend_connection_id);
+    if (m->fr != nullptr) {
+        remove_request_received(m->fr, chat->m_group_public_key);
     }
 
-    kill_friend_connection(m->fr_c, chat->friend_connection_id);
+    if (m->fr_c == nullptr) {
+        return;
+    }
+
+    friend_connection_set_callback_id(m->fr_c, chat->friend_connection_id, MESSENGER_CALLBACK_INDEX, false, 0);
+
+    if (friend_con_connected(m->fr_c, chat->friend_connection_id) == FRIENDCONN_STATUS_CONNECTED) {
+        send_offline_packet(m, env, chat->friend_connection_id);
+    }
+
+    if (m->dht != nullptr && m->net_crypto != nullptr && m->onion_c != nullptr && m->net != nullptr) {
+        kill_friend_connection(m->fr_c, env->log, env->mono_time, m->dht, m->net_crypto, m->onion_c, m->net,
+                               chat->friend_connection_id);
+    }
 }
 
-static int do_receipts(Messenger *_Nonnull m, int32_t friendnumber, void *_Nullable userdata)
+static int do_receipts(Messenger *_Nonnull m, Tox_Events_State *_Nullable events, int32_t friendnumber)
 {
-    if (!m_friend_exists(m, friendnumber)) {
+    Friend *f = get_friend_mut(m, friendnumber);
+    if (f == nullptr || m->net_crypto == nullptr) {
         return -1;
     }
 
-    struct Receipts *receipts = m->friends[friendnumber].receipts_start;
+    while (f->receipts_count > 0 && f->receipts != nullptr && f->receipts_cap > 0) {
+        const uint32_t idx = f->receipts_head % f->receipts_cap;
+        const Receipt_Entry entry = f->receipts[idx];
 
-    while (receipts != nullptr) {
-        if (cryptpacket_received(m->net_crypto, receipts->crypt_connection_id, receipts->packet_num) == -1) {
+        if (cryptpacket_received(m->net_crypto, entry.crypt_connection_id, entry.packet_num) == -1) {
             break;
         }
 
-        if (m->read_receipt != nullptr) {
-            m->read_receipt(m, friendnumber, receipts->msg_id, userdata);
+        f->receipts_head = (idx + 1U) % f->receipts_cap;
+        --f->receipts_count;
+
+        if (events != nullptr) {
+            tox_events_handle_friend_read_receipt((uint32_t)friendnumber, f->real_pk, entry.msg_id, events);
         }
-
-        struct Receipts *r_next = receipts->next;
-
-        mem_delete(m->mem, receipts);
-
-        m->friends[friendnumber].receipts_start = r_next;
-
-        receipts = r_next;
     }
 
-    if (m->friends[friendnumber].receipts_start == nullptr) {
-        m->friends[friendnumber].receipts_end = nullptr;
+    if (f->receipts_count == 0) {
+        f->receipts_head = 0;
     }
 
     return 0;
@@ -489,29 +783,46 @@ static int do_receipts(Messenger *_Nonnull m, int32_t friendnumber, void *_Nulla
  * @retval 0 if success.
  * @retval -1 if failure.
  */
-int m_delfriend(Messenger *m, int32_t friendnumber)
+int m_delfriend(Messenger *m, const Messenger_Env *env, int32_t friendnumber)
 {
-    if (!m_friend_exists(m, friendnumber)) {
+    const Friend *f = get_friend_const(m, friendnumber);
+    if (f == nullptr) {
         return -1;
     }
 
-    clear_receipts(m, friendnumber);
-    remove_request_received(m->fr, m->friends[friendnumber].real_pk);
-    friend_connection_callbacks(m->fr_c, m->friends[friendnumber].friendcon_id, MESSENGER_CALLBACK_INDEX, nullptr,
-                                nullptr, nullptr, nullptr, 0);
+    const int friendcon_id = f->friendcon_id;
+    uint8_t real_pk[CRYPTO_PUBLIC_KEY_SIZE] = {0};
+    pk_copy(real_pk, f->real_pk);
 
-    if (friend_con_connected(m->fr_c, m->friends[friendnumber].friendcon_id) == FRIENDCONN_STATUS_CONNECTED) {
-        send_offline_packet(m, m->friends[friendnumber].friendcon_id);
+    clear_receipts(m, friendnumber);
+    if (m->fr != nullptr) {
+        remove_request_received(m->fr, real_pk);
     }
 
-    kill_friend_connection(m->fr_c, m->friends[friendnumber].friendcon_id);
-    m->friends[friendnumber] = empty_friend;
+    if (m->fr_c != nullptr) {
+        friend_connection_set_callback_id(m->fr_c, friendcon_id, MESSENGER_CALLBACK_INDEX, false, 0);
 
-    uint32_t i;
+        if (friend_con_connected(m->fr_c, friendcon_id) == FRIENDCONN_STATUS_CONNECTED) {
+            send_offline_packet(m, env, friendcon_id);
+        }
 
-    for (i = m->num_friends; i != 0; --i) {
-        if (m->friends[i - 1].status != NOFRIEND) {
-            break;
+        if (m->dht != nullptr && m->net_crypto != nullptr && m->onion_c != nullptr && m->net != nullptr) {
+            kill_friend_connection(m->fr_c, env->log, env->mono_time, m->dht, m->net_crypto, m->onion_c, m->net,
+                                   friendcon_id);
+        }
+    }
+
+    if (m->friends != nullptr && (uint32_t)friendnumber < m->friends_cap) {
+        cleanup_friend(&m->friends[friendnumber]);
+    }
+
+    uint32_t i = min_u32(m->num_friends, m->friends_cap);
+
+    if (m->friends != nullptr) {
+        for (; i != 0; --i) {
+            if (m->friends[i - 1U].status != NOFRIEND) {
+                break;
+            }
         }
     }
 
@@ -524,17 +835,18 @@ int m_delfriend(Messenger *m, int32_t friendnumber)
     return 0;
 }
 
-Connection_Status m_get_friend_connectionstatus(const Messenger *m, int32_t friendnumber)
+Connection_Status m_get_friend_connectionstatus(const Messenger *m, const Mono_Time *mono_time, int32_t friendnumber)
 {
-    if (!m_friend_exists(m, friendnumber) || m->friends[friendnumber].status != FRIEND_ONLINE) {
+    const Friend *f = get_friend_const(m, friendnumber);
+    if (f == nullptr || f->status != FRIEND_ONLINE || m->net_crypto == nullptr || m->fr_c == nullptr) {
         return CONNECTION_NONE;
     }
 
     bool direct_connected = false;
     uint32_t num_online_relays = 0;
-    const int crypt_conn_id = friend_connection_crypt_connection_id(m->fr_c, m->friends[friendnumber].friendcon_id);
+    const int crypt_conn_id = friend_connection_crypt_connection_id(m->fr_c, f->friendcon_id);
 
-    if (!crypto_connection_status(m->net_crypto, crypt_conn_id, &direct_connected, &num_online_relays)) {
+    if (!crypto_connection_status(m->net_crypto, mono_time, crypt_conn_id, &direct_connected, &num_online_relays)) {
         return CONNECTION_NONE;
     }
 
@@ -550,7 +862,7 @@ Connection_Status m_get_friend_connectionstatus(const Messenger *m, int32_t frie
      * we leave the connection status unchanged until the friend connection is either
      * established or dropped.
      */
-    return m->friends[friendnumber].last_connection_udp_tcp;
+    return f->last_connection_udp_tcp;
 }
 
 /**
@@ -563,12 +875,12 @@ Connection_Status m_get_friend_connectionstatus(const Messenger *m, int32_t frie
  */
 bool m_friend_exists(const Messenger *m, int32_t friendnumber)
 {
-    return friendnumber >= 0 && (unsigned int)friendnumber < m->num_friends && m->friends[friendnumber].status != 0;
+    return get_friend_const(m, friendnumber) != nullptr;
 }
 
 int32_t m_friend_number(uint32_t number)
 {
-    return number <= INT32_MAX ? (int32_t)number : -1;
+    return number <= (uint32_t)INT32_MAX ? (int32_t)number : -1;
 }
 
 /** @brief Send a message of type to an online friend.
@@ -582,46 +894,58 @@ int32_t m_friend_number(uint32_t number)
  *
  * The value in message_id will be passed to your read_receipt callback when the other receives the message.
  */
-int m_send_message_generic(Messenger *m, int32_t friendnumber, uint8_t type, const uint8_t *message, uint32_t length,
-                           uint32_t *message_id)
+int m_send_message_generic(Messenger *m, const Messenger_Env *env, int32_t friendnumber, uint8_t type,
+                           const uint8_t *TOX_COUNTED_BY(length) message, uint32_t length, uint32_t *message_id)
 {
     if (type > MESSAGE_ACTION) {
-        LOGGER_WARNING(m->log, "message type %d is invalid", type);
+        LOGGER_WARNING(env->log, "message type %d is invalid", type);
         return -5;
     }
 
-    if (!m_friend_exists(m, friendnumber)) {
-        LOGGER_WARNING(m->log, "friend number %d is invalid", friendnumber);
+    const Friend *f = get_friend_const(m, friendnumber);
+    if (f == nullptr) {
+        LOGGER_WARNING(env->log, "friend number %d is invalid", friendnumber);
         return -1;
     }
 
     if (length >= MAX_CRYPTO_DATA_SIZE) {
-        LOGGER_WARNING(m->log, "message length %u is too large", length);
+        LOGGER_WARNING(env->log, "message length %u is too large", length);
         return -2;
     }
 
-    if (m->friends[friendnumber].status != FRIEND_ONLINE) {
-        LOGGER_WARNING(m->log, "friend %d is not online", friendnumber);
+    if (f->status != FRIEND_ONLINE) {
+        LOGGER_WARNING(env->log, "friend %d is not online", friendnumber);
         return -3;
     }
 
-    VLA(uint8_t, packet, length + 1);
-    packet[0] = PACKET_ID_MESSAGE + type;
+    if (m->net_crypto == nullptr || m->fr_c == nullptr || m->net == nullptr) {
+        return -4;
+    }
 
-    assert(message != nullptr);
-    memcpy(packet + 1, message, length);
+    uint8_t packet[MAX_CRYPTO_DATA_SIZE] = {0};
+    packet[0] = (uint8_t)(PACKET_ID_MESSAGE + type);
 
-    const int crypt_connection_id = friend_connection_crypt_connection_id(m->fr_c, m->friends[friendnumber].friendcon_id);
-    const int64_t packet_num = write_cryptpacket(m->net_crypto, crypt_connection_id, packet, length + 1, false);
+    if (length > 0) {
+        memcpy(packet + 1, message, length);
+    }
+
+    const int crypt_connection_id = friend_connection_crypt_connection_id(m->fr_c, f->friendcon_id);
+    const int64_t packet_num = write_cryptpacket(m->net_crypto, env->log, env->mono_time, m->net,
+                               crypt_connection_id, packet, (uint16_t)(length + 1U), false);
 
     if (packet_num == -1) {
         return -4;
     }
 
-    ++m->friends[friendnumber].message_id;
-    const uint32_t msg_id = m->friends[friendnumber].message_id;
+    Friend *f_mut = get_friend_mut(m, friendnumber);
+    if (f_mut == nullptr) {
+        return -1;
+    }
 
-    add_receipt(m, friendnumber, crypt_connection_id, packet_num, msg_id);
+    ++f_mut->message_id;
+    const uint32_t msg_id = f_mut->message_id;
+
+    add_receipt(m, friendnumber, crypt_connection_id, (uint32_t)packet_num, msg_id);
 
     if (message_id != nullptr) {
         *message_id = msg_id;
@@ -630,50 +954,58 @@ int m_send_message_generic(Messenger *m, int32_t friendnumber, uint8_t type, con
     return 0;
 }
 
-static bool write_cryptpacket_id(const Messenger *_Nonnull m, int32_t friendnumber, uint8_t packet_id, const uint8_t *_Nonnull data, uint32_t length, bool congestion_control)
+static bool write_cryptpacket_id(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env, int32_t friendnumber,
+                                 uint8_t packet_id,
+                                 const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(length) data, uint32_t length,
+                                 bool congestion_control)
 {
-    if (!m_friend_exists(m, friendnumber)) {
+    const Friend *f = get_friend_const(m, friendnumber);
+    if (f == nullptr || m->net_crypto == nullptr || m->fr_c == nullptr || m->net == nullptr) {
         return false;
     }
 
-    if (length >= MAX_CRYPTO_DATA_SIZE || m->friends[friendnumber].status != FRIEND_ONLINE) {
+    if (length >= MAX_CRYPTO_DATA_SIZE || f->status != FRIEND_ONLINE) {
         return false;
     }
 
-    VLA(uint8_t, packet, length + 1);
+    uint8_t packet[MAX_CRYPTO_DATA_SIZE] = {0};
     packet[0] = packet_id;
 
-    assert(data != nullptr);
-    memcpy(packet + 1, data, length);
+    if (length > 0) {
+        if (data == nullptr) {
+            return false;
+        }
+        memcpy(packet + 1, data, length);
+    }
 
-    return write_cryptpacket(m->net_crypto, friend_connection_crypt_connection_id(m->fr_c,
-                             m->friends[friendnumber].friendcon_id), packet, length + 1, congestion_control) != -1;
+    return write_cryptpacket(m->net_crypto, env->log, env->mono_time, m->net,
+                             friend_connection_crypt_connection_id(m->fr_c, f->friendcon_id),
+                             packet, (uint16_t)(length + 1U), congestion_control) != -1;
 }
 
-/** @brief Send a name packet to friendnumber.
- * length is the length with the NULL terminator.
- */
-static bool m_sendname(const Messenger *_Nonnull m, int32_t friendnumber, const uint8_t *_Nonnull name, uint16_t length)
+/** @brief Send a name packet to friendnumber. */
+static bool m_sendname(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env, int32_t friendnumber,
+                       const uint8_t *_Nonnull TOX_COUNTED_BY(length) name, uint16_t length)
 {
     if (length > MAX_NAME_LENGTH) {
         return false;
     }
 
-    return write_cryptpacket_id(m, friendnumber, PACKET_ID_NICKNAME, name, length, false);
+    return write_cryptpacket_id(m, env, friendnumber, PACKET_ID_NICKNAME, name, length, false);
 }
 
 /** @brief Set the name and name_length of a friend.
  *
  * name must be a string of maximum MAX_NAME_LENGTH length.
  * length must be at least 1 byte.
- * length is the length of name with the NULL terminator.
  *
  * @retval 0 if success.
  * @retval -1 if failure.
  */
-int setfriendname(Messenger *m, int32_t friendnumber, const uint8_t *name, uint16_t length)
+int setfriendname(Messenger *m, int32_t friendnumber, const uint8_t *TOX_COUNTED_BY(length) name, uint16_t length)
 {
-    if (!m_friend_exists(m, friendnumber)) {
+    Friend *f = get_friend_mut(m, friendnumber);
+    if (f == nullptr) {
         return -1;
     }
 
@@ -681,38 +1013,43 @@ int setfriendname(Messenger *m, int32_t friendnumber, const uint8_t *name, uint1
         return -1;
     }
 
-    m->friends[friendnumber].name_length = length;
-    memcpy(m->friends[friendnumber].name, name, length);
+    f->name_length = length;
+    memcpy(f->name, name, length);
     return 0;
 }
 
 /** @brief Set our nickname.
  *
  * name must be a string of maximum MAX_NAME_LENGTH length.
- * length must be at least 1 byte.
- * length is the length of name with the NULL terminator.
  *
  * @retval 0 if success.
  * @retval -1 if failure.
  */
-int setname(Messenger *m, const uint8_t *name, uint16_t length)
+int setname(Messenger *m, const uint8_t *TOX_COUNTED_BY_OR_NULL(length) name, uint16_t length)
 {
     if (length > MAX_NAME_LENGTH) {
         return -1;
     }
 
-    if (m->name_length == length && (length == 0 || memcmp(name, m->name, length) == 0)) {
+    if (length > 0 && name == nullptr) {
+        return -1;
+    }
+
+    if (m->name_length == length && (length == 0 || (name != nullptr && memcmp(name, m->name, length) == 0))) {
         return 0;
     }
 
-    if (length > 0) {
+    if (length > 0 && name != nullptr) {
         memcpy(m->name, name, length);
     }
 
     m->name_length = length;
 
-    for (uint32_t i = 0; i < m->num_friends; ++i) {
-        m->friends[i].name_sent = false;
+    if (m->friends != nullptr) {
+        const uint32_t limit = min_u32(m->num_friends, m->friends_cap);
+        for (uint32_t i = 0; i < limit; ++i) {
+            m->friends[i].name_sent = false;
+        }
     }
 
     return 0;
@@ -724,13 +1061,15 @@ int setname(Messenger *m, const uint8_t *name, uint16_t length)
  * @return the length of the name.
  * @retval -1 if it doesn't fit.
  */
-int getself_name(const Messenger *m, uint8_t *name, uint32_t name_size)
+int getself_name(const Messenger *m, uint8_t *TOX_COUNTED_BY_OR_NULL(name_size) name, uint32_t name_size)
 {
     if (name == nullptr || name_size < m->name_length) {
         return m->name_length == 0 ? 0 : -1;
     }
 
-    memcpy(name, m->name, m->name_length);
+    if (m->name_length > 0) {
+        memcpy(name, m->name, m->name_length);
+    }
 
     return m->name_length;
 }
@@ -741,29 +1080,32 @@ int getself_name(const Messenger *m, uint8_t *name, uint32_t name_size)
  * @retval -1 if there is no such friend.
  * @retval -2 if it doesn't fit.
  */
-int getname(const Messenger *m, int32_t friendnumber, uint8_t *name, uint32_t name_size)
+int getname(const Messenger *m, int32_t friendnumber, uint8_t *TOX_COUNTED_BY_OR_NULL(name_size) name, uint32_t name_size)
 {
-    if (!m_friend_exists(m, friendnumber)) {
+    const Friend *const f = get_friend_const(m, friendnumber);
+    if (f == nullptr) {
         return -1;
     }
-
-    const Friend *const f = &m->friends[friendnumber];
 
     if (name == nullptr || name_size < f->name_length) {
         return f->name_length == 0 ? 0 : -2;
     }
 
-    memcpy(name, f->name, f->name_length);
+    if (f->name_length > 0) {
+        memcpy(name, f->name, f->name_length);
+    }
+
     return f->name_length;
 }
 
 int m_get_name_size(const Messenger *m, int32_t friendnumber)
 {
-    if (!m_friend_exists(m, friendnumber)) {
+    const Friend *f = get_friend_const(m, friendnumber);
+    if (f == nullptr) {
         return -1;
     }
 
-    return m->friends[friendnumber].name_length;
+    return f->name_length;
 }
 
 int m_get_self_name_size(const Messenger *m)
@@ -771,24 +1113,31 @@ int m_get_self_name_size(const Messenger *m)
     return m->name_length;
 }
 
-int m_set_statusmessage(Messenger *m, const uint8_t *status, uint16_t length)
+int m_set_statusmessage(Messenger *m, const uint8_t *TOX_COUNTED_BY_OR_NULL(length) status, uint16_t length)
 {
     if (length > MAX_STATUSMESSAGE_LENGTH) {
         return -1;
     }
 
-    if (m->statusmessage_length == length && (length == 0 || memcmp(m->statusmessage, status, length) == 0)) {
+    if (length > 0 && status == nullptr) {
+        return -1;
+    }
+
+    if (m->statusmessage_length == length && (length == 0 || (status != nullptr && memcmp(m->statusmessage, status, length) == 0))) {
         return 0;
     }
 
-    if (length > 0) {
+    if (length > 0 && status != nullptr) {
         memcpy(m->statusmessage, status, length);
     }
 
     m->statusmessage_length = length;
 
-    for (uint32_t i = 0; i < m->num_friends; ++i) {
-        m->friends[i].statusmessage_sent = false;
+    if (m->friends != nullptr) {
+        const uint32_t limit = min_u32(m->num_friends, m->friends_cap);
+        for (uint32_t i = 0; i < limit; ++i) {
+            m->friends[i].statusmessage_sent = false;
+        }
     }
 
     return 0;
@@ -836,8 +1185,11 @@ int m_set_userstatus(Messenger *m, uint8_t status)
 
     userstatus_from_int(status, &m->userstatus);
 
-    for (uint32_t i = 0; i < m->num_friends; ++i) {
-        m->friends[i].userstatus_sent = false;
+    if (m->friends != nullptr) {
+        const uint32_t limit = min_u32(m->num_friends, m->friends_cap);
+        for (uint32_t i = 0; i < limit; ++i) {
+            m->friends[i].userstatus_sent = false;
+        }
     }
 
     return 0;
@@ -846,16 +1198,17 @@ int m_set_userstatus(Messenger *m, uint8_t status)
 /**
  * Guaranteed to be at most MAX_STATUSMESSAGE_LENGTH.
  *
- * @return the length of friendnumber's status message, including null on success.
+ * @return the length of friendnumber's status message on success.
  * @retval -1 on failure.
  */
 int m_get_statusmessage_size(const Messenger *m, int32_t friendnumber)
 {
-    if (!m_friend_exists(m, friendnumber)) {
+    const Friend *f = get_friend_const(m, friendnumber);
+    if (f == nullptr) {
         return -1;
     }
 
-    return m->friends[friendnumber].statusmessage_length;
+    return f->statusmessage_length;
 }
 
 /** @brief Copy friendnumber's status message into buf, which has buf_size bytes of room.
@@ -864,23 +1217,25 @@ int m_get_statusmessage_size(const Messenger *m, int32_t friendnumber)
  * @retval -1 if there is no such friend.
  * @retval -2 if it doesn't fit.
  */
-int m_copy_statusmessage(const Messenger *m, int32_t friendnumber, uint8_t *buf, uint32_t buf_size)
+int m_copy_statusmessage(const Messenger *m, int32_t friendnumber, uint8_t *TOX_COUNTED_BY_OR_NULL(buf_size) buf, uint32_t buf_size)
 {
-    if (!m_friend_exists(m, friendnumber)) {
+    const Friend *const f = get_friend_const(m, friendnumber);
+    if (f == nullptr) {
         return -1;
     }
-
-    const Friend *const f = &m->friends[friendnumber];
 
     if (buf == nullptr || buf_size < f->statusmessage_length) {
         return f->statusmessage_length == 0 ? 0 : -2;
     }
 
-    memcpy(buf, f->statusmessage, f->statusmessage_length);
+    if (f->statusmessage_length > 0) {
+        memcpy(buf, f->statusmessage, f->statusmessage_length);
+    }
+
     return f->statusmessage_length;
 }
 
-/** @return the size of friendnumber's user status.
+/** @return the size of self status message.
  * Guaranteed to be at most MAX_STATUSMESSAGE_LENGTH.
  */
 int m_get_self_statusmessage_size(const Messenger *m)
@@ -888,23 +1243,27 @@ int m_get_self_statusmessage_size(const Messenger *m)
     return m->statusmessage_length;
 }
 
-int m_copy_self_statusmessage(const Messenger *m, uint8_t *buf, uint32_t buf_size)
+int m_copy_self_statusmessage(const Messenger *m, uint8_t *TOX_COUNTED_BY_OR_NULL(buf_size) buf, uint32_t buf_size)
 {
     if (buf == nullptr || buf_size < m->statusmessage_length) {
         return m->statusmessage_length == 0 ? 0 : -1;
     }
 
-    memcpy(buf, m->statusmessage, m->statusmessage_length);
+    if (m->statusmessage_length > 0) {
+        memcpy(buf, m->statusmessage, m->statusmessage_length);
+    }
+
     return m->statusmessage_length;
 }
 
 uint8_t m_get_userstatus(const Messenger *m, int32_t friendnumber)
 {
-    if (!m_friend_exists(m, friendnumber)) {
+    const Friend *f = get_friend_const(m, friendnumber);
+    if (f == nullptr) {
         return USERSTATUS_INVALID;
     }
 
-    uint8_t status = m->friends[friendnumber].userstatus;
+    uint8_t status = f->userstatus;
 
     if (status >= USERSTATUS_INVALID) {
         status = USERSTATUS_NONE;
@@ -920,57 +1279,63 @@ uint8_t m_get_self_userstatus(const Messenger *m)
 
 uint64_t m_get_last_online(const Messenger *m, int32_t friendnumber)
 {
-    if (!m_friend_exists(m, friendnumber)) {
+    const Friend *f = get_friend_const(m, friendnumber);
+    if (f == nullptr) {
         return UINT64_MAX;
     }
 
-    return m->friends[friendnumber].last_seen_time;
+    return f->last_seen_time;
 }
 
 int m_set_usertyping(Messenger *m, int32_t friendnumber, bool is_typing)
 {
-    if (!m_friend_exists(m, friendnumber)) {
+    Friend *f = get_friend_mut(m, friendnumber);
+    if (f == nullptr) {
         return -1;
     }
 
-    if (m->friends[friendnumber].user_istyping == is_typing) {
+    if (f->user_istyping == is_typing) {
         return 0;
     }
 
-    m->friends[friendnumber].user_istyping = is_typing;
-    m->friends[friendnumber].user_istyping_sent = false;
+    f->user_istyping = is_typing;
+    f->user_istyping_sent = false;
 
     return 0;
 }
 
 int m_get_istyping(const Messenger *m, int32_t friendnumber)
 {
-    if (!m_friend_exists(m, friendnumber)) {
+    const Friend *f = get_friend_const(m, friendnumber);
+    if (f == nullptr) {
         return -1;
     }
 
-    return m->friends[friendnumber].is_typing ? 1 : 0;
+    return f->is_typing ? 1 : 0;
 }
 
-static bool send_statusmessage(const Messenger *_Nonnull m, int32_t friendnumber, const uint8_t *_Nonnull status, uint16_t length)
+static bool send_statusmessage(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env, int32_t friendnumber,
+                               const uint8_t *_Nonnull TOX_COUNTED_BY(length) status, uint16_t length)
 {
-    return write_cryptpacket_id(m, friendnumber, PACKET_ID_STATUSMESSAGE, status, length, false);
+    return write_cryptpacket_id(m, env, friendnumber, PACKET_ID_STATUSMESSAGE, status, length, false);
 }
 
-static bool send_userstatus(const Messenger *_Nonnull m, int32_t friendnumber, uint8_t status)
+static bool send_userstatus(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env, int32_t friendnumber, uint8_t status)
 {
-    return write_cryptpacket_id(m, friendnumber, PACKET_ID_USERSTATUS, &status, sizeof(status), false);
+    return write_cryptpacket_id(m, env, friendnumber, PACKET_ID_USERSTATUS, &status, (uint32_t)sizeof(status), false);
 }
 
-static bool send_user_istyping(const Messenger *_Nonnull m, int32_t friendnumber, bool is_typing)
+static bool send_user_istyping(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env, int32_t friendnumber, bool is_typing)
 {
     const uint8_t typing = is_typing ? 1 : 0;
-    return write_cryptpacket_id(m, friendnumber, PACKET_ID_TYPING, &typing, sizeof(typing), false);
+    return write_cryptpacket_id(m, env, friendnumber, PACKET_ID_TYPING, &typing, (uint32_t)sizeof(typing), false);
 }
 
-static int set_friend_statusmessage(const Messenger *_Nonnull m, int32_t friendnumber, const uint8_t *_Nonnull status, uint16_t length)
+static int set_friend_statusmessage(Messenger *_Nonnull m, int32_t friendnumber,
+                                    const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(length) status, uint16_t length)
 {
-    if (!m_friend_exists(m, friendnumber)) {
+    Friend *f = get_friend_mut(m, friendnumber);
+    if (f == nullptr) {
         return -1;
     }
 
@@ -979,188 +1344,148 @@ static int set_friend_statusmessage(const Messenger *_Nonnull m, int32_t friendn
     }
 
     if (length > 0) {
-        memcpy(m->friends[friendnumber].statusmessage, status, length);
+        if (status == nullptr) {
+            return -1;
+        }
+        memcpy(f->statusmessage, status, length);
     }
 
-    m->friends[friendnumber].statusmessage_length = length;
+    f->statusmessage_length = length;
     return 0;
 }
 
-static void set_friend_userstatus(const Messenger *_Nonnull m, int32_t friendnumber, uint8_t status)
+static void set_friend_userstatus(Messenger *_Nonnull m, int32_t friendnumber, uint8_t status)
 {
-    userstatus_from_int(status, &m->friends[friendnumber].userstatus);
+    Friend *f = get_friend_mut(m, friendnumber);
+    if (f == nullptr) {
+        return;
+    }
+
+    userstatus_from_int(status, &f->userstatus);
 }
 
-static void set_friend_typing(const Messenger *_Nonnull m, int32_t friendnumber, bool is_typing)
+static void set_friend_typing(Messenger *_Nonnull m, int32_t friendnumber, bool is_typing)
 {
-    m->friends[friendnumber].is_typing = is_typing;
+    Friend *f = get_friend_mut(m, friendnumber);
+    if (f == nullptr) {
+        return;
+    }
+
+    f->is_typing = is_typing;
 }
 
-/** Set the function that will be executed when a friend request is received. */
-void m_callback_friendrequest(Messenger *m, m_friend_request_cb *function)
+static void check_friend_tcp_udp(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                 Tox_Events_State *_Nullable events, int32_t friendnumber)
 {
-    m->friend_request = function;
-}
+    Friend *f = get_friend_mut(m, friendnumber);
+    if (f == nullptr) {
+        return;
+    }
 
-/** Set the function that will be executed when a message from a friend is received. */
-void m_callback_friendmessage(Messenger *m, m_friend_message_cb *function)
-{
-    m->friend_message = function;
-}
-
-void m_callback_namechange(Messenger *m, m_friend_name_cb *function)
-{
-    m->friend_namechange = function;
-}
-
-void m_callback_statusmessage(Messenger *m, m_friend_status_message_cb *function)
-{
-    m->friend_statusmessagechange = function;
-}
-
-void m_callback_userstatus(Messenger *m, m_friend_status_cb *function)
-{
-    m->friend_userstatuschange = function;
-}
-
-void m_callback_typingchange(Messenger *m, m_friend_typing_cb *function)
-{
-    m->friend_typingchange = function;
-}
-
-void m_callback_read_receipt(Messenger *m, m_friend_read_receipt_cb *function)
-{
-    m->read_receipt = function;
-}
-
-void m_callback_connectionstatus(Messenger *m, m_friend_connection_status_cb *function)
-{
-    m->friend_connectionstatuschange = function;
-}
-
-void m_callback_core_connection(Messenger *m, m_self_connection_status_cb *function)
-{
-    m->core_connection_change = function;
-}
-
-static void check_friend_tcp_udp(Messenger *_Nonnull m, int32_t friendnumber, void *_Nullable userdata)
-{
-    const Connection_Status last_connection_udp_tcp = m->friends[friendnumber].last_connection_udp_tcp;
-    const Connection_Status connection_udp_tcp = m_get_friend_connectionstatus(m, friendnumber);
+    const Connection_Status last_connection_udp_tcp = f->last_connection_udp_tcp;
+    const Connection_Status connection_udp_tcp = m_get_friend_connectionstatus(m, env->mono_time, friendnumber);
 
     if (last_connection_udp_tcp != connection_udp_tcp) {
-        if (m->friend_connectionstatuschange != nullptr) {
-            m->friend_connectionstatuschange(m, friendnumber, connection_udp_tcp, userdata);
+        if (events != nullptr) {
+            uint8_t friend_pk[TOX_PUBLIC_KEY_SIZE] = {0};
+            event_friend_public_key(m, (uint32_t)friendnumber, friend_pk);
+            tox_events_handle_friend_connection_status((uint32_t)friendnumber, friend_pk,
+                    connection_status_to_tox(connection_udp_tcp), events);
         }
     }
 
-    m->friends[friendnumber].last_connection_udp_tcp = connection_udp_tcp;
+    f = get_friend_mut(m, friendnumber);
+    if (f != nullptr) {
+        f->last_connection_udp_tcp = connection_udp_tcp;
+    }
 }
 
-static void break_files(const Messenger *_Nonnull m, int32_t friendnumber);
+static void break_files(Messenger *_Nonnull m, int32_t friendnumber);
 
-static void check_friend_connectionstatus(Messenger *_Nonnull m, int32_t friendnumber, uint8_t status, void *_Nullable userdata)
+static void check_friend_connectionstatus(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+        Tox_Events_State *_Nullable events, int32_t friendnumber, uint8_t status)
 {
     if (status == NOFRIEND) {
         return;
     }
 
-    const bool was_online = m->friends[friendnumber].status == FRIEND_ONLINE;
+    Friend *f = get_friend_mut(m, friendnumber);
+    if (f == nullptr) {
+        return;
+    }
+
+    const bool was_online = f->status == FRIEND_ONLINE;
     const bool is_online = status == FRIEND_ONLINE;
 
     if (is_online != was_online) {
         if (was_online) {
             break_files(m, friendnumber);
             // If our friend just quit, we now know which messages arrived.
-            do_receipts(m, friendnumber, userdata);
+            do_receipts(m, events, friendnumber);
             clear_receipts(m, friendnumber);
 
-            if (m->friends[friendnumber].is_typing) {
-                m->friends[friendnumber].is_typing = false;
+            f = get_friend_mut(m, friendnumber);
+            if (f != nullptr && f->is_typing) {
+                f->is_typing = false;
 
-                if (m->friend_typingchange != nullptr) {
-                    m->friend_typingchange(m, friendnumber, false, userdata);
+                if (events != nullptr) {
+                    uint8_t friend_pk[TOX_PUBLIC_KEY_SIZE] = {0};
+                    event_friend_public_key(m, (uint32_t)friendnumber, friend_pk);
+                    tox_events_handle_friend_typing((uint32_t)friendnumber, friend_pk, false, events);
                 }
             }
         } else {
-            m->friends[friendnumber].name_sent = false;
-            m->friends[friendnumber].userstatus_sent = false;
-            m->friends[friendnumber].statusmessage_sent = false;
-            m->friends[friendnumber].user_istyping_sent = false;
+            f->name_sent = false;
+            f->userstatus_sent = false;
+            f->statusmessage_sent = false;
+            f->user_istyping_sent = false;
         }
 
-        m->friends[friendnumber].status = status;
+        f = get_friend_mut(m, friendnumber);
+        if (f != nullptr) {
+            f->status = status;
+        }
 
-        check_friend_tcp_udp(m, friendnumber, userdata);
+        check_friend_tcp_udp(m, env, events, friendnumber);
     }
 }
 
-static void set_friend_status(Messenger *_Nonnull m, int32_t friendnumber, uint8_t status, void *_Nullable userdata)
+static void set_friend_status(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                              Tox_Events_State *_Nullable events, int32_t friendnumber, uint8_t status)
 {
-    check_friend_connectionstatus(m, friendnumber, status, userdata);
-    m->friends[friendnumber].status = status;
+    check_friend_connectionstatus(m, env, events, friendnumber, status);
+    Friend *f = get_friend_mut(m, friendnumber);
+    if (f != nullptr) {
+        f->status = status;
+    }
 }
 
 /*** CONFERENCES */
-
-/** @brief Set the callback for conference invites. */
-void m_callback_conference_invite(Messenger *m, m_conference_invite_cb *function)
-{
-    m->conference_invite = function;
-}
-
-/** @brief the callback for group invites. */
-void m_callback_group_invite(Messenger *m, m_group_invite_cb *function)
-{
-    m->group_invite = function;
-}
 
 /** @brief Send a conference invite packet.
  *
  * return true on success
  * return false on failure
  */
-bool send_conference_invite_packet(const Messenger *m, int32_t friendnumber, const uint8_t *data, uint16_t length)
+bool send_conference_invite_packet(Messenger *m, const Messenger_Env *env, int32_t friendnumber,
+                                   const uint8_t *TOX_COUNTED_BY(length) data, uint16_t length)
 {
-    return write_cryptpacket_id(m, friendnumber, PACKET_ID_INVITE_CONFERENCE, data, length, false);
+    return write_cryptpacket_id(m, env, friendnumber, PACKET_ID_INVITE_CONFERENCE, data, length, false);
 }
 
 /** @brief Send a group invite packet.
  *
  * @retval true if success
  */
-bool send_group_invite_packet(const Messenger *m, uint32_t friendnumber, const uint8_t *packet, uint16_t length)
+bool send_group_invite_packet(Messenger *m, const Messenger_Env *env, uint32_t friendnumber,
+                              const uint8_t *TOX_COUNTED_BY(length) packet, uint16_t length)
 {
-    return write_cryptpacket_id(m, friendnumber, PACKET_ID_INVITE_GROUPCHAT, packet, length, false);
+    return write_cryptpacket_id(m, env, m_friend_number(friendnumber), PACKET_ID_INVITE_GROUPCHAT, packet, length, false);
 }
 
 /*** FILE SENDING */
 
-/** @brief Set the callback for file send requests. */
-void callback_file_sendrequest(Messenger *m, m_file_recv_cb *function)
-{
-    m->file_sendrequest = function;
-}
-
-/** @brief Set the callback for file control requests. */
-void callback_file_control(Messenger *m, m_file_recv_control_cb *function)
-{
-    m->file_filecontrol = function;
-}
-
-/** @brief Set the callback for file data. */
-void callback_file_data(Messenger *m, m_file_recv_chunk_cb *function)
-{
-    m->file_filedata = function;
-}
-
-/** @brief Set the callback for file request chunk. */
-void callback_file_reqchunk(Messenger *m, m_file_chunk_request_cb *function)
-{
-    m->file_reqchunk = function;
-}
-
-#define MAX_FILENAME_LENGTH 255
+#define MAX_FILENAME_LENGTH 255U
 
 /** @brief Find the file transfer of a file number.
  *
@@ -1168,45 +1493,49 @@ void callback_file_reqchunk(Messenger *m, m_file_chunk_request_cb *function)
  * @retval -1 if friend not valid.
  * @retval -2 if filenumber not valid.
  */
-static int find_file_transfer(const Messenger *_Nonnull m, int32_t friendnumber, uint32_t filenumber,
-                              const struct File_Transfers *_Nullable *_Nonnull ft)
+static const struct File_Transfers *_Nullable find_file_transfer(
+    const Messenger *_Nonnull m, int32_t friendnumber, uint32_t filenumber, int *_Nonnull out_err)
 {
-    if (!m_friend_exists(m, friendnumber)) {
-        return -1;
+    const Friend *f = get_friend_const(m, friendnumber);
+    if (f == nullptr) {
+        *out_err = -1;
+        return nullptr;
     }
 
-    if (m->friends[friendnumber].status != FRIEND_ONLINE) {
-        return -2;
+    if (f->status != FRIEND_ONLINE) {
+        *out_err = -2;
+        return nullptr;
     }
 
-    uint32_t temp_filenum;
-    bool inbound;
-    uint8_t file_number;
+    uint32_t temp_filenum = 0;
+    bool inbound = false;
 
-    if (filenumber >= (1 << 16)) {
+    if (filenumber >= (1U << 16)) {
         inbound = true;
-        temp_filenum = (filenumber >> 16) - 1;
+        temp_filenum = (filenumber >> 16) - 1U;
     } else {
         inbound = false;
         temp_filenum = filenumber;
     }
 
     if (temp_filenum >= MAX_CONCURRENT_FILE_PIPES) {
-        return -2;
+        *out_err = -2;
+        return nullptr;
     }
 
-    file_number = temp_filenum;
+    const uint8_t file_number = (uint8_t)temp_filenum;
 
     const struct File_Transfers *const found = inbound
-                                                   ? &m->friends[friendnumber].file_receiving[file_number]
-                                                   : &m->friends[friendnumber].file_sending[file_number];
+                                               ? &f->file_receiving[file_number]
+                                               : &f->file_sending[file_number];
 
     if (found->status == FILESTATUS_NONE) {
-        return -2;
+        *out_err = -2;
+        return nullptr;
     }
 
-    *ft = found;
-    return 0;
+    *out_err = 0;
+    return found;
 }
 
 /** @brief Copy the file transfer file id to file_id
@@ -1215,13 +1544,13 @@ static int find_file_transfer(const Messenger *_Nonnull m, int32_t friendnumber,
  * @retval -1 if friend not valid.
  * @retval -2 if filenumber not valid
  */
-int file_get_id(const Messenger *m, int32_t friendnumber, uint32_t filenumber, uint8_t *file_id)
+int file_get_id(const Messenger *m, int32_t friendnumber, uint32_t filenumber, uint8_t file_id[FILE_ID_LENGTH])
 {
-    const struct File_Transfers *ft = nullptr;
-    const int ret = find_file_transfer(m, friendnumber, filenumber, &ft);
+    int ret = 0;
+    const struct File_Transfers *const ft = find_file_transfer(m, friendnumber, filenumber, &ret);
 
-    if (ret != 0) {
-        return ret;
+    if (ret != 0 || ft == nullptr) {
+        return ret != 0 ? ret : -2;
     }
 
     memcpy(file_id, ft->id, FILE_ID_LENGTH);
@@ -1230,33 +1559,35 @@ int file_get_id(const Messenger *m, int32_t friendnumber, uint32_t filenumber, u
 
 int file_get_serial(const Messenger *m, int32_t friendnumber, uint32_t filenumber, uint64_t *serial)
 {
-    const struct File_Transfers *ft = nullptr;
-    const int ret = find_file_transfer(m, friendnumber, filenumber, &ft);
+    int ret = 0;
+    const struct File_Transfers *const ft = find_file_transfer(m, friendnumber, filenumber, &ret);
 
-    if (ret != 0) {
-        return ret;
+    if (ret != 0 || ft == nullptr) {
+        return ret != 0 ? ret : -2;
     }
 
     *serial = ft->serial;
     return 0;
 }
 
-int32_t file_by_id(const Messenger *m, uint32_t friendnumber, const uint8_t *file_id)
+int32_t file_by_id(const Messenger *m, uint32_t friendnumber, const uint8_t file_id[FILE_ID_LENGTH])
 {
-    if (friendnumber >= m->num_friends || m->friends[friendnumber].status == 0) {
+    const int32_t fnum = m_friend_number(friendnumber);
+    const Friend *f = get_friend_const(m, fnum);
+    if (f == nullptr) {
         return -1;
     }
 
     for (uint32_t j = 0; j < MAX_CONCURRENT_FILE_PIPES; ++j) {
-        if (m->friends[friendnumber].file_sending[j].status != FILESTATUS_NONE) {
-            if (memcmp(m->friends[friendnumber].file_sending[j].id, file_id, FILE_ID_LENGTH) == 0) {
+        if (f->file_sending[j].status != FILESTATUS_NONE) {
+            if (memcmp(f->file_sending[j].id, file_id, FILE_ID_LENGTH) == 0) {
                 return (int32_t)j;
             }
         }
 
-        if (m->friends[friendnumber].file_receiving[j].status != FILESTATUS_NONE) {
-            if (memcmp(m->friends[friendnumber].file_receiving[j].id, file_id, FILE_ID_LENGTH) == 0) {
-                return (int32_t)((j + 1) << 16);
+        if (f->file_receiving[j].status != FILESTATUS_NONE) {
+            if (memcmp(f->file_receiving[j].id, file_id, FILE_ID_LENGTH) == 0) {
+                return (int32_t)((j + 1U) << 16);
             }
         }
     }
@@ -1266,11 +1597,14 @@ int32_t file_by_id(const Messenger *m, uint32_t friendnumber, const uint8_t *fil
 
 /** @brief Send a file send request.
  * Maximum filename length is 255 bytes.
- * @retval 1 on success
- * @retval 0 on failure
+ * @retval true on success
+ * @retval false on failure
  */
-static bool file_sendrequest(const Messenger *_Nonnull m, int32_t friendnumber, uint8_t filenumber, uint32_t file_type, uint64_t filesize, const uint8_t *_Nonnull file_id,
-                             const uint8_t *_Nullable filename, uint16_t filename_length)
+static bool file_sendrequest(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env, int32_t friendnumber,
+                             uint8_t filenumber, uint32_t file_type, uint64_t filesize,
+                             const uint8_t file_id[_Nonnull FILE_ID_LENGTH],
+                             const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(filename_length) filename,
+                             uint16_t filename_length)
 {
     if (!m_friend_exists(m, friendnumber)) {
         return false;
@@ -1280,19 +1614,22 @@ static bool file_sendrequest(const Messenger *_Nonnull m, int32_t friendnumber, 
         return false;
     }
 
-    const uint16_t packet_size = 1 + sizeof(file_type) + sizeof(filesize) + FILE_ID_LENGTH + filename_length;
-    VLA(uint8_t, packet, packet_size);
+    const uint16_t packet_size = (uint16_t)(1U + sizeof(file_type) + sizeof(filesize) + FILE_ID_LENGTH + filename_length);
+    uint8_t packet[1U + sizeof(uint32_t) + sizeof(uint64_t) + FILE_ID_LENGTH + MAX_FILENAME_LENGTH] = {0};
     packet[0] = filenumber;
-    file_type = net_htonl(file_type);
-    memcpy(packet + 1, &file_type, sizeof(file_type));
-    net_pack_u64(packet + 1 + sizeof(file_type), filesize);
-    memcpy(packet + 1 + sizeof(file_type) + sizeof(filesize), file_id, FILE_ID_LENGTH);
+    const uint32_t net_file_type = net_htonl(file_type);
+    memcpy(packet + 1, &net_file_type, sizeof(net_file_type));
+    net_pack_u64(packet + 1 + sizeof(net_file_type), filesize);
+    memcpy(packet + 1 + sizeof(net_file_type) + sizeof(filesize), file_id, FILE_ID_LENGTH);
 
     if (filename_length > 0) {
-        memcpy(packet + 1 + sizeof(file_type) + sizeof(filesize) + FILE_ID_LENGTH, filename, filename_length);
+        if (filename == nullptr) {
+            return false;
+        }
+        memcpy(packet + 1 + sizeof(net_file_type) + sizeof(filesize) + FILE_ID_LENGTH, filename, filename_length);
     }
 
-    return write_cryptpacket_id(m, friendnumber, PACKET_ID_FILE_SENDREQUEST, packet, packet_size, false);
+    return write_cryptpacket_id(m, env, friendnumber, PACKET_ID_FILE_SENDREQUEST, packet, packet_size, false);
 }
 
 /** @brief Send a file send request.
@@ -1305,10 +1642,12 @@ static bool file_sendrequest(const Messenger *_Nonnull m, int32_t friendnumber, 
  * @retval -3 if no more file sending slots left.
  * @retval -4 if could not send packet (friend offline).
  */
-long int new_filesender(Messenger *m, int32_t friendnumber, uint32_t file_type, uint64_t filesize,
-                        const uint8_t *file_id, const uint8_t *filename, uint16_t filename_length)
+long int new_filesender(Messenger *m, const Messenger_Env *env, int32_t friendnumber, uint32_t file_type,
+                        uint64_t filesize, const uint8_t file_id[FILE_ID_LENGTH],
+                        const uint8_t *TOX_COUNTED_BY_OR_NULL(filename_length) filename, uint16_t filename_length)
 {
-    if (!m_friend_exists(m, friendnumber)) {
+    const Friend *f = get_friend_const(m, friendnumber);
+    if (f == nullptr) {
         return -1;
     }
 
@@ -1316,10 +1655,10 @@ long int new_filesender(Messenger *m, int32_t friendnumber, uint32_t file_type, 
         return -2;
     }
 
-    uint32_t i;
+    uint32_t i = 0;
 
     for (i = 0; i < MAX_CONCURRENT_FILE_PIPES; ++i) {
-        if (m->friends[friendnumber].file_sending[i].status == FILESTATUS_NONE) {
+        if (f->file_sending[i].status == FILESTATUS_NONE) {
             break;
         }
     }
@@ -1328,11 +1667,16 @@ long int new_filesender(Messenger *m, int32_t friendnumber, uint32_t file_type, 
         return -3;
     }
 
-    if (!file_sendrequest(m, friendnumber, i, file_type, filesize, file_id, filename, filename_length)) {
+    if (!file_sendrequest(m, env, friendnumber, (uint8_t)i, file_type, filesize, file_id, filename, filename_length)) {
         return -4;
     }
 
-    struct File_Transfers *ft = &m->friends[friendnumber].file_sending[i];
+    Friend *f_mut = get_friend_mut(m, friendnumber);
+    if (f_mut == nullptr) {
+        return -1;
+    }
+
+    struct File_Transfers *ft = &f_mut->file_sending[i];
 
     ft->status = FILESTATUS_NOT_ACCEPTED;
 
@@ -1340,38 +1684,39 @@ long int new_filesender(Messenger *m, int32_t friendnumber, uint32_t file_type, 
     ft->serial = m->file_serial;
 
     ft->size = filesize;
-
     ft->transferred = 0;
-
     ft->requested = 0;
-
     ft->paused = FILE_PAUSE_NOT;
 
     memcpy(ft->id, file_id, FILE_ID_LENGTH);
 
-    return i;
+    return (long int)i;
 }
 
-static bool send_file_control_packet(const Messenger *_Nonnull m, int32_t friendnumber, bool inbound, uint8_t filenumber,
-                                     uint8_t control_type, const uint8_t *_Nullable data, uint16_t data_length)
+static bool send_file_control_packet(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env, int32_t friendnumber,
+                                     bool inbound, uint8_t filenumber, uint8_t control_type,
+                                     const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(data_length) data,
+                                     uint16_t data_length)
 {
-    assert(data_length == 0 || data != nullptr);
-    if ((unsigned int)(1 + 3 + data_length) > MAX_CRYPTO_DATA_SIZE) {
+    if (1U + 3U + (uint32_t)data_length > MAX_CRYPTO_DATA_SIZE) {
         return false;
     }
 
-    const uint16_t packet_size = 3 + data_length;
-    VLA(uint8_t, packet, packet_size);
+    const uint16_t packet_size = (uint16_t)(3U + data_length);
+    uint8_t packet[MAX_CRYPTO_DATA_SIZE] = {0};
 
     packet[0] = inbound ? 1 : 0;
     packet[1] = filenumber;
     packet[2] = control_type;
 
     if (data_length > 0) {
+        if (data == nullptr) {
+            return false;
+        }
         memcpy(packet + 3, data, data_length);
     }
 
-    return write_cryptpacket_id(m, friendnumber, PACKET_ID_FILE_CONTROL, packet, packet_size, false);
+    return write_cryptpacket_id(m, env, friendnumber, PACKET_ID_FILE_CONTROL, packet, packet_size, false);
 }
 
 /** @brief Send a file control request.
@@ -1386,23 +1731,23 @@ static bool send_file_control_packet(const Messenger *_Nonnull m, int32_t friend
  * @retval -7 if resume file failed because it wasn't paused.
  * @retval -8 if packet failed to send.
  */
-int file_control(const Messenger *m, int32_t friendnumber, uint32_t filenumber, unsigned int control)
+int file_control(Messenger *m, const Messenger_Env *env, int32_t friendnumber, uint32_t filenumber, unsigned int control)
 {
-    if (!m_friend_exists(m, friendnumber)) {
+    const Friend *f = get_friend_const(m, friendnumber);
+    if (f == nullptr) {
         return -1;
     }
 
-    if (m->friends[friendnumber].status != FRIEND_ONLINE) {
+    if (f->status != FRIEND_ONLINE) {
         return -2;
     }
 
-    uint32_t temp_filenum;
-    bool inbound;
-    uint8_t file_number;
+    uint32_t temp_filenum = 0;
+    bool inbound = false;
 
-    if (filenumber >= (1 << 16)) {
+    if (filenumber >= (1U << 16)) {
         inbound = true;
-        temp_filenum = (filenumber >> 16) - 1;
+        temp_filenum = (filenumber >> 16) - 1U;
     } else {
         inbound = false;
         temp_filenum = filenumber;
@@ -1412,17 +1757,13 @@ int file_control(const Messenger *m, int32_t friendnumber, uint32_t filenumber, 
         return -3;
     }
 
-    file_number = temp_filenum;
+    const uint8_t file_number = (uint8_t)temp_filenum;
 
-    struct File_Transfers *ft;
+    const struct File_Transfers *ft_check = inbound
+                                            ? &f->file_receiving[file_number]
+                                            : &f->file_sending[file_number];
 
-    if (inbound) {
-        ft = &m->friends[friendnumber].file_receiving[file_number];
-    } else {
-        ft = &m->friends[friendnumber].file_sending[file_number];
-    }
-
-    if (ft->status == FILESTATUS_NONE) {
+    if (ft_check->status == FILESTATUS_NONE) {
         return -3;
     }
 
@@ -1430,21 +1771,22 @@ int file_control(const Messenger *m, int32_t friendnumber, uint32_t filenumber, 
         return -4;
     }
 
-    if (control == FILECONTROL_PAUSE && ((ft->paused & FILE_PAUSE_US) != 0 || ft->status != FILESTATUS_TRANSFERRING)) {
+    if (control == FILECONTROL_PAUSE
+            && ((ft_check->paused & FILE_PAUSE_US) != 0 || ft_check->status != FILESTATUS_TRANSFERRING)) {
         return -5;
     }
 
     if (control == FILECONTROL_ACCEPT) {
-        if (ft->status == FILESTATUS_TRANSFERRING) {
-            if ((ft->paused & FILE_PAUSE_US) == 0) {
-                if ((ft->paused & FILE_PAUSE_OTHER) != 0) {
+        if (ft_check->status == FILESTATUS_TRANSFERRING) {
+            if ((ft_check->paused & FILE_PAUSE_US) == 0) {
+                if ((ft_check->paused & FILE_PAUSE_OTHER) != 0) {
                     return -6;
                 }
 
                 return -7;
             }
         } else {
-            if (ft->status != FILESTATUS_NOT_ACCEPTED) {
+            if (ft_check->status != FILESTATUS_NOT_ACCEPTED) {
                 return -7;
             }
 
@@ -1454,12 +1796,20 @@ int file_control(const Messenger *m, int32_t friendnumber, uint32_t filenumber, 
         }
     }
 
-    if (send_file_control_packet(m, friendnumber, inbound, file_number, control, nullptr, 0)) {
+    if (send_file_control_packet(m, env, friendnumber, inbound, file_number, (uint8_t)control, nullptr, 0)) {
+        Friend *f_mut = get_friend_mut(m, friendnumber);
+        if (f_mut == nullptr) {
+            return -1;
+        }
+        struct File_Transfers *ft = inbound
+                                    ? &f_mut->file_receiving[file_number]
+                                    : &f_mut->file_sending[file_number];
+
         switch (control) {
             case FILECONTROL_KILL: {
                 if (!inbound && (ft->status == FILESTATUS_TRANSFERRING || ft->status == FILESTATUS_FINISHED)) {
                     // We are actively sending that file, remove from list
-                    --m->friends[friendnumber].num_sending_files;
+                    --f_mut->num_sending_files;
                 }
 
                 ft->status = FILESTATUS_NONE;
@@ -1496,51 +1846,54 @@ int file_control(const Messenger *m, int32_t friendnumber, uint32_t filenumber, 
  * @retval -6 if position bad.
  * @retval -8 if packet failed to send.
  */
-int file_seek(const Messenger *m, int32_t friendnumber, uint32_t filenumber, uint64_t position)
+int file_seek(Messenger *m, const Messenger_Env *env, int32_t friendnumber, uint32_t filenumber, uint64_t position)
 {
-    if (!m_friend_exists(m, friendnumber)) {
+    const Friend *f = get_friend_const(m, friendnumber);
+    if (f == nullptr) {
         return -1;
     }
 
-    if (m->friends[friendnumber].status != FRIEND_ONLINE) {
+    if (f->status != FRIEND_ONLINE) {
         return -2;
     }
 
-    if (filenumber < (1 << 16)) {
+    if (filenumber < (1U << 16)) {
         // Not receiving.
         return -4;
     }
 
-    const uint32_t temp_filenum = (filenumber >> 16) - 1;
+    const uint32_t temp_filenum = (filenumber >> 16) - 1U;
 
     if (temp_filenum >= MAX_CONCURRENT_FILE_PIPES) {
         return -3;
     }
 
-    assert(temp_filenum <= UINT8_MAX);
-    const uint8_t file_number = temp_filenum;
+    const uint8_t file_number = (uint8_t)temp_filenum;
 
     // We're always receiving at this point.
-    struct File_Transfers *ft = &m->friends[friendnumber].file_receiving[file_number];
+    const struct File_Transfers *ft_check = &f->file_receiving[file_number];
 
-    if (ft->status == FILESTATUS_NONE) {
+    if (ft_check->status == FILESTATUS_NONE) {
         return -3;
     }
 
-    if (ft->status != FILESTATUS_NOT_ACCEPTED) {
+    if (ft_check->status != FILESTATUS_NOT_ACCEPTED) {
         return -5;
     }
 
-    if (position >= ft->size) {
+    if (position >= ft_check->size) {
         return -6;
     }
 
-    uint8_t sending_pos[sizeof(uint64_t)];
+    uint8_t sending_pos[sizeof(uint64_t)] = {0};
     net_pack_u64(sending_pos, position);
 
-    if (send_file_control_packet(m, friendnumber, true, file_number, FILECONTROL_SEEK, sending_pos,
-                                 sizeof(sending_pos))) {
-        ft->transferred = position;
+    if (send_file_control_packet(m, env, friendnumber, true, file_number, FILECONTROL_SEEK, sending_pos,
+                                 (uint16_t)sizeof(sending_pos))) {
+        Friend *f_mut = get_friend_mut(m, friendnumber);
+        if (f_mut != nullptr) {
+            f_mut->file_receiving[file_number].transferred = position;
+        }
     } else {
         return -8;
     }
@@ -1548,33 +1901,39 @@ int file_seek(const Messenger *m, int32_t friendnumber, uint32_t filenumber, uin
     return 0;
 }
 
-#define MAX_FILE_DATA_SIZE (MAX_CRYPTO_DATA_SIZE - 2)
+#define MAX_FILE_DATA_SIZE (MAX_CRYPTO_DATA_SIZE - 2U)
 
 /** @return packet number on success.
  * @retval -1 on failure.
  */
-static int64_t send_file_data_packet(const Messenger *_Nonnull m, int32_t friendnumber, uint8_t filenumber, const uint8_t *_Nullable data,
-                                     uint16_t length)
+static int64_t send_file_data_packet(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env, int32_t friendnumber,
+                                     uint8_t filenumber,
+                                     const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(length) data, uint16_t length)
 {
-    assert(length == 0 || data != nullptr);
-    if (!m_friend_exists(m, friendnumber) || length > MAX_FILE_DATA_SIZE) {
+    const Friend *f = get_friend_const(m, friendnumber);
+    if (f == nullptr || length > MAX_FILE_DATA_SIZE
+            || m->net_crypto == nullptr || m->fr_c == nullptr || m->net == nullptr) {
         return -1;
     }
 
-    const uint16_t packet_size = 2 + length;
-    VLA(uint8_t, packet, packet_size);
+    const uint16_t packet_size = (uint16_t)(2U + length);
+    uint8_t packet[MAX_CRYPTO_DATA_SIZE] = {0};
     packet[0] = PACKET_ID_FILE_DATA;
     packet[1] = filenumber;
 
     if (length > 0) {
+        if (data == nullptr) {
+            return -1;
+        }
         memcpy(packet + 2, data, length);
     }
 
-    return write_cryptpacket(m->net_crypto, friend_connection_crypt_connection_id(m->fr_c,
-                             m->friends[friendnumber].friendcon_id), packet, packet_size, true);
+    return write_cryptpacket(m->net_crypto, env->log, env->mono_time, m->net,
+                             friend_connection_crypt_connection_id(m->fr_c, f->friendcon_id),
+                             packet, packet_size, true);
 }
 
-#define MIN_SLOTS_FREE (CRYPTO_MIN_QUEUE_LENGTH / 4)
+#define MIN_SLOTS_FREE (CRYPTO_MIN_QUEUE_LENGTH / 4U)
 /** @brief Send file data.
  *
  * @retval 0 on success
@@ -1586,16 +1945,15 @@ static int64_t send_file_data_packet(const Messenger *_Nonnull m, int32_t friend
  * @retval -6 if packet queue full.
  * @retval -7 if wrong position.
  */
-int send_file_data(const Messenger *m, int32_t friendnumber, uint32_t filenumber, uint64_t position,
-                   const uint8_t *data, uint16_t length)
+int send_file_data(Messenger *m, const Messenger_Env *env, int32_t friendnumber, uint32_t filenumber, uint64_t position,
+                   const uint8_t *TOX_COUNTED_BY_OR_NULL(length) data, uint16_t length)
 {
-    assert(length == 0 || data != nullptr);
-
-    if (!m_friend_exists(m, friendnumber)) {
+    const Friend *f = get_friend_const(m, friendnumber);
+    if (f == nullptr) {
         return -1;
     }
 
-    if (m->friends[friendnumber].status != FRIEND_ONLINE) {
+    if (f->status != FRIEND_ONLINE) {
         return -2;
     }
 
@@ -1603,9 +1961,9 @@ int send_file_data(const Messenger *m, int32_t friendnumber, uint32_t filenumber
         return -3;
     }
 
-    struct File_Transfers *ft = &m->friends[friendnumber].file_sending[filenumber];
+    const struct File_Transfers *ft_check = &f->file_sending[filenumber];
 
-    if (ft->status != FILESTATUS_TRANSFERRING) {
+    if (ft_check->status != FILESTATUS_TRANSFERRING) {
         return -4;
     }
 
@@ -1613,34 +1971,40 @@ int send_file_data(const Messenger *m, int32_t friendnumber, uint32_t filenumber
         return -5;
     }
 
-    if (ft->size - ft->transferred < length) {
+    if (ft_check->size - ft_check->transferred < length) {
         return -5;
     }
 
-    if (ft->size != UINT64_MAX && length != MAX_FILE_DATA_SIZE && (ft->transferred + length) != ft->size) {
+    if (ft_check->size != UINT64_MAX && length != MAX_FILE_DATA_SIZE && (ft_check->transferred + length) != ft_check->size) {
         return -5;
     }
 
-    if (position != ft->transferred || (ft->requested <= position && ft->size != 0)) {
+    if (position != ft_check->transferred || (ft_check->requested <= position && ft_check->size != 0)) {
         return -7;
     }
 
-    /* Prevent file sending from filling up the entire buffer preventing messages from being sent.
-     * TODO(irungentoo): remove */
-    if (crypto_num_free_sendqueue_slots(m->net_crypto, friend_connection_crypt_connection_id(m->fr_c,
-                                        m->friends[friendnumber].friendcon_id)) < MIN_SLOTS_FREE) {
+    if (m->net_crypto == nullptr || m->fr_c == nullptr) {
         return -6;
     }
 
-    const int64_t ret = send_file_data_packet(m, friendnumber, filenumber, data, length);
+    /* Prevent file sending from filling up the entire buffer preventing messages from being sent. */
+    if (crypto_num_free_sendqueue_slots(m->net_crypto, friend_connection_crypt_connection_id(m->fr_c,
+                                        f->friendcon_id)) < MIN_SLOTS_FREE) {
+        return -6;
+    }
+
+    const int64_t ret = send_file_data_packet(m, env, friendnumber, (uint8_t)filenumber, data, length);
 
     if (ret != -1) {
-        // TODO(irungentoo): record packet ids to check if other received complete file.
-        ft->transferred += length;
+        Friend *f_mut = get_friend_mut(m, friendnumber);
+        if (f_mut != nullptr) {
+            struct File_Transfers *ft = &f_mut->file_sending[filenumber];
+            ft->transferred += length;
 
-        if (length != MAX_FILE_DATA_SIZE || ft->size == ft->transferred) {
-            ft->status = FILESTATUS_FINISHED;
-            ft->last_packet_number = ret;
+            if (length != MAX_FILE_DATA_SIZE || ft->size == ft->transferred) {
+                ft->status = FILESTATUS_FINISHED;
+                ft->last_packet_number = (uint32_t)ret;
+            }
         }
 
         return 0;
@@ -1655,21 +2019,20 @@ int send_file_data(const Messenger *m, int32_t friendnumber, uint32_t filenumber
  *
  * The free_slots parameter is updated by this function.
  *
- * @param m Our messenger object.
- * @param friendnumber The friend we're sending files to.
- * @param userdata The client userdata to pass along to chunk request callbacks.
- * @param free_slots A pointer to the number of free send queue slots in the
- *   crypto connection.
  * @return true if there's still work to do, false otherwise.
- *
  */
-static bool do_all_filetransfers(Messenger *_Nonnull m, int32_t friendnumber, void *_Nullable userdata, uint32_t *_Nonnull free_slots)
+static bool do_all_filetransfers(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                 Tox_Events_State *_Nullable events,
+                                 int32_t friendnumber, uint32_t *_Nonnull free_slots)
 {
-    Friend *const friendcon = &m->friends[friendnumber];
+    if (m->net_crypto == nullptr || m->fr_c == nullptr || m->net == nullptr) {
+        return false;
+    }
 
     // Iterate over file transfers as long as we're sending files
     for (uint32_t i = 0; i < MAX_CONCURRENT_FILE_PIPES; ++i) {
-        if (friendcon->num_sending_files == 0) {
+        const Friend *f = get_friend_const(m, friendnumber);
+        if (f == nullptr || f->num_sending_files == 0) {
             // no active file transfers anymore
             return false;
         }
@@ -1679,47 +2042,67 @@ static bool do_all_filetransfers(Messenger *_Nonnull m, int32_t friendnumber, vo
             return false;
         }
 
-        struct File_Transfers *const ft = &friendcon->file_sending[i];
+        const uint8_t ft_status = f->file_sending[i].status;
+        const uint8_t ft_paused = f->file_sending[i].paused;
+        const uint32_t ft_last_pkt = f->file_sending[i].last_packet_number;
+        const uint64_t ft_size = f->file_sending[i].size;
+        const uint64_t ft_transferred = f->file_sending[i].transferred;
+        const uint64_t ft_requested = f->file_sending[i].requested;
+        const uint64_t ft_serial = f->file_sending[i].serial;
+        const int friendcon_id = f->friendcon_id;
 
-        if (ft->status == FILESTATUS_NONE || ft->status == FILESTATUS_NOT_ACCEPTED) {
+        if (ft_status == FILESTATUS_NONE || ft_status == FILESTATUS_NOT_ACCEPTED) {
             // Filetransfers not actively sending, nothing to do
             continue;
         }
 
-        if (max_speed_reached(m->net_crypto, friend_connection_crypt_connection_id(
-                                  m->fr_c, friendcon->friendcon_id))) {
-            LOGGER_DEBUG(m->log, "maximum connection speed reached");
+        if (max_speed_reached(m->net_crypto, env->log, env->mono_time, m->net,
+                              friend_connection_crypt_connection_id(m->fr_c, friendcon_id))) {
+            LOGGER_DEBUG(env->log, "maximum connection speed reached");
             // connection doesn't support any more data
             return false;
         }
 
         // If the file transfer is complete, we request a chunk of size 0.
-        if (ft->status == FILESTATUS_FINISHED && friend_received_packet(m, friendnumber, ft->last_packet_number) == 0) {
-            if (m->file_reqchunk != nullptr) {
-                m->file_reqchunk(m, friendnumber, i, ft->transferred, 0, userdata);
+        if (ft_status == FILESTATUS_FINISHED && friend_received_packet(m, friendnumber, ft_last_pkt) == 0) {
+            if (events != nullptr) {
+                uint8_t friend_pk[TOX_PUBLIC_KEY_SIZE] = {0};
+                event_friend_public_key(m, (uint32_t)friendnumber, friend_pk);
+                tox_events_handle_file_chunk_request((uint32_t)friendnumber, friend_pk, i, ft_serial,
+                                                     ft_transferred, 0, events);
             }
 
             // Now it's inactive, we're no longer sending this.
-            ft->status = FILESTATUS_NONE;
-            --friendcon->num_sending_files;
-        } else if (ft->status == FILESTATUS_TRANSFERRING && ft->paused == FILE_PAUSE_NOT) {
-            if (ft->size == 0) {
+            Friend *f_mut = get_friend_mut(m, friendnumber);
+            if (f_mut != nullptr) {
+                f_mut->file_sending[i].status = FILESTATUS_NONE;
+                --f_mut->num_sending_files;
+            }
+        } else if (ft_status == FILESTATUS_TRANSFERRING && ft_paused == FILE_PAUSE_NOT) {
+            if (ft_size == 0) {
                 /* Send 0 data to friend if file is 0 length. */
-                send_file_data(m, friendnumber, i, 0, nullptr, 0);
+                send_file_data(m, env, friendnumber, i, 0, nullptr, 0);
                 continue;
             }
 
-            if (ft->size == ft->requested) {
+            if (ft_size == ft_requested) {
                 // This file transfer is done.
                 continue;
             }
 
-            const uint16_t length = min_u64(ft->size - ft->requested, MAX_FILE_DATA_SIZE);
-            const uint64_t position = ft->requested;
-            ft->requested += length;
+            const uint16_t length = (uint16_t)min_u64(ft_size - ft_requested, MAX_FILE_DATA_SIZE);
+            const uint64_t position = ft_requested;
 
-            if (m->file_reqchunk != nullptr) {
-                m->file_reqchunk(m, friendnumber, i, position, length, userdata);
+            Friend *f_mut = get_friend_mut(m, friendnumber);
+            if (f_mut != nullptr) {
+                f_mut->file_sending[i].requested += length;
+            }
+
+            if (events != nullptr) {
+                uint8_t friend_pk[TOX_PUBLIC_KEY_SIZE] = {0};
+                event_friend_public_key(m, (uint32_t)friendnumber, friend_pk);
+                tox_events_handle_file_chunk_request((uint32_t)friendnumber, friend_pk, i, ft_serial,
+                                                     position, length, events);
             }
 
             // The allocated slot is no longer free.
@@ -1730,10 +2113,12 @@ static bool do_all_filetransfers(Messenger *_Nonnull m, int32_t friendnumber, vo
     return true;
 }
 
-static void do_reqchunk_filecb(Messenger *_Nonnull m, int32_t friendnumber, void *_Nullable userdata)
+static void do_reqchunk_filecb(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                               Tox_Events_State *_Nullable events, int32_t friendnumber)
 {
+    const Friend *f = get_friend_const(m, friendnumber);
     // We're not currently doing any file transfers.
-    if (m->friends[friendnumber].num_sending_files == 0) {
+    if (f == nullptr || f->num_sending_files == 0 || m->net_crypto == nullptr || m->fr_c == nullptr) {
         return;
     }
 
@@ -1741,9 +2126,7 @@ static void do_reqchunk_filecb(Messenger *_Nonnull m, int32_t friendnumber, void
     // This is a per friend count (CRYPTO_PACKET_BUFFER_SIZE).
     uint32_t free_slots = crypto_num_free_sendqueue_slots(
                               m->net_crypto,
-                              friend_connection_crypt_connection_id(
-                                  m->fr_c,
-                                  m->friends[friendnumber].friendcon_id));
+                              friend_connection_crypt_connection_id(m->fr_c, f->friendcon_id));
 
     // We keep MIN_SLOTS_FREE slots free for other packets, otherwise file
     // transfers might block other traffic for a long time.
@@ -1752,14 +2135,10 @@ static void do_reqchunk_filecb(Messenger *_Nonnull m, int32_t friendnumber, void
     // Maximum number of outer loops below. If the client doesn't send file
     // chunks from within the chunk request callback handler, we never realise
     // that the file transfer has finished and may end up in an infinite loop.
-    //
-    // Request up to that number of chunks per file from the client
-    //
-    // TODO(Jfreegman): set this cap dynamically
-    const uint32_t max_ft_loops = 128;
+    const uint32_t max_ft_loops = 128U;
 
     for (uint32_t i = 0; i < max_ft_loops; ++i) {
-        if (!do_all_filetransfers(m, friendnumber, userdata, &free_slots)) {
+        if (!do_all_filetransfers(m, env, events, friendnumber, &free_slots)) {
             break;
         }
 
@@ -1773,26 +2152,29 @@ static void do_reqchunk_filecb(Messenger *_Nonnull m, int32_t friendnumber, void
 /** @brief Run this when the friend disconnects.
  * Kill all current file transfers.
  */
-static void break_files(const Messenger *m, int32_t friendnumber)
+static void break_files(Messenger *m, int32_t friendnumber)
 {
-    Friend *const f = &m->friends[friendnumber];
+    Friend *const f = get_friend_mut(m, friendnumber);
+    if (f == nullptr) {
+        return;
+    }
 
-    // TODO(irungentoo): Inform the client which file transfers get killed with a callback?
     for (uint32_t i = 0; i < MAX_CONCURRENT_FILE_PIPES; ++i) {
         f->file_sending[i].status = FILESTATUS_NONE;
         f->file_receiving[i].status = FILESTATUS_NONE;
     }
 }
 
-static struct File_Transfers *_Nullable get_file_transfer(bool outbound, uint8_t filenumber, uint32_t *_Nonnull real_filenumber, Friend *_Nonnull sender)
+static struct File_Transfers *_Nullable get_file_transfer(Friend *_Nonnull sender, bool outbound,
+        uint8_t filenumber, uint32_t *_Nonnull real_filenumber)
 {
-    struct File_Transfers *ft;
+    struct File_Transfers *ft = nullptr;
 
     if (outbound) {
         *real_filenumber = filenumber;
         ft = &sender->file_sending[filenumber];
     } else {
-        *real_filenumber = (filenumber + 1) << 16;
+        *real_filenumber = ((uint32_t)filenumber + 1U) << 16;
         ft = &sender->file_receiving[filenumber];
     }
 
@@ -1806,40 +2188,53 @@ static struct File_Transfers *_Nullable get_file_transfer(bool outbound, uint8_t
 /** @retval -1 on failure
  * @retval 0 on success.
  */
-static int handle_filecontrol(Messenger *_Nonnull m, int32_t friendnumber, bool outbound, uint8_t filenumber,
-                              uint8_t control_type, const uint8_t *_Nonnull data, uint16_t length, void *_Nullable userdata)
+static int handle_filecontrol(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                              Tox_Events_State *_Nullable events, int32_t friendnumber,
+                              bool outbound, uint8_t filenumber, uint8_t control_type,
+                              const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(length) data, uint16_t length)
 {
-    uint32_t real_filenumber;
-    struct File_Transfers *ft = get_file_transfer(outbound, filenumber, &real_filenumber, &m->friends[friendnumber]);
+    Friend *f = get_friend_mut(m, friendnumber);
+    if (f == nullptr) {
+        return -1;
+    }
+
+    uint32_t real_filenumber = 0;
+    struct File_Transfers *ft = get_file_transfer(f, outbound, filenumber, &real_filenumber);
 
     if (ft == nullptr) {
         /* A kill for a transfer we ended too needs no answer. */
         if (control_type != FILECONTROL_KILL) {
-            LOGGER_DEBUG(m->log, "file control (friend %d, file %d): file transfer does not exist; telling the other to kill it",
+            LOGGER_DEBUG(env->log, "file control (friend %d, file %d): file transfer does not exist; telling the other to kill it",
                          friendnumber, filenumber);
-            send_file_control_packet(m, friendnumber, !outbound, filenumber, FILECONTROL_KILL, nullptr, 0);
+            send_file_control_packet(m, env, friendnumber, !outbound, filenumber, FILECONTROL_KILL, nullptr, 0);
         }
 
         return -1;
     }
 
+    const uint64_t file_serial = ft->serial;
+    uint8_t friend_pk[TOX_PUBLIC_KEY_SIZE] = {0};
+    pk_copy(friend_pk, f->real_pk);
+
     switch (control_type) {
         case FILECONTROL_ACCEPT: {
             if (outbound && ft->status == FILESTATUS_NOT_ACCEPTED) {
                 ft->status = FILESTATUS_TRANSFERRING;
-                ++m->friends[friendnumber].num_sending_files;
+                ++f->num_sending_files;
             } else {
                 if ((ft->paused & FILE_PAUSE_OTHER) != 0) {
                     ft->paused ^= FILE_PAUSE_OTHER;
                 } else {
-                    LOGGER_DEBUG(m->log, "file control (friend %d, file %d): friend told us to resume file transfer that wasn't paused",
+                    LOGGER_DEBUG(env->log, "file control (friend %d, file %d): friend told us to resume file transfer that wasn't paused",
                                  friendnumber, filenumber);
                     return -1;
                 }
             }
 
-            if (m->file_filecontrol != nullptr) {
-                m->file_filecontrol(m, friendnumber, real_filenumber, control_type, userdata);
+            Tox_File_Control tox_ctrl = TOX_FILE_CONTROL_RESUME;
+            if (events != nullptr && filecontrol_to_tox(control_type, &tox_ctrl)) {
+                tox_events_handle_file_recv_control((uint32_t)friendnumber, friend_pk, real_filenumber,
+                                                    file_serial, tox_ctrl, events);
             }
 
             return 0;
@@ -1847,27 +2242,31 @@ static int handle_filecontrol(Messenger *_Nonnull m, int32_t friendnumber, bool 
 
         case FILECONTROL_PAUSE: {
             if ((ft->paused & FILE_PAUSE_OTHER) != 0 || ft->status != FILESTATUS_TRANSFERRING) {
-                LOGGER_DEBUG(m->log, "file control (friend %d, file %d): friend told us to pause file transfer that is already paused",
+                LOGGER_DEBUG(env->log, "file control (friend %d, file %d): friend told us to pause file transfer that is already paused",
                              friendnumber, filenumber);
                 return -1;
             }
 
             ft->paused |= FILE_PAUSE_OTHER;
 
-            if (m->file_filecontrol != nullptr) {
-                m->file_filecontrol(m, friendnumber, real_filenumber, control_type, userdata);
+            Tox_File_Control tox_ctrl = TOX_FILE_CONTROL_PAUSE;
+            if (events != nullptr && filecontrol_to_tox(control_type, &tox_ctrl)) {
+                tox_events_handle_file_recv_control((uint32_t)friendnumber, friend_pk, real_filenumber,
+                                                    file_serial, tox_ctrl, events);
             }
 
             return 0;
         }
 
         case FILECONTROL_KILL: {
-            if (m->file_filecontrol != nullptr) {
-                m->file_filecontrol(m, friendnumber, real_filenumber, control_type, userdata);
+            Tox_File_Control tox_ctrl = TOX_FILE_CONTROL_CANCEL;
+            if (events != nullptr && filecontrol_to_tox(control_type, &tox_ctrl)) {
+                tox_events_handle_file_recv_control((uint32_t)friendnumber, friend_pk, real_filenumber,
+                                                    file_serial, tox_ctrl, events);
             }
 
             if (outbound && (ft->status == FILESTATUS_TRANSFERRING || ft->status == FILESTATUS_FINISHED)) {
-                --m->friends[friendnumber].num_sending_files;
+                --f->num_sending_files;
             }
 
             ft->status = FILESTATUS_NONE;
@@ -1876,17 +2275,17 @@ static int handle_filecontrol(Messenger *_Nonnull m, int32_t friendnumber, bool 
         }
 
         case FILECONTROL_SEEK: {
-            uint64_t position;
+            uint64_t position = 0;
 
-            if (length != sizeof(position)) {
-                LOGGER_DEBUG(m->log, "file control (friend %d, file %d): expected payload of length %u, but got %d",
+            if (length != sizeof(position) || data == nullptr) {
+                LOGGER_DEBUG(env->log, "file control (friend %d, file %d): expected payload of length %u, but got %d",
                              friendnumber, filenumber, (unsigned int)sizeof(position), length);
                 return -1;
             }
 
             /* seek can only be sent by the receiver to seek before resuming broken transfers. */
             if (ft->status != FILESTATUS_NOT_ACCEPTED || !outbound) {
-                LOGGER_DEBUG(m->log,
+                LOGGER_DEBUG(env->log,
                              "file control (friend %d, file %d): seek was either sent by a sender or by the receiver after accepting",
                              friendnumber, filenumber);
                 return -1;
@@ -1895,7 +2294,7 @@ static int handle_filecontrol(Messenger *_Nonnull m, int32_t friendnumber, bool 
             net_unpack_u64(data, &position);
 
             if (position >= ft->size) {
-                LOGGER_DEBUG(m->log,
+                LOGGER_DEBUG(env->log,
                              "file control (friend %d, file %d): seek position %lu exceeds file size %lu",
                              friendnumber, filenumber, (unsigned long)position, (unsigned long)ft->size);
                 return -1;
@@ -1907,37 +2306,34 @@ static int handle_filecontrol(Messenger *_Nonnull m, int32_t friendnumber, bool 
         }
 
         default: {
-            LOGGER_DEBUG(m->log, "file control (friend %d, file %d): invalid file control: %d",
+            LOGGER_DEBUG(env->log, "file control (friend %d, file %d): invalid file control: %d",
                          friendnumber, filenumber, control_type);
             return -1;
         }
     }
 }
 
-static int m_handle_lossy_packet(void *object, int friendcon_id, const uint8_t *data, uint16_t length,
-                                 void *userdata)
+static int m_handle_lossy_packet(Messenger *_Nonnull m, Tox_Events_State *_Nullable events, int friendcon_id,
+                                 const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length)
 {
-    Messenger *m = (Messenger *)object;
-
-    if (!m_friend_exists(m, friendcon_id)) {
+    if (!m_friend_exists(m, friendcon_id) || length == 0) {
         return 1;
     }
 
-    if (m->lossy_packethandler != nullptr) {
-        m->lossy_packethandler(m, friendcon_id, data[0], data, length, userdata);
+    if (events != nullptr) {
+        uint8_t friend_pk[TOX_PUBLIC_KEY_SIZE] = {0};
+        event_friend_public_key(m, (uint32_t)friendcon_id, friend_pk);
+        tox_events_handle_friend_lossy_packet((uint32_t)friendcon_id, friend_pk, data, length, events);
     }
 
     return 1;
 }
 
-void custom_lossy_packet_registerhandler(Messenger *m, m_friend_lossy_packet_cb *lossy_packethandler)
+int m_send_custom_lossy_packet(Messenger *m, const Messenger_Env *env, int32_t friendnumber,
+                               const uint8_t *TOX_COUNTED_BY(length) data, uint32_t length)
 {
-    m->lossy_packethandler = lossy_packethandler;
-}
-
-int m_send_custom_lossy_packet(const Messenger *m, int32_t friendnumber, const uint8_t *data, uint32_t length)
-{
-    if (!m_friend_exists(m, friendnumber)) {
+    const Friend *f = get_friend_const(m, friendnumber);
+    if (f == nullptr) {
         return -1;
     }
 
@@ -1949,23 +2345,27 @@ int m_send_custom_lossy_packet(const Messenger *m, int32_t friendnumber, const u
         return -3;
     }
 
-    if (m->friends[friendnumber].status != FRIEND_ONLINE) {
+    if (f->status != FRIEND_ONLINE) {
         return -4;
     }
 
-    if (send_lossy_cryptpacket(m->net_crypto, friend_connection_crypt_connection_id(m->fr_c,
-                               m->friends[friendnumber].friendcon_id), data, length) == -1) {
+    if (m->net_crypto == nullptr || m->fr_c == nullptr || m->net == nullptr) {
+        return -5;
+    }
+
+    if (send_lossy_cryptpacket(m->net_crypto, env->log, env->mono_time, m->net,
+                               friend_connection_crypt_connection_id(m->fr_c, f->friendcon_id),
+                               data, (uint16_t)length) == -1) {
         return -5;
     }
 
     return 0;
 }
 
-static int handle_custom_lossless_packet(void *_Nonnull object, int friend_num, const uint8_t *_Nonnull packet, uint16_t length,
-        void *_Nullable userdata)
+static int handle_custom_lossless_packet(Messenger *_Nonnull m, Tox_Events_State *_Nullable events, int friend_num,
+        const uint8_t *_Nonnull TOX_COUNTED_BY(length) packet, uint16_t length)
 {
-    Messenger *m = (Messenger *)object;
-    if (!m_friend_exists(m, friend_num)) {
+    if (!m_friend_exists(m, friend_num) || length == 0) {
         return -1;
     }
 
@@ -1976,19 +2376,17 @@ static int handle_custom_lossless_packet(void *_Nonnull object, int friend_num, 
         }
     }
 
-    if (m->lossless_packethandler != nullptr) {
-        m->lossless_packethandler(m, friend_num, packet[0], packet, length, userdata);
+    if (events != nullptr) {
+        uint8_t friend_pk[TOX_PUBLIC_KEY_SIZE] = {0};
+        event_friend_public_key(m, (uint32_t)friend_num, friend_pk);
+        tox_events_handle_friend_lossless_packet((uint32_t)friend_num, friend_pk, packet, length, events);
     }
 
     return 1;
 }
 
-void custom_lossless_packet_registerhandler(Messenger *m, m_friend_lossless_packet_cb *lossless_packethandler)
-{
-    m->lossless_packethandler = lossless_packethandler;
-}
-
-int send_custom_lossless_packet(const Messenger *m, int32_t friendnumber, const uint8_t *data, uint32_t length)
+int send_custom_lossless_packet(Messenger *m, const Messenger_Env *env, int32_t friendnumber,
+                                const uint8_t *TOX_COUNTED_BY(length) data, uint32_t length)
 {
     if (m_friend_exists(m, friendnumber) && length > 0 && length <= MAX_CRYPTO_DATA_SIZE
             && (data[0] < PACKET_ID_RANGE_LOSSLESS_CUSTOM_START || data[0] > PACKET_ID_RANGE_LOSSLESS_CUSTOM_END)
@@ -1996,12 +2394,14 @@ int send_custom_lossless_packet(const Messenger *m, int32_t friendnumber, const 
         return -3;
     }
 
-    return m_send_lossless_packet(m, friendnumber, data, length);
+    return m_send_lossless_packet(m, env, friendnumber, data, length);
 }
 
-int m_send_lossless_packet(const Messenger *m, int32_t friendnumber, const uint8_t *data, uint32_t length)
+int m_send_lossless_packet(Messenger *m, const Messenger_Env *env, int32_t friendnumber,
+                           const uint8_t *TOX_COUNTED_BY(length) data, uint32_t length)
 {
-    if (!m_friend_exists(m, friendnumber)) {
+    const Friend *f = get_friend_const(m, friendnumber);
+    if (f == nullptr) {
         return -1;
     }
 
@@ -2009,131 +2409,180 @@ int m_send_lossless_packet(const Messenger *m, int32_t friendnumber, const uint8
         return -2;
     }
 
-    if (m->friends[friendnumber].status != FRIEND_ONLINE) {
+    if (f->status != FRIEND_ONLINE) {
         return -4;
     }
 
-    if (write_cryptpacket(m->net_crypto, friend_connection_crypt_connection_id(m->fr_c,
-                          m->friends[friendnumber].friendcon_id), data, length, true) == -1) {
+    if (m->net_crypto == nullptr || m->fr_c == nullptr || m->net == nullptr) {
+        return -5;
+    }
+
+    if (write_cryptpacket(m->net_crypto, env->log, env->mono_time, m->net,
+                          friend_connection_crypt_connection_id(m->fr_c, f->friendcon_id),
+                          data, (uint16_t)length, true) == -1) {
         return -5;
     }
 
     return 0;
 }
 
-/** Function to filter out some friend requests*/
-static int friend_already_added(void *_Nonnull object, const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE])
+/** Function to filter out friend requests from already-added friends. */
+static bool friend_already_added(const Messenger *_Nonnull m, const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE])
 {
-    const Messenger *m = (const Messenger *)object;
+    return getfriend_id(m, public_key) != -1;
+}
 
-    if (getfriend_id(m, public_key) == -1) {
-        return 0;
+static void handle_incoming_friend_request(Messenger *_Nonnull m, Tox_Events_State *_Nullable events,
+        const uint8_t source_pubkey[_Nonnull CRYPTO_PUBLIC_KEY_SIZE],
+        const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length)
+{
+    if (m->fr == nullptr) {
+        return;
     }
 
-    return -1;
+    Friend_Request_Event req = {0};
+    if (friendreq_handle_packet(m->fr, source_pubkey, data, length,
+                                friend_already_added(m, source_pubkey), &req) == 0) {
+        if (events != nullptr && req.message_len <= sizeof(req.message)) {
+            tox_events_handle_friend_request(req.source_pubkey,
+                                             req.message_len > 0 ? req.message : nullptr,
+                                             req.message_len, events);
+        }
+    }
 }
 
 /** @brief Check for and handle a timed-out friend request.
  *
  * If the request has timed-out then the friend status is set back to FRIEND_ADDED.
- * @param friendcon_id friendlist index of the timed-out friend
- * @param t time
  */
-static void check_friend_request_timed_out(Messenger *_Nonnull m, uint32_t friendcon_id, uint64_t t, void *_Nullable userdata)
+static void check_friend_request_timed_out(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+        Tox_Events_State *_Nullable events, uint32_t friendcon_id, uint64_t t)
 {
-    Friend *f = &m->friends[friendcon_id];
+    const Friend *f = get_friend_const(m, (int32_t)friendcon_id);
+    if (f == nullptr) {
+        return;
+    }
+
     if (f->friendrequest_lastsent + f->friendrequest_timeout < t) {
-        set_friend_status(m, friendcon_id, FRIEND_ADDED, userdata);
+        set_friend_status(m, env, events, (int32_t)friendcon_id, FRIEND_ADDED);
         /* Double the default timeout every time if friendrequest is assumed
          * to have been sent unsuccessfully.
          */
-        f->friendrequest_timeout *= 2;
+        Friend *f_mut = get_friend_mut(m, (int32_t)friendcon_id);
+        if (f_mut != nullptr) {
+            f_mut->friendrequest_timeout *= 2U;
+        }
     }
 }
 
-static int m_handle_status(void *object, int friendcon_id, bool status, void *userdata)
+static int m_handle_status(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                           Tox_Events_State *_Nullable events, int friendcon_id, bool status)
 {
-    Messenger *m = (Messenger *)object;
-
-    if (!m_friend_exists(m, friendcon_id)) {
+    const Friend *f = get_friend_const(m, friendcon_id);
+    if (f == nullptr) {
         return -1;
     }
 
     if (status) { /* Went online. */
-        send_online_packet(m, m->friends[friendcon_id].friendcon_id);
+        send_online_packet(m, env, f->friendcon_id);
     } else { /* Went offline. */
-        if (m->friends[friendcon_id].status == FRIEND_ONLINE) {
-            set_friend_status(m, friendcon_id, FRIEND_CONFIRMED, userdata);
+        if (f->status == FRIEND_ONLINE) {
+            set_friend_status(m, env, events, friendcon_id, FRIEND_CONFIRMED);
         }
     }
 
     return 0;
 }
 
-static int m_handle_packet_offline(Messenger *_Nonnull m, const int friendcon_id, const uint8_t *_Nonnull data, const uint16_t data_length, void *_Nullable userdata)
+static int m_handle_packet_offline(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                   Tox_Events_State *_Nullable events,
+                                   const int friendcon_id, const uint16_t data_length)
 {
     if (data_length == 0) {
-        set_friend_status(m, friendcon_id, FRIEND_CONFIRMED, userdata);
+        set_friend_status(m, env, events, friendcon_id, FRIEND_CONFIRMED);
     }
 
     return 0;
 }
 
-static int m_handle_packet_nickname(Messenger *_Nonnull m, const int friendcon_id, const uint8_t *_Nonnull data, const uint16_t data_length, void *_Nullable userdata)
+static int m_handle_packet_nickname(Messenger *_Nonnull m, Tox_Events_State *_Nullable events,
+                                    const int friendcon_id,
+                                    const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(data_length) data,
+                                    const uint16_t data_length)
 {
     if (data_length > MAX_NAME_LENGTH) {
         return 0;
     }
 
-    /* Make sure the NULL terminator is present. */
-    VLA(uint8_t, data_terminated, data_length + 1);
-    memcpy(data_terminated, data, data_length);
-    data_terminated[data_length] = 0;
-
-    /* inform of namechange before we overwrite the old name */
-    if (m->friend_namechange != nullptr) {
-        m->friend_namechange(m, friendcon_id, data_terminated, data_length, userdata);
+    if (data_length > 0 && data == nullptr) {
+        return 0;
     }
 
-    memcpy(m->friends[friendcon_id].name, data_terminated, data_length);
-    m->friends[friendcon_id].name_length = data_length;
+    /* inform of namechange before we overwrite the old name */
+    if (events != nullptr) {
+        uint8_t friend_pk[TOX_PUBLIC_KEY_SIZE] = {0};
+        event_friend_public_key(m, (uint32_t)friendcon_id, friend_pk);
+        tox_events_handle_friend_name((uint32_t)friendcon_id, friend_pk, data, data_length, events);
+    }
+
+    Friend *f = get_friend_mut(m, friendcon_id);
+    if (f != nullptr) {
+        if (data_length > 0 && data != nullptr) {
+            memcpy(f->name, data, data_length);
+        }
+        f->name_length = data_length;
+    }
 
     return 0;
 }
 
-static int m_handle_packet_statusmessage(Messenger *_Nonnull m, const int friendcon_id, const uint8_t *_Nonnull data, const uint16_t data_length, void *_Nullable userdata)
+static int m_handle_packet_statusmessage(Messenger *_Nonnull m, Tox_Events_State *_Nullable events,
+        const int friendcon_id,
+        const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(data_length) data,
+        const uint16_t data_length)
 {
     if (data_length > MAX_STATUSMESSAGE_LENGTH) {
         return 0;
     }
 
-    /* Make sure the NULL terminator is present. */
-    VLA(uint8_t, data_terminated, data_length + 1);
-    memcpy(data_terminated, data, data_length);
-    data_terminated[data_length] = 0;
-
-    if (m->friend_statusmessagechange != nullptr) {
-        m->friend_statusmessagechange(m, friendcon_id, data_terminated, data_length, userdata);
+    if (data_length > 0 && data == nullptr) {
+        return 0;
     }
 
-    set_friend_statusmessage(m, friendcon_id, data_terminated, data_length);
+    if (events != nullptr) {
+        uint8_t friend_pk[TOX_PUBLIC_KEY_SIZE] = {0};
+        event_friend_public_key(m, (uint32_t)friendcon_id, friend_pk);
+        tox_events_handle_friend_status_message((uint32_t)friendcon_id, friend_pk, data, data_length, events);
+    }
+
+    set_friend_statusmessage(m, friendcon_id, data, data_length);
 
     return 0;
 }
 
-static int m_handle_packet_userstatus(Messenger *_Nonnull m, const int friendcon_id, const uint8_t *_Nonnull data, const uint16_t data_length, void *_Nullable userdata)
+static int m_handle_packet_userstatus(Messenger *_Nonnull m, Tox_Events_State *_Nullable events,
+                                      const int friendcon_id,
+                                      const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(data_length) data,
+                                      const uint16_t data_length)
 {
-    if (data_length != 1) {
+    if (data_length != 1 || data == nullptr) {
         return 0;
     }
 
-    Userstatus status;
+    Userstatus status = USERSTATUS_INVALID;
     if (!userstatus_from_int(data[0], &status)) {
         return 0;
     }
 
-    if (m->friend_userstatuschange != nullptr) {
-        m->friend_userstatuschange(m, friendcon_id, status, userdata);
+    Tox_User_Status tox_status = TOX_USER_STATUS_NONE;
+    if (!userstatus_to_tox(status, &tox_status)) {
+        return 0;
+    }
+
+    if (events != nullptr) {
+        uint8_t friend_pk[TOX_PUBLIC_KEY_SIZE] = {0};
+        event_friend_public_key(m, (uint32_t)friendcon_id, friend_pk);
+        tox_events_handle_friend_status((uint32_t)friendcon_id, friend_pk, tox_status, events);
     }
 
     set_friend_userstatus(m, friendcon_id, status);
@@ -2141,9 +2590,12 @@ static int m_handle_packet_userstatus(Messenger *_Nonnull m, const int friendcon
     return 0;
 }
 
-static int m_handle_packet_typing(Messenger *_Nonnull m, const int friendcon_id, const uint8_t *_Nonnull data, const uint16_t data_length, void *_Nullable userdata)
+static int m_handle_packet_typing(Messenger *_Nonnull m, Tox_Events_State *_Nullable events,
+                                  const int friendcon_id,
+                                  const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(data_length) data,
+                                  const uint16_t data_length)
 {
-    if (data_length != 1) {
+    if (data_length != 1 || data == nullptr) {
         return 0;
     }
 
@@ -2151,68 +2603,74 @@ static int m_handle_packet_typing(Messenger *_Nonnull m, const int friendcon_id,
 
     set_friend_typing(m, friendcon_id, typing);
 
-    if (m->friend_typingchange != nullptr) {
-        m->friend_typingchange(m, friendcon_id, typing, userdata);
+    if (events != nullptr) {
+        uint8_t friend_pk[TOX_PUBLIC_KEY_SIZE] = {0};
+        event_friend_public_key(m, (uint32_t)friendcon_id, friend_pk);
+        tox_events_handle_friend_typing((uint32_t)friendcon_id, friend_pk, typing, events);
     }
 
     return 0;
 }
 
-static int m_handle_packet_message(Messenger *_Nonnull m, const int friendcon_id, const uint8_t *_Nonnull data, const uint16_t data_length, const Message_Type message_type,
-                                   void *_Nullable userdata)
+static int m_handle_packet_message(Messenger *_Nonnull m, Tox_Events_State *_Nullable events,
+                                   const int friendcon_id,
+                                   const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(data_length) data,
+                                   const uint16_t data_length, const Message_Type message_type)
 {
-    if (data_length == 0) {
+    if (data_length == 0 || data == nullptr) {
         return 0;
     }
 
-    const uint8_t *message = data;
-    const uint16_t message_length = data_length;
-
-    /* Make sure the NULL terminator is present. */
-    VLA(uint8_t, message_terminated, message_length + 1);
-    memcpy(message_terminated, message, message_length);
-    message_terminated[message_length] = 0;
-
-    if (m->friend_message != nullptr) {
-        m->friend_message(m, friendcon_id, message_type, message_terminated, message_length, userdata);
+    if (events != nullptr) {
+        uint8_t friend_pk[TOX_PUBLIC_KEY_SIZE] = {0};
+        event_friend_public_key(m, (uint32_t)friendcon_id, friend_pk);
+        tox_events_handle_friend_message((uint32_t)friendcon_id, friend_pk,
+                                         message_type_to_tox(message_type), data, data_length, events);
     }
 
     return 0;
 }
 
-static int m_handle_packet_invite_conference(Messenger *_Nonnull m, const int friendcon_id, const uint8_t *_Nonnull data, const uint16_t data_length, void *_Nullable userdata)
+static int m_handle_packet_invite_conference(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+        Tox_Events_State *_Nullable events,
+        const int friendcon_id,
+        const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(data_length) data,
+        const uint16_t data_length)
 {
-    if (data_length == 0) {
+    if (data_length == 0 || data == nullptr) {
         return 0;
     }
 
-    if (m->conference_invite != nullptr) {
-        m->conference_invite(m, friendcon_id, data, data_length, userdata);
+    struct Group_Chats *g_c = TOX_TAKE(m->conferences_object);
+    if (g_c != nullptr) {
+        group_handle_invite_packet(g_c, m, env, events, (uint32_t)friendcon_id, data, data_length);
+        m_put_conferences(m, env, g_c);
     }
 
     return 0;
 }
 
-static int m_handle_packet_file_sendrequest(Messenger *_Nonnull m, const int friendcon_id, const uint8_t *_Nonnull data, const uint16_t data_length, void *_Nullable userdata)
+static int m_handle_packet_file_sendrequest(Messenger *_Nonnull m, Tox_Events_State *_Nullable events,
+        const int friendcon_id,
+        const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(data_length) data,
+        const uint16_t data_length)
 {
-    const unsigned int head_length = 1 + sizeof(uint32_t) + sizeof(uint64_t) + FILE_ID_LENGTH;
-    if (data_length < head_length) {
+    const uint32_t head_length = 1U + (uint32_t)sizeof(uint32_t) + (uint32_t)sizeof(uint64_t) + FILE_ID_LENGTH;
+    if (data_length < head_length || data == nullptr) {
         return 0;
     }
 
     const uint8_t filenumber = data[0];
 
 #if UINT8_MAX >= MAX_CONCURRENT_FILE_PIPES
-
     if (filenumber >= MAX_CONCURRENT_FILE_PIPES) {
         return 0;
     }
-
 #endif /* UINT8_MAX >= MAX_CONCURRENT_FILE_PIPES */
 
-    uint64_t filesize;
-    uint32_t file_type;
-    const uint16_t filename_length = data_length - head_length;
+    uint64_t filesize = 0;
+    uint32_t file_type = 0;
+    const uint16_t filename_length = (uint16_t)(data_length - head_length);
 
     if (filename_length > MAX_FILENAME_LENGTH) {
         return 0;
@@ -2222,7 +2680,13 @@ static int m_handle_packet_file_sendrequest(Messenger *_Nonnull m, const int fri
     file_type = net_ntohl(file_type);
 
     net_unpack_u64(data + 1 + sizeof(uint32_t), &filesize);
-    struct File_Transfers *ft = &m->friends[friendcon_id].file_receiving[filenumber];
+
+    Friend *f = get_friend_mut(m, friendcon_id);
+    if (f == nullptr) {
+        return 0;
+    }
+
+    struct File_Transfers *ft = &f->file_receiving[filenumber];
 
     if (ft->status != FILESTATUS_NONE) {
         return 0;
@@ -2230,37 +2694,35 @@ static int m_handle_packet_file_sendrequest(Messenger *_Nonnull m, const int fri
 
     ft->status = FILESTATUS_NOT_ACCEPTED;
     ++m->file_serial;
-    ft->serial = m->file_serial;
+    const uint64_t serial = m->file_serial;
+    ft->serial = serial;
     ft->size = filesize;
     ft->transferred = 0;
     ft->paused = FILE_PAUSE_NOT;
     memcpy(ft->id, data + 1 + sizeof(uint32_t) + sizeof(uint64_t), FILE_ID_LENGTH);
 
-    VLA(uint8_t, filename_terminated, filename_length + 1);
-    const uint8_t *filename = nullptr;
+    uint8_t friend_pk[TOX_PUBLIC_KEY_SIZE] = {0};
+    pk_copy(friend_pk, f->real_pk);
 
-    if (filename_length > 0) {
-        /* Force NULL terminate file name. */
-        memcpy(filename_terminated, data + head_length, filename_length);
-        filename_terminated[filename_length] = 0;
-        filename = filename_terminated;
-    }
+    const uint32_t real_filenumber = ((uint32_t)filenumber + 1U) << 16;
 
-    uint32_t real_filenumber = filenumber;
-    real_filenumber += 1;
-    real_filenumber <<= 16;
-
-    if (m->file_sendrequest != nullptr) {
-        m->file_sendrequest(m, friendcon_id, real_filenumber, file_type, filesize, filename, filename_length,
-                            userdata);
+    if (events != nullptr) {
+        tox_events_handle_file_recv((uint32_t)friendcon_id, friend_pk, real_filenumber, serial,
+                                    file_type, filesize,
+                                    filename_length > 0 ? (data + head_length) : nullptr,
+                                    filename_length, events);
     }
 
     return 0;
 }
 
-static int m_handle_packet_file_control(Messenger *_Nonnull m, const int friendcon_id, const uint8_t *_Nonnull data, const uint16_t data_length, void *_Nullable userdata)
+static int m_handle_packet_file_control(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                        Tox_Events_State *_Nullable events,
+                                        const int friendcon_id,
+                                        const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(data_length) data,
+                                        const uint16_t data_length)
 {
-    if (data_length < 3) {
+    if (data_length < 3 || data == nullptr) {
         return 0;
     }
 
@@ -2272,67 +2734,73 @@ static int m_handle_packet_file_control(Messenger *_Nonnull m, const int friendc
     const uint8_t control_type = data[2];
 
 #if UINT8_MAX >= MAX_CONCURRENT_FILE_PIPES
-
     if (filenumber >= MAX_CONCURRENT_FILE_PIPES) {
         return 0;
     }
-
 #endif /* UINT8_MAX >= MAX_CONCURRENT_FILE_PIPES */
 
-    if (handle_filecontrol(m, friendcon_id, outbound, filenumber, control_type, data + 3, data_length - 3, userdata) == -1) {
-        // TODO(iphydf): Do something different here? Right now, this
-        // check is pointless.
-        return 0;
-    }
+    const uint16_t extra_len = (uint16_t)(data_length - 3U);
+    handle_filecontrol(m, env, events, friendcon_id, outbound, filenumber, control_type,
+                       extra_len > 0 ? (data + 3) : nullptr, extra_len);
 
     return 0;
 }
 
-static int m_handle_packet_file_data(Messenger *_Nonnull m, const int friendcon_id, const uint8_t *_Nonnull data, const uint16_t data_length, void *_Nullable userdata)
+static int m_handle_packet_file_data(Messenger *_Nonnull m, Tox_Events_State *_Nullable events,
+                                     const int friendcon_id,
+                                     const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(data_length) data,
+                                     const uint16_t data_length)
 {
-    if (data_length < 1) {
+    if (data_length < 1 || data == nullptr) {
         return 0;
     }
 
     const uint8_t filenumber = data[0];
 
 #if UINT8_MAX >= MAX_CONCURRENT_FILE_PIPES
-
     if (filenumber >= MAX_CONCURRENT_FILE_PIPES) {
         return 0;
     }
-
 #endif /* UINT8_MAX >= MAX_CONCURRENT_FILE_PIPES */
 
-    struct File_Transfers *ft = &m->friends[friendcon_id].file_receiving[filenumber];
+    Friend *f = get_friend_mut(m, friendcon_id);
+    if (f == nullptr) {
+        return 0;
+    }
+
+    struct File_Transfers *ft = &f->file_receiving[filenumber];
 
     if (ft->status != FILESTATUS_TRANSFERRING) {
         return 0;
     }
 
     uint64_t position = ft->transferred;
-    uint32_t real_filenumber = filenumber;
-    real_filenumber += 1;
-    real_filenumber <<= 16;
+    const uint64_t serial = ft->serial;
+    const uint32_t real_filenumber = ((uint32_t)filenumber + 1U) << 16;
+
+    uint8_t friend_pk[TOX_PUBLIC_KEY_SIZE] = {0};
+    pk_copy(friend_pk, f->real_pk);
 
     /* Prevent more data than the filesize from being passed to clients. */
-    uint16_t file_data_length = (uint16_t)min_u64(data_length - 1, ft->size - ft->transferred);
-    const uint8_t *file_data = file_data_length == 0 ? nullptr : data + 1;
+    uint16_t file_data_length = (uint16_t)min_u64((uint64_t)(data_length - 1U), ft->size - ft->transferred);
 
-    if (m->file_filedata != nullptr) {
-        m->file_filedata(m, friendcon_id, real_filenumber, position, file_data, file_data_length, userdata);
+    if (events != nullptr) {
+        tox_events_handle_file_recv_chunk((uint32_t)friendcon_id, friend_pk, real_filenumber, serial,
+                                          position,
+                                          file_data_length > 0 ? (data + 1) : nullptr,
+                                          file_data_length, events);
     }
 
     ft->transferred += file_data_length;
 
     if (file_data_length > 0 && (ft->transferred >= ft->size || file_data_length != MAX_FILE_DATA_SIZE)) {
         file_data_length = 0;
-        file_data = nullptr;
         position = ft->transferred;
 
         /* Full file received. */
-        if (m->file_filedata != nullptr) {
-            m->file_filedata(m, friendcon_id, real_filenumber, position, file_data, file_data_length, userdata);
+        if (events != nullptr) {
+            tox_events_handle_file_recv_chunk((uint32_t)friendcon_id, friend_pk, real_filenumber, serial,
+                                              position, nullptr, 0, events);
         }
     }
 
@@ -2344,40 +2812,70 @@ static int m_handle_packet_file_data(Messenger *_Nonnull m, const int friendcon_
     return 0;
 }
 
-static int m_handle_packet_invite_groupchat(Messenger *_Nonnull m, const int friendcon_id, const uint8_t *_Nonnull data, const uint16_t data_length, void *_Nullable userdata)
+static int m_handle_packet_invite_groupchat(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+        Ev *_Nonnull ev, Tox_Events_State *_Nullable events,
+        const int friendcon_id,
+        const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(data_length) data,
+        const uint16_t data_length)
 {
     // first two bytes are messenger packet type and group invite type
-    if (data_length < 2 + GC_JOIN_DATA_LENGTH) {
+    if (data_length < 2U + GC_JOIN_DATA_LENGTH || data == nullptr) {
         return 0;
     }
 
     const uint8_t invite_type = data[1];
     const uint8_t *join_data = data + 2;
-    const uint32_t join_data_len = data_length - 2;
+    const uint16_t join_data_len = (uint16_t)(data_length - 2U);
 
-    if (m->group_invite != nullptr && data[1] == GROUP_INVITE && data_length != 2 + GC_JOIN_DATA_LENGTH) {
-        if (gc_needs_invite(m->group_handler, join_data)) {
-            m->group_invite(m, friendcon_id, join_data, GC_JOIN_DATA_LENGTH,
-                            join_data + GC_JOIN_DATA_LENGTH, join_data_len - GC_JOIN_DATA_LENGTH, userdata);
+    if (invite_type == GROUP_INVITE && data_length != 2U + GC_JOIN_DATA_LENGTH) {
+        if (m->group_handler != nullptr) {
+            uint8_t chat_id[CHAT_ID_SIZE] = {0};
+            memcpy(chat_id, join_data, CHAT_ID_SIZE);
+            if (gc_needs_invite(m->group_handler, chat_id) && events != nullptr) {
+                uint8_t friend_pk[TOX_PUBLIC_KEY_SIZE] = {0};
+                event_friend_public_key(m, (uint32_t)friendcon_id, friend_pk);
+                const uint16_t group_name_len = (uint16_t)(join_data_len - GC_JOIN_DATA_LENGTH);
+                tox_events_handle_group_invite((uint32_t)friendcon_id, friend_pk,
+                                               join_data, GC_JOIN_DATA_LENGTH,
+                                               join_data + GC_JOIN_DATA_LENGTH, group_name_len,
+                                               events);
+            }
         }
     } else if (invite_type == GROUP_INVITE_ACCEPTED) {
-        handle_gc_invite_accepted_packet(m->group_handler, friendcon_id, join_data, join_data_len);
+        GC_Session *gh = TOX_TAKE(m->group_handler);
+        if (gh != nullptr) {
+            handle_gc_invite_accepted_packet(gh, m, env, ev, friendcon_id, join_data, join_data_len);
+            m_put_group_handler(m, env, ev, gh);
+        }
     } else if (invite_type == GROUP_INVITE_CONFIRMATION) {
-        handle_gc_invite_confirmed_packet(m->group_handler, friendcon_id, join_data, join_data_len);
+        GC_Session *gh = TOX_TAKE(m->group_handler);
+        if (gh != nullptr) {
+            handle_gc_invite_confirmed_packet(gh, m, env, ev, friendcon_id, join_data, join_data_len);
+            m_put_group_handler(m, env, ev, gh);
+        }
     } else if (invite_type == GROUP_PROBE) {
-        handle_gc_probe_packet(m->group_handler, friendcon_id, join_data, join_data_len);
+        GC_Session *gh = TOX_TAKE(m->group_handler);
+        if (gh != nullptr) {
+            handle_gc_probe_packet(gh, m, env, friendcon_id, join_data, join_data_len);
+            m_put_group_handler(m, env, ev, gh);
+        }
     } else if (invite_type == GROUP_PROBE_RESPONSE) {
-        handle_gc_probe_response_packet(m->group_handler, friendcon_id, join_data, join_data_len);
+        GC_Session *gh = TOX_TAKE(m->group_handler);
+        if (gh != nullptr) {
+            handle_gc_probe_response_packet(gh, m, env, ev, friendcon_id, join_data, join_data_len);
+            m_put_group_handler(m, env, ev, gh);
+        }
     }
 
     return 0;
 }
 
-static int m_handle_packet(void *object, int friendcon_id, const uint8_t *data, uint16_t length, void *userdata)
+static int m_handle_packet(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                           Ev *_Nonnull ev, Tox_Events_State *_Nullable events, int friendcon_id,
+                           const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length)
 {
-    Messenger *m = (Messenger *)object;
-
-    if (!m_friend_exists(m, friendcon_id)) {
+    const Friend *f = get_friend_const(m, friendcon_id);
+    if (f == nullptr) {
         return -1;
     }
 
@@ -2386,64 +2884,87 @@ static int m_handle_packet(void *object, int friendcon_id, const uint8_t *data, 
     }
 
     const uint8_t packet_id = data[0];
-    const uint8_t *payload = data + 1;
-    const uint16_t payload_length = length - 1;
+    const uint16_t payload_length = (uint16_t)(length - 1U);
+    const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(payload_length) payload =
+        payload_length > 0 ? (data + 1) : nullptr;
 
-    if (m->friends[friendcon_id].status != FRIEND_ONLINE) {
+    if (f->status != FRIEND_ONLINE) {
         if (packet_id == PACKET_ID_ONLINE && length == 1) {
-            set_friend_status(m, friendcon_id, FRIEND_ONLINE, userdata);
-            send_online_packet(m, m->friends[friendcon_id].friendcon_id);
+            const int fc_id = f->friendcon_id;
+            set_friend_status(m, env, events, friendcon_id, FRIEND_ONLINE);
+            send_online_packet(m, env, fc_id);
         } else {
             return -1;
         }
     }
 
     switch (packet_id) {
-        // TODO(Green-Sky): now all return 0 on error AND success, make errors errors?
         case PACKET_ID_OFFLINE:
-            return m_handle_packet_offline(m, friendcon_id, payload, payload_length, userdata);
+            return m_handle_packet_offline(m, env, events, friendcon_id, payload_length);
         case PACKET_ID_NICKNAME:
-            return m_handle_packet_nickname(m, friendcon_id, payload, payload_length, userdata);
+            return m_handle_packet_nickname(m, events, friendcon_id, payload, payload_length);
         case PACKET_ID_STATUSMESSAGE:
-            return m_handle_packet_statusmessage(m, friendcon_id, payload, payload_length, userdata);
+            return m_handle_packet_statusmessage(m, events, friendcon_id, payload, payload_length);
         case PACKET_ID_USERSTATUS:
-            return m_handle_packet_userstatus(m, friendcon_id, payload, payload_length, userdata);
+            return m_handle_packet_userstatus(m, events, friendcon_id, payload, payload_length);
         case PACKET_ID_TYPING:
-            return m_handle_packet_typing(m, friendcon_id, payload, payload_length, userdata);
+            return m_handle_packet_typing(m, events, friendcon_id, payload, payload_length);
         case PACKET_ID_MESSAGE:
-            return m_handle_packet_message(m, friendcon_id, payload, payload_length, MESSAGE_NORMAL, userdata);
+            return m_handle_packet_message(m, events, friendcon_id, payload, payload_length, MESSAGE_NORMAL);
         case PACKET_ID_ACTION:
-            return m_handle_packet_message(m, friendcon_id, payload, payload_length, MESSAGE_ACTION, userdata);
+            return m_handle_packet_message(m, events, friendcon_id, payload, payload_length, MESSAGE_ACTION);
         case PACKET_ID_INVITE_CONFERENCE:
-            return m_handle_packet_invite_conference(m, friendcon_id, payload, payload_length, userdata);
+            return m_handle_packet_invite_conference(m, env, events, friendcon_id, payload, payload_length);
         case PACKET_ID_FILE_SENDREQUEST:
-            return m_handle_packet_file_sendrequest(m, friendcon_id, payload, payload_length, userdata);
+            return m_handle_packet_file_sendrequest(m, events, friendcon_id, payload, payload_length);
         case PACKET_ID_FILE_CONTROL:
-            return m_handle_packet_file_control(m, friendcon_id, payload, payload_length, userdata);
+            return m_handle_packet_file_control(m, env, events, friendcon_id, payload, payload_length);
         case PACKET_ID_FILE_DATA:
-            return m_handle_packet_file_data(m, friendcon_id, payload, payload_length, userdata);
+            return m_handle_packet_file_data(m, events, friendcon_id, payload, payload_length);
         case PACKET_ID_MSI:
-            return handle_custom_lossless_packet(object, friendcon_id, data, length, userdata);
+            return handle_custom_lossless_packet(m, events, friendcon_id, data, length);
         case PACKET_ID_INVITE_GROUPCHAT:
-            return m_handle_packet_invite_groupchat(m, friendcon_id, payload, payload_length, userdata);
+            return m_handle_packet_invite_groupchat(m, env, ev, events, friendcon_id, payload, payload_length);
     }
 
-    return handle_custom_lossless_packet(object, friendcon_id, data, length, userdata);
+    return handle_custom_lossless_packet(m, events, friendcon_id, data, length);
 }
 
-static void do_friends(Messenger *_Nonnull m, void *_Nullable userdata)
+static void do_friends(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env, Tox_Events_State *_Nullable events)
 {
-    const uint64_t temp_time = mono_time_get(m->mono_time);
-    for (uint32_t i = 0; i < m->num_friends; ++i) {
-        if (m->friends[i].status == FRIEND_ADDED) {
-            const int fr = send_friend_request_packet(m->fr_c, m->friends[i].friendcon_id, m->friends[i].friendrequest_nospam,
-                           m->friends[i].info,
-                           m->friends[i].info_size);
+    const uint64_t temp_time = mono_time_get(env->mono_time);
+    for (uint32_t i = 0; i < m->num_friends && i < m->friends_cap; ++i) {
+        if (m->friends == nullptr) {
+            break;
+        }
 
-            if (fr >= 0) {
-                set_friend_status(m, i, FRIEND_REQUESTED, userdata);
-                m->friends[i].friendrequest_lastsent = temp_time;
+        if (m->friends[i].status == FRIEND_ADDED) {
+            if (m->fr_c != nullptr && m->dht != nullptr && m->net_crypto != nullptr
+                    && m->onion_c != nullptr && m->net != nullptr
+                    && m->friends[i].info_size <= MAX_FRIEND_REQUEST_DATA_SIZE) {
+                const int fc_id = m->friends[i].friendcon_id;
+                const uint32_t nospam = m->friends[i].friendrequest_nospam;
+                const uint16_t info_size = m->friends[i].info_size;
+                uint8_t info[MAX_FRIEND_REQUEST_DATA_SIZE] = {0};
+                if (info_size > 0) {
+                    memcpy(info, m->friends[i].info, info_size);
+                }
+
+                const int fr = send_friend_request_packet(m->fr_c, env->log, env->mono_time, m->dht,
+                               m->net_crypto, m->onion_c, m->net, fc_id, nospam, info, info_size);
+
+                if (fr >= 0) {
+                    set_friend_status(m, env, events, (int32_t)i, FRIEND_REQUESTED);
+                    Friend *f_mut = get_friend_mut(m, (int32_t)i);
+                    if (f_mut != nullptr) {
+                        f_mut->friendrequest_lastsent = temp_time;
+                    }
+                }
             }
+        }
+
+        if (m->friends == nullptr || i >= m->num_friends || i >= m->friends_cap) {
+            break;
         }
 
         if (m->friends[i].status == FRIEND_REQUESTED) {
@@ -2451,53 +2972,93 @@ static void do_friends(Messenger *_Nonnull m, void *_Nullable userdata)
              * request the request is deemed unsuccessful so we set the status back to
              * FRIEND_ADDED and try again.
              */
-            check_friend_request_timed_out(m, i, temp_time, userdata);
+            check_friend_request_timed_out(m, env, events, i, temp_time);
+        }
+
+        if (m->friends == nullptr || i >= m->num_friends || i >= m->friends_cap) {
+            break;
         }
 
         if (m->friends[i].status == FRIEND_ONLINE) { /* friend is online. */
             if (!m->friends[i].name_sent) {
-                if (m_sendname(m, i, m->name, m->name_length)) {
-                    m->friends[i].name_sent = true;
+                uint8_t self_name[MAX_NAME_LENGTH] = {0};
+                const uint16_t self_name_len = m->name_length <= MAX_NAME_LENGTH ? m->name_length : MAX_NAME_LENGTH;
+                if (self_name_len > 0) {
+                    memcpy(self_name, m->name, self_name_len);
+                }
+                if (m_sendname(m, env, (int32_t)i, self_name, self_name_len)) {
+                    Friend *f_mut = get_friend_mut(m, (int32_t)i);
+                    if (f_mut != nullptr) {
+                        f_mut->name_sent = true;
+                    }
                 }
             }
 
-            if (!m->friends[i].statusmessage_sent) {
-                if (send_statusmessage(m, i, m->statusmessage, m->statusmessage_length)) {
-                    m->friends[i].statusmessage_sent = true;
+            if (m->friends != nullptr && i < m->friends_cap && !m->friends[i].statusmessage_sent) {
+                uint8_t self_sm[MAX_STATUSMESSAGE_LENGTH] = {0};
+                const uint16_t self_sm_len = m->statusmessage_length <= MAX_STATUSMESSAGE_LENGTH
+                                             ? m->statusmessage_length : MAX_STATUSMESSAGE_LENGTH;
+                if (self_sm_len > 0) {
+                    memcpy(self_sm, m->statusmessage, self_sm_len);
+                }
+                if (send_statusmessage(m, env, (int32_t)i, self_sm, self_sm_len)) {
+                    Friend *f_mut = get_friend_mut(m, (int32_t)i);
+                    if (f_mut != nullptr) {
+                        f_mut->statusmessage_sent = true;
+                    }
                 }
             }
 
-            if (!m->friends[i].userstatus_sent) {
-                if (send_userstatus(m, i, m->userstatus)) {
-                    m->friends[i].userstatus_sent = true;
+            if (m->friends != nullptr && i < m->friends_cap && !m->friends[i].userstatus_sent) {
+                if (send_userstatus(m, env, (int32_t)i, m->userstatus)) {
+                    Friend *f_mut = get_friend_mut(m, (int32_t)i);
+                    if (f_mut != nullptr) {
+                        f_mut->userstatus_sent = true;
+                    }
                 }
             }
 
-            if (!m->friends[i].user_istyping_sent) {
-                if (send_user_istyping(m, i, m->friends[i].user_istyping)) {
-                    m->friends[i].user_istyping_sent = true;
+            if (m->friends != nullptr && i < m->friends_cap && !m->friends[i].user_istyping_sent) {
+                const bool is_typing = m->friends[i].user_istyping;
+                if (send_user_istyping(m, env, (int32_t)i, is_typing)) {
+                    Friend *f_mut = get_friend_mut(m, (int32_t)i);
+                    if (f_mut != nullptr) {
+                        f_mut->user_istyping_sent = true;
+                    }
                 }
             }
 
-            check_friend_tcp_udp(m, i, userdata);
-            do_receipts(m, i, userdata);
-            do_reqchunk_filecb(m, i, userdata);
+            check_friend_tcp_udp(m, env, events, (int32_t)i);
+            do_receipts(m, events, (int32_t)i);
+            do_reqchunk_filecb(m, env, events, (int32_t)i);
 
-            m->friends[i].last_seen_time = (uint64_t) time(nullptr);
+            Friend *f_mut = get_friend_mut(m, (int32_t)i);
+            if (f_mut != nullptr) {
+                f_mut->last_seen_time = (uint64_t)time(nullptr);
+            }
         }
     }
 }
 
-static void m_connection_status_callback(Messenger *_Nonnull m, void *_Nullable userdata)
+static void m_connection_status_callback(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+        Ev *_Nonnull ev, Tox_Events_State *_Nullable events)
 {
+    if (m->onion_c == nullptr) {
+        return;
+    }
+
     const Onion_Connection_Status conn_status = onion_connection_status(m->onion_c);
     if (conn_status != m->last_connection_status) {
-        if (m->core_connection_change != nullptr) {
-            m->core_connection_change(m, conn_status, userdata);
+        if (events != nullptr) {
+            tox_events_handle_self_connection_status(onion_connection_status_to_tox(conn_status), events);
         }
 
         if (conn_status != ONION_CONNECTION_STATUS_NONE) {
-            gc_find_peers(m->group_handler);
+            GC_Session *gh = TOX_TAKE(m->group_handler);
+            if (gh != nullptr) {
+                gc_find_peers(gh, m, env, ev);
+                m_put_group_handler(m, env, ev, gh);
+            }
         }
 
         m->last_connection_status = conn_status;
@@ -2506,10 +3067,8 @@ static void m_connection_status_callback(Messenger *_Nonnull m, void *_Nullable 
 
 #define DUMPING_CLIENTS_FRIENDS_EVERY_N_SECONDS 60UL
 
-/** @brief Minimum messenger run interval in ms
- * TODO(mannol): A/V
- */
-#define MIN_RUN_INTERVAL 50
+/** @brief Minimum messenger run interval in ms */
+#define MIN_RUN_INTERVAL 50U
 
 /**
  * @brief Return the time in milliseconds before `do_messenger()` should be called again
@@ -2519,6 +3078,10 @@ static void m_connection_status_callback(Messenger *_Nonnull m, void *_Nullable 
  */
 uint32_t messenger_run_interval(const Messenger *m)
 {
+    if (m->net_crypto == nullptr) {
+        return MIN_RUN_INTERVAL;
+    }
+
     const uint32_t crypto_interval = crypto_run_interval(m->net_crypto);
 
     if (crypto_interval > MIN_RUN_INTERVAL) {
@@ -2528,21 +3091,41 @@ uint32_t messenger_run_interval(const Messenger *m)
     return crypto_interval;
 }
 
+static void set_onion_friend_gc_data(Onion_Client *_Nonnull onion_c, uint32_t onion_friend_idx,
+                                     const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(length) data,
+                                     uint16_t length)
+{
+    Onion_Friend *onion_friend = onion_get_friend(onion_c, onion_friend_idx);
+    if (onion_friend != nullptr) {
+        onion_friend_set_gc_data(onion_friend, data, length);
+    }
+}
+
 /** @brief Attempts to create a DHT announcement for a group chat with our connection info. An
  * announcement can only be created if we either have a UDP or TCP connection to the network.
  *
  * @retval true if success.
  */
-static bool self_announce_group(const Messenger *_Nonnull m, GC_Chat *_Nonnull chat, Onion_Friend *_Nonnull onion_friend)
+static bool self_announce_group(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                GC_Chat *_Nonnull chat, uint32_t onion_friend_idx)
 {
-    GC_Public_Announce announce = {{{{{0}}}}};
+    if (m->onion_c == nullptr) {
+        return false;
+    }
+
+    if (m->group_announce == nullptr || chat->tcp_conn == nullptr) {
+        set_onion_friend_gc_data(m->onion_c, onion_friend_idx, nullptr, 0);
+        return false;
+    }
+
+    GC_Public_Announce announce = {0};
 
     const bool ip_port_is_set = chat->self_udp_status != SELF_UDP_STATUS_NONE;
-    const int tcp_num = tcp_copy_connected_relays(chat->tcp_conn, announce.base_announce.tcp_relays,
-                        GCA_MAX_ANNOUNCED_TCP_RELAYS);
+    const uint32_t tcp_num = tcp_copy_connected_relays(chat->tcp_conn, env->log, announce.base_announce.tcp_relays,
+                             GCA_MAX_ANNOUNCED_TCP_RELAYS);
 
     if (tcp_num == 0 && !ip_port_is_set) {
-        onion_friend_set_gc_data(onion_friend, nullptr, 0);
+        set_onion_friend_gc_data(m->onion_c, onion_friend_idx, nullptr, 0);
         return false;
     }
 
@@ -2562,22 +3145,22 @@ static bool self_announce_group(const Messenger *_Nonnull m, GC_Chat *_Nonnull c
     memcpy(announce.base_announce.peer_public_key, chat->self_public_key.enc, ENC_PUBLIC_KEY_SIZE);
     memcpy(announce.chat_public_key, get_chat_id(&chat->chat_public_key), ENC_PUBLIC_KEY_SIZE);
 
-    uint8_t gc_data[GCA_PUBLIC_ANNOUNCE_MAX_SIZE];
-    const int length = gca_pack_public_announce(m->log, gc_data, sizeof(gc_data), &announce);
+    uint8_t gc_data[GCA_PUBLIC_ANNOUNCE_MAX_SIZE] = {0};
+    const int length = gca_pack_public_announce(env->log, gc_data, sizeof(gc_data), &announce);
 
-    if (length <= 0) {
-        onion_friend_set_gc_data(onion_friend, nullptr, 0);
+    if (length <= 0 || (uint32_t)length > sizeof(gc_data)) {
+        set_onion_friend_gc_data(m->onion_c, onion_friend_idx, nullptr, 0);
         return false;
     }
 
-    if (gca_add_self_announce(m->mem, m->mono_time, m->group_announce, &announce) == nullptr) {
-        onion_friend_set_gc_data(onion_friend, nullptr, 0);
+    if (gca_add_self_announce(m->group_announce, m->mem, env->mono_time, &announce) == nullptr) {
+        set_onion_friend_gc_data(m->onion_c, onion_friend_idx, nullptr, 0);
         return false;
     }
 
-    onion_friend_set_gc_data(onion_friend, gc_data, (uint16_t)length);
+    set_onion_friend_gc_data(m->onion_c, onion_friend_idx, gc_data, (uint16_t)length);
     chat->update_self_announces = false;
-    chat->last_time_self_announce = mono_time_get(chat->mono_time);
+    chat->last_time_self_announce = mono_time_get(env->mono_time);
 
     if (tcp_num > 0) {
         pk_copy(chat->announced_tcp_relay_pk, announce.base_announce.tcp_relays[0].public_key);
@@ -2585,145 +3168,712 @@ static bool self_announce_group(const Messenger *_Nonnull m, GC_Chat *_Nonnull c
         memzero(chat->announced_tcp_relay_pk, sizeof(chat->announced_tcp_relay_pk));
     }
 
-    LOGGER_DEBUG(chat->log, "Published group announce. TCP relays: %d, UDP status: %u", tcp_num,
-                 chat->self_udp_status);
+    LOGGER_DEBUG(env->log, "Published group announce. TCP relays: %u, UDP status: %u", tcp_num,
+                 (unsigned int)chat->self_udp_status);
     return true;
 }
 
-static void do_gc_onion_friends(const Messenger *_Nonnull m)
+static void do_gc_onion_friends(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env, Ev *_Nonnull ev)
 {
-    const uint16_t num_friends = onion_get_friend_count(m->onion_c);
+    if (m->onion_c == nullptr) {
+        return;
+    }
 
-    for (uint16_t i = 0; i < num_friends; ++i) {
-        Onion_Friend *onion_friend = onion_get_friend(m->onion_c, i);
+    GC_Session *gh = TOX_TAKE(m->group_handler);
+    if (gh == nullptr) {
+        return;
+    }
+
+    const uint32_t num_friends = onion_get_friend_count(m->onion_c);
+
+    for (uint32_t i = 0; i < num_friends; ++i) {
+        const Onion_Friend *onion_friend = onion_get_friend(m->onion_c, i);
 
         if (onion_friend == nullptr || !onion_friend_is_groupchat(onion_friend)) {
             continue;
         }
 
-        GC_Chat *chat = gc_get_group_by_public_key(m->group_handler, onion_friend_get_gc_public_key(onion_friend));
+        uint8_t gc_pk[CRYPTO_PUBLIC_KEY_SIZE] = {0};
+        pk_copy(gc_pk, onion_friend_get_gc_public_key(onion_friend));
+
+        GC_Chat *chat = gc_get_group_by_public_key(gh, gc_pk);
 
         if (chat == nullptr) {
             continue;
         }
 
         if (chat->update_self_announces) {
-            self_announce_group(m, chat, onion_friend);
+            self_announce_group(m, env, chat, i);
+        }
+    }
+
+    m_put_group_handler(m, env, ev, gh);
+}
+
+static void dispatch_dht_found_ips(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env, Ev *_Nonnull ev,
+                                   const DHT_Found_Ip_List *_Nonnull found)
+{
+    if (m->fr_c == nullptr || m->net_crypto == nullptr) {
+        return;
+    }
+
+    for (uint32_t i = 0; i < found->count && i < DHT_FRIEND_MAX_LOCKS; ++i) {
+        friend_connections_handle_dht_ip(m->fr_c, env->log, env->mono_time, ev, m->net_crypto,
+                                         found->entries[i].number, &found->entries[i].ip_port);
+    }
+}
+
+static void drain_net_crypto_events(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env, Ev *_Nonnull ev)
+{
+    if (m->net_crypto == nullptr) {
+        return;
+    }
+
+    Net_Crypto_Event nc_ev = {0};
+    while (net_crypto_poll_event(m->net_crypto, &nc_ev)) {
+        switch (nc_ev.type) {
+            case NET_CRYPTO_EVENT_NEW_CONNECTION:
+            case NET_CRYPTO_EVENT_STATUS:
+            case NET_CRYPTO_EVENT_DATA:
+            case NET_CRYPTO_EVENT_LOSSY_DATA:
+            case NET_CRYPTO_EVENT_DHT_PK: {
+                if (m->fr_c != nullptr && m->dht != nullptr && m->onion_c != nullptr && m->net != nullptr) {
+                    friend_connections_handle_nc_event(m->fr_c, env->log, env->mono_time, ev,
+                                                       m->dht, m->net_crypto, m->onion_c, m->net, &nc_ev);
+                }
+                break;
+            }
+
+            case NET_CRYPTO_EVENT_TCP_ONION: {
+                if (m->onion_c != nullptr && m->dht != nullptr && m->net != nullptr
+                        && nc_ev.length <= sizeof(nc_ev.data)) {
+                    onion_client_handle_tcp_onion(m->onion_c, env->log, env->mono_time,
+                                                  m->dht, m->net_crypto, m->net,
+                                                  nc_ev.data, nc_ev.length);
+                }
+                break;
+            }
+
+            case NET_CRYPTO_EVENT_TCP_FORWARDING:
+            case NET_CRYPTO_EVENT_NONE:
+                break;
+        }
+    }
+}
+
+static void drain_onion_client_events(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                      Ev *_Nonnull ev, Tox_Events_State *_Nullable events)
+{
+    if (m->onion_c == nullptr) {
+        return;
+    }
+
+    Onion_Client_Event oc_ev = {0};
+    while (onion_client_poll_event(m->onion_c, &oc_ev)) {
+        switch (oc_ev.type) {
+            case ONION_EVENT_TCP_RELAY: {
+                if (m->fr_c != nullptr && m->net_crypto != nullptr) {
+                    friend_connections_handle_tcp_relay(m->fr_c, env->log, env->mono_time, ev,
+                                                        m->net_crypto, oc_ev.number, &oc_ev.ip_port,
+                                                        oc_ev.public_key);
+                }
+                break;
+            }
+
+            case ONION_EVENT_DHT_PK: {
+                if (m->fr_c != nullptr && m->dht != nullptr && m->net_crypto != nullptr && m->net != nullptr) {
+                    set_dht_temp_pk(m->fr_c, env->log, env->mono_time, m->dht, m->net_crypto, m->onion_c, m->net,
+                                    oc_ev.number, oc_ev.public_key);
+                }
+                break;
+            }
+
+            case ONION_EVENT_DATA: {
+                if (oc_ev.length > 0 && oc_ev.length <= sizeof(oc_ev.data)
+                        && oc_ev.data[0] == ONION_DATA_FRIEND_REQ) {
+                    handle_incoming_friend_request(m, events, oc_ev.public_key, oc_ev.data, oc_ev.length);
+                }
+                break;
+            }
+
+            case ONION_EVENT_GROUP_ANNOUNCE: {
+                if (oc_ev.length <= sizeof(oc_ev.data)) {
+                    GC_Session *gh = TOX_TAKE(m->group_handler);
+                    if (gh != nullptr) {
+                        gc_handle_announce_response(gh, m, env, ev, oc_ev.sendback_num, oc_ev.data, oc_ev.length);
+                        m_put_group_handler(m, env, ev, gh);
+                    }
+                }
+                break;
+            }
+
+            case ONION_EVENT_NONE:
+                break;
+        }
+    }
+}
+
+static void drain_friend_conn_events(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                     Ev *_Nonnull ev, Tox_Events_State *_Nullable events)
+{
+    if (m->fr_c == nullptr) {
+        return;
+    }
+
+    Friend_Conn_Event fc_ev = {0};
+    while (friend_connections_poll_event(m->fr_c, &fc_ev)) {
+        switch (fc_ev.type) {
+            case FRIEND_CONN_EVENT_GLOBAL_STATUS: {
+                struct Group_Chats *g_c = TOX_TAKE(m->conferences_object);
+                if (g_c != nullptr) {
+                    group_handle_any_status(g_c, m, env, events, fc_ev.id, fc_ev.status);
+                    m_put_conferences(m, env, g_c);
+                }
+                break;
+            }
+
+            case FRIEND_CONN_EVENT_STATUS: {
+                if (fc_ev.cb_index == MESSENGER_CALLBACK_INDEX) {
+                    m_handle_status(m, env, events, fc_ev.id, fc_ev.status);
+                } else if (fc_ev.cb_index == GROUPCHAT_CALLBACK_INDEX) {
+                    struct Group_Chats *g_c = TOX_TAKE(m->conferences_object);
+                    if (g_c != nullptr) {
+                        group_handle_status(g_c, m, env, events, fc_ev.id, fc_ev.status);
+                        m_put_conferences(m, env, g_c);
+                    }
+                }
+                break;
+            }
+
+            case FRIEND_CONN_EVENT_DATA: {
+                if (fc_ev.length <= sizeof(fc_ev.data)) {
+                    if (fc_ev.cb_index == MESSENGER_CALLBACK_INDEX) {
+                        m_handle_packet(m, env, ev, events, fc_ev.id, fc_ev.data, fc_ev.length);
+                    } else if (fc_ev.cb_index == GROUPCHAT_CALLBACK_INDEX) {
+                        struct Group_Chats *g_c = TOX_TAKE(m->conferences_object);
+                        if (g_c != nullptr) {
+                            group_handle_packet(g_c, m, env, events, fc_ev.id, fc_ev.data, fc_ev.length);
+                            m_put_conferences(m, env, g_c);
+                        }
+                    }
+                }
+                break;
+            }
+
+            case FRIEND_CONN_EVENT_LOSSY_DATA: {
+                if (fc_ev.length <= sizeof(fc_ev.data)) {
+                    if (fc_ev.cb_index == MESSENGER_CALLBACK_INDEX) {
+                        m_handle_lossy_packet(m, events, fc_ev.id, fc_ev.data, fc_ev.length);
+                    } else if (fc_ev.cb_index == GROUPCHAT_CALLBACK_INDEX) {
+                        struct Group_Chats *g_c = TOX_TAKE(m->conferences_object);
+                        if (g_c != nullptr) {
+                            group_handle_lossy_packet(g_c, m, env, events, fc_ev.id, fc_ev.data, fc_ev.length);
+                            m_put_conferences(m, env, g_c);
+                        }
+                    }
+                }
+                break;
+            }
+
+            case FRIEND_CONN_EVENT_FRIEND_REQUEST: {
+                if (fc_ev.length <= sizeof(fc_ev.data)) {
+                    handle_incoming_friend_request(m, events, fc_ev.source_pubkey, fc_ev.data, fc_ev.length);
+                }
+                break;
+            }
+
+            case FRIEND_CONN_EVENT_NONE:
+                break;
+        }
+    }
+}
+
+static void drain_all_events(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                             Ev *_Nonnull ev, Tox_Events_State *_Nullable events)
+{
+    drain_net_crypto_events(m, env, ev);
+    drain_onion_client_events(m, env, ev, events);
+    drain_friend_conn_events(m, env, ev, events);
+}
+
+static void dispatch_udp_packet(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                Ev *_Nonnull ev, Tox_Events_State *_Nullable events,
+                                const IP_Port *_Nonnull source,
+                                const uint8_t *_Nonnull TOX_COUNTED_BY(length) packet, uint16_t length)
+{
+    if (length == 0 || m->net == nullptr) {
+        return;
+    }
+
+    switch (packet[0]) {
+        case NET_PACKET_PING_REQUEST: {
+            if (m->dht != nullptr) {
+                dht_handle_ping_request(m->dht, env->log, env->mono_time, m->net, source, packet, length);
+            }
+            break;
+        }
+
+        case NET_PACKET_PING_RESPONSE: {
+            if (m->dht != nullptr) {
+                DHT_Found_Ip_List found = {0};
+                dht_handle_ping_response(m->dht, env->log, env->mono_time, m->net, source, packet, length, &found);
+                dispatch_dht_found_ips(m, env, ev, &found);
+            }
+            break;
+        }
+
+        case NET_PACKET_NODES_REQUEST: {
+            if (m->dht != nullptr) {
+                dht_handle_nodes_request(m->dht, env->log, env->mono_time, m->net, source, packet, length);
+            }
+            break;
+        }
+
+        case NET_PACKET_NODES_RESPONSE: {
+            if (m->dht != nullptr) {
+                Node_format out_nodes[MAX_SENT_NODES] = {0};
+                uint32_t out_num_nodes = 0;
+                DHT_Found_Ip_List found = {0};
+                const int ret = dht_handle_nodes_response(m->dht, env->log, env->mono_time, m->net, source,
+                                packet, length, out_nodes, &out_num_nodes, &found);
+                dispatch_dht_found_ips(m, env, ev, &found);
+
+                if (ret == 0 && events != nullptr) {
+                    for (uint32_t i = 0; i < out_num_nodes && i < MAX_SENT_NODES; ++i) {
+                        char ip_str[IP_NTOA_LEN] = {0};
+                        const uint16_t ip_len = net_ip_ntoa(&out_nodes[i].ip_port.ip, ip_str, nullptr);
+                        tox_events_handle_dht_nodes_response(out_nodes[i].public_key, ip_str, ip_len,
+                                                             net_ntohs(out_nodes[i].ip_port.port), events);
+                    }
+                }
+            }
+            break;
+        }
+
+        case NET_PACKET_COOKIE_REQUEST: {
+            if (m->net_crypto != nullptr && m->dht != nullptr) {
+                net_crypto_handle_cookie_request(m->net_crypto, env->log, env->mono_time, m->dht,
+                                                 m->net, source, packet, length);
+            }
+            break;
+        }
+
+        case NET_PACKET_COOKIE_RESPONSE:
+        case NET_PACKET_CRYPTO_HS:
+        case NET_PACKET_CRYPTO_DATA:
+        case NET_PACKET_CRYPTO_NOISE_HS: {
+            if (m->net_crypto != nullptr) {
+                net_crypto_handle_udp_packet(m->net_crypto, env->log, env->mono_time, m->net, source, packet, length);
+            }
+            break;
+        }
+
+        case NET_PACKET_CRYPTO: {
+            if (m->dht != nullptr) {
+                DHT_Crypto_Packet crypto_pkt = {0};
+                dht_handle_crypto_packet(m->dht, env->log, env->mono_time, m->net, source, packet, length, &crypto_pkt);
+                if (crypto_pkt.has_packet && crypto_pkt.request_id == CRYPTO_PACKET_DHTPK
+                        && crypto_pkt.length <= sizeof(crypto_pkt.data)
+                        && m->onion_c != nullptr && m->net_crypto != nullptr) {
+                    onion_client_handle_dht_dhtpk(m->onion_c, env->log, env->mono_time, m->dht, m->net_crypto,
+                                                  m->net, &crypto_pkt.source, crypto_pkt.source_pubkey,
+                                                  crypto_pkt.data, crypto_pkt.length);
+                }
+            }
+            break;
+        }
+
+        case NET_PACKET_LAN_DISCOVERY: {
+            if (m->dht != nullptr) {
+                dht_handle_lan_discovery(m->dht, env->log, env->mono_time, m->net, source, packet, length);
+            }
+            break;
+        }
+
+        case NET_PACKET_GC_HANDSHAKE:
+        case NET_PACKET_GC_LOSSLESS:
+        case NET_PACKET_GC_LOSSY: {
+            GC_Session *gh = TOX_TAKE(m->group_handler);
+            if (gh != nullptr) {
+                gc_handle_udp_packet(gh, m, env, ev, events, source, packet, length);
+                m_put_group_handler(m, env, ev, gh);
+            }
+            break;
+        }
+
+        case NET_PACKET_ONION_SEND_INITIAL: {
+            if (m->onion != nullptr) {
+                onion_handle_send_initial(m->onion, env->log, env->mono_time, m->net, source, packet, length);
+            }
+            break;
+        }
+
+        case NET_PACKET_ONION_SEND_1: {
+            if (m->onion != nullptr) {
+                onion_handle_send_1(m->onion, env->log, env->mono_time, m->net, source, packet, length);
+            }
+            break;
+        }
+
+        case NET_PACKET_ONION_SEND_2: {
+            if (m->onion != nullptr) {
+                onion_handle_send_2(m->onion, env->log, env->mono_time, m->net, source, packet, length);
+            }
+            break;
+        }
+
+        case NET_PACKET_ANNOUNCE_REQUEST_OLD: {
+            if (m->onion_a != nullptr && m->dht != nullptr) {
+                onion_announce_handle_announce_request_old(m->onion_a, env->log, env->mono_time, m->dht,
+                        m->net, source, packet, length);
+            }
+            break;
+        }
+
+        case NET_PACKET_ANNOUNCE_RESPONSE_OLD: {
+            if (m->onion_c != nullptr && m->dht != nullptr && m->net_crypto != nullptr) {
+                onion_client_handle_announce_response_old(m->onion_c, env->log, env->mono_time, m->dht,
+                        m->net_crypto, m->net, source, packet, length);
+            }
+            break;
+        }
+
+        case NET_PACKET_ONION_DATA_REQUEST: {
+            if (m->onion_a != nullptr) {
+                onion_announce_handle_data_request(m->onion_a, env->log, env->mono_time, m->net,
+                                                   source, packet, length);
+            }
+            break;
+        }
+
+        case NET_PACKET_ONION_DATA_RESPONSE: {
+            if (m->onion_c != nullptr && m->dht != nullptr && m->net_crypto != nullptr) {
+                onion_client_handle_data_response(m->onion_c, env->log, env->mono_time, m->dht,
+                                                  m->net_crypto, m->net, source, packet, length);
+            }
+            break;
+        }
+
+        case NET_PACKET_ANNOUNCE_REQUEST: {
+            if (m->onion_a != nullptr && m->dht != nullptr) {
+                if (m->group_announce != nullptr) {
+                    Onion_Announce_Pending pending = {0};
+                    onion_announce_handle_announce_request(m->onion_a, env->log, env->mono_time, m->dht,
+                                                           m->net, source, packet, length, &pending);
+                    if (pending.active) {
+                        gca_onion_finish_announce(m->group_announce, m->onion_a, env->log, m->mem,
+                                                  env->mono_time, m->net, source, &pending);
+                    }
+                    crypto_memzero(pending.shared_key, sizeof(pending.shared_key));
+                } else {
+                    onion_announce_handle_announce_request(m->onion_a, env->log, env->mono_time, m->dht,
+                                                           m->net, source, packet, length, nullptr);
+                }
+            }
+            break;
+        }
+
+        case NET_PACKET_ANNOUNCE_RESPONSE: {
+            if (m->onion_c != nullptr && m->dht != nullptr && m->net_crypto != nullptr) {
+                onion_client_handle_announce_response(m->onion_c, env->log, env->mono_time, m->dht,
+                                                      m->net_crypto, m->net, source, packet, length);
+            }
+            break;
+        }
+
+        case NET_PACKET_ONION_RECV_3: {
+            if (m->onion != nullptr) {
+                onion_handle_recv_3(m->onion, env->log, m->net, source, packet, length);
+            }
+            break;
+        }
+
+        case NET_PACKET_ONION_RECV_2: {
+            if (m->onion != nullptr) {
+                onion_handle_recv_2(m->onion, env->log, m->net, source, packet, length);
+            }
+            break;
+        }
+
+        case NET_PACKET_ONION_RECV_1: {
+            if (m->onion != nullptr) {
+                Onion_Recv1_Tcp out_tcp = {0};
+                onion_handle_recv_1(m->onion, env->log, m->net, source, packet, length, &out_tcp);
+                if (out_tcp.is_tcp && m->tcp_server != nullptr && out_tcp.data_len <= sizeof(out_tcp.data)) {
+                    tcp_server_handle_onion_recv_1(m->tcp_server, env->log, &out_tcp.dest,
+                                                   out_tcp.data, out_tcp.data_len);
+                }
+            }
+            break;
+        }
+
+        case NET_PACKET_FORWARD_REQUEST: {
+            if (m->forwarding != nullptr && m->dht != nullptr) {
+                forwarding_handle_forward_request(m->forwarding, env->log, env->mono_time, m->dht,
+                                                  m->net, source, packet, length);
+            }
+            break;
+        }
+
+        case NET_PACKET_FORWARDING: {
+            if (m->forwarding != nullptr && m->dht != nullptr) {
+                Forwarding_Event fwd_ev = {0};
+                forwarding_handle_forwarding(m->forwarding, env->log, env->mono_time, m->dht,
+                                             m->net, source, packet, length, &fwd_ev);
+                if (fwd_ev.type == FORWARDING_EVENT_REQUEST && m->announce != nullptr) {
+                    if ((uint32_t)fwd_ev.sendback_offset + fwd_ev.sendback_length <= length
+                            && (uint32_t)fwd_ev.data_offset + fwd_ev.data_length <= length) {
+                        announce_handle_forwarded_request(m->announce, env->log, env->mono_time, m->dht, m->net,
+                                                          &fwd_ev.forwarder,
+                                                          packet + fwd_ev.sendback_offset, fwd_ev.sendback_length,
+                                                          packet + fwd_ev.data_offset, fwd_ev.data_length);
+                    }
+                }
+            }
+            break;
+        }
+
+        case NET_PACKET_FORWARD_REPLY: {
+            if (m->forwarding != nullptr) {
+                Forwarding_Event fwd_ev = {0};
+                forwarding_handle_forward_reply(m->forwarding, env->log, env->mono_time, m->net,
+                                                source, packet, length, &fwd_ev);
+                if (fwd_ev.type == FORWARDING_EVENT_TCP_REPLY && m->tcp_server != nullptr) {
+                    if ((uint32_t)fwd_ev.sendback_offset + fwd_ev.sendback_length <= length
+                            && (uint32_t)fwd_ev.data_offset + fwd_ev.data_length <= length) {
+                        tcp_server_handle_forward_reply(m->tcp_server, env->log,
+                                                        packet + fwd_ev.sendback_offset, fwd_ev.sendback_length,
+                                                        packet + fwd_ev.data_offset, fwd_ev.data_length);
+                    }
+                }
+            }
+            break;
+        }
+
+        case NET_PACKET_DATA_SEARCH_REQUEST:
+        case NET_PACKET_DATA_RETRIEVE_REQUEST:
+        case NET_PACKET_STORE_ANNOUNCE_REQUEST: {
+            if (m->announce != nullptr && m->dht != nullptr) {
+                announce_handle_dht_request(m->announce, env->log, env->mono_time, m->dht,
+                                            m->net, source, packet, length);
+            }
+            break;
+        }
+
+#ifdef CHECK_ANNOUNCE_NODE
+        case NET_PACKET_DATA_SEARCH_RESPONSE: {
+            if (m->dht != nullptr) {
+                dht_handle_data_search_response(m->dht, env->log, env->mono_time, source, packet, length);
+            }
+            break;
+        }
+#endif
+
+        default:
+            break;
+    }
+}
+
+#define MESSENGER_EV_BATCH 64U
+
+void messenger_poll_ev(Messenger *m, const Messenger_Env *env, Ev *ev, int32_t timeout_ms)
+{
+    Ev_Ready ready[MESSENGER_EV_BATCH] = {0};
+    const int32_t n_ready = ev_poll(ev, env->log, ready, MESSENGER_EV_BATCH, timeout_ms);
+
+    for (int32_t i = 0; i < n_ready && (uint32_t)i < MESSENGER_EV_BATCH; ++i) {
+        switch (ready[i].tag) {
+            case EV_TAG_TCP_SERVER: {
+                if (m->tcp_server != nullptr) {
+                    tcp_server_handle_event(m->tcp_server, env->log, env->mono_time, ev,
+                                            m->net, m->onion, m->forwarding,
+                                            ready[i].key, ready[i].events);
+                }
+                break;
+            }
+
+            case EV_TAG_TCP_CLIENT: {
+                if ((ready[i].events & EV_ERROR) != 0 && m->net_crypto != nullptr) {
+                    TCP_Connections *tcp_c = nc_get_tcp_c(m->net_crypto);
+                    if (tcp_c != nullptr) {
+                        tcp_connections_handle_ev_error(tcp_c, ev, env->log, ready[i].owner_id);
+                    }
+                }
+                break;
+            }
+
+            case EV_TAG_UDP:
+            case EV_TAG_NONE:
+                break;
         }
     }
 }
 
 /** @brief The main loop that needs to be run at least 20 times per second. */
-void do_messenger(Messenger *m, void *userdata)
+void do_messenger(Messenger *m, const Messenger_Env *env, Ev *ev, Tox_Events_State *events)
 {
     // Add the TCP relays, but only if this is the first time calling do_messenger
     if (!m->has_added_relays) {
         m->has_added_relays = true;
 
-        for (uint16_t i = 0; i < m->num_loaded_relays; ++i) {
-            add_tcp_relay(m->net_crypto, &m->loaded_relays[i].ip_port, m->loaded_relays[i].public_key);
-        }
+        if (m->net_crypto != nullptr) {
+            for (uint16_t i = 0; i < m->num_loaded_relays && i < NUM_SAVED_TCP_RELAYS; ++i) {
+                add_tcp_relay(m->net_crypto, env->log, env->mono_time, ev,
+                              &m->loaded_relays[i].ip_port, m->loaded_relays[i].public_key);
+            }
 
-        m->num_loaded_relays = 0;
+            m->num_loaded_relays = 0;
 
-        if (m->tcp_server != nullptr) {
-            /* Add self tcp server. */
-            IP_Port local_ip_port;
-            local_ip_port.port = net_htons(m->options.tcp_server_port);
-            local_ip_port.ip.type = IP_TYPE_V4;
-            local_ip_port.ip.value.v4 = get_ip4_loopback();
-            add_tcp_relay(m->net_crypto, &local_ip_port, tcp_server_public_key(m->tcp_server));
+            if (m->tcp_server != nullptr) {
+                /* Add self tcp server. */
+                IP local_ip = {IP_TYPE_V4, {.v4 = get_ip4_loopback()}};
+                IP_Port local_ip_port = {local_ip, net_htons(m->options.tcp_server_port)};
+                add_tcp_relay(m->net_crypto, env->log, env->mono_time, ev,
+                              &local_ip_port, tcp_server_public_key(m->tcp_server));
+            }
         }
     }
 
-    if (!m->options.udp_disabled) {
-        networking_poll(m->net, userdata);
-        do_dht(m->dht);
+    messenger_poll_ev(m, env, ev, 0);
+
+    if (!m->options.udp_disabled && m->net != nullptr) {
+        IP_Port source = {0};
+        uint8_t packet[MAX_UDP_PACKET_SIZE] = {0};
+        int len = 0;
+
+        while ((len = networking_recv_packet(m->net, env->log, ev, &source, packet, (uint16_t)sizeof(packet))) >= 0) {
+            if (len < 1 || (uint32_t)len > sizeof(packet)) {
+                continue;
+            }
+            dispatch_udp_packet(m, env, ev, events, &source, packet, (uint16_t)len);
+            drain_all_events(m, env, ev, events);
+        }
+
+        if (m->dht != nullptr) {
+            do_dht(m->dht, env->log, env->mono_time, m->net);
+        }
     }
 
     if (m->tcp_server != nullptr) {
-        do_tcp_server(m->tcp_server);
+        do_tcp_server(m->tcp_server, env->log, env->mono_time, ev);
     }
 
-    do_net_crypto(m->net_crypto, userdata);
-    do_onion_client(m->onion_c);
-    do_friend_connections(m->fr_c, userdata);
-    do_friends(m, userdata);
-    do_gc(m->group_handler, userdata);
-    do_gca(m->mono_time, m->group_announce);
-    do_gc_onion_friends(m);
-    m_connection_status_callback(m, userdata);
+    if (m->net_crypto != nullptr && m->dht != nullptr && m->net != nullptr) {
+        do_net_crypto(m->net_crypto, env->log, env->mono_time, ev, m->dht, m->net);
+        drain_all_events(m, env, ev, events);
+    }
 
-    if (mono_time_get(m->mono_time) > m->lastdump + DUMPING_CLIENTS_FRIENDS_EVERY_N_SECONDS) {
-        m->lastdump = mono_time_get(m->mono_time);
-        uint32_t last_pinged;
+    if (m->onion_c != nullptr && m->dht != nullptr && m->net_crypto != nullptr && m->net != nullptr) {
+        do_onion_client(m->onion_c, env->log, env->mono_time, m->dht, m->net_crypto, m->net);
+        drain_all_events(m, env, ev, events);
+    }
+
+    if (m->fr_c != nullptr && m->dht != nullptr && m->net_crypto != nullptr && m->onion_c != nullptr && m->net != nullptr) {
+        do_friend_connections(m->fr_c, env->log, env->mono_time, ev, m->dht, m->net_crypto, m->onion_c, m->net);
+        drain_all_events(m, env, ev, events);
+    }
+
+    do_friends(m, env, events);
+
+    struct Group_Chats *g_c = TOX_TAKE(m->conferences_object);
+    if (g_c != nullptr) {
+        do_groupchats(g_c, m, env, events);
+        m_put_conferences(m, env, g_c);
+    }
+
+    GC_Session *gh = TOX_TAKE(m->group_handler);
+    if (gh != nullptr) {
+        do_gc(gh, m, env, ev, events);
+        m_put_group_handler(m, env, ev, gh);
+    }
+
+    if (m->group_announce != nullptr) {
+        do_gca(env->mono_time, m->group_announce);
+    }
+
+    do_gc_onion_friends(m, env, ev);
+    m_connection_status_callback(m, env, ev, events);
+    drain_all_events(m, env, ev, events);
+
+    if (m->dht != nullptr && mono_time_get(env->mono_time) > m->lastdump + DUMPING_CLIENTS_FRIENDS_EVERY_N_SECONDS) {
+        m->lastdump = mono_time_get(env->mono_time);
 
         for (uint32_t client = 0; client < LCLIENT_LIST; ++client) {
             const Client_data *cptr = dht_get_close_client(m->dht, client);
-            const IPPTsPng *const assocs[] = { &cptr->assoc4, &cptr->assoc6, nullptr };
 
-            for (const IPPTsPng * const *it = assocs; *it != nullptr; ++it) {
-                const IPPTsPng *const assoc = *it;
+            for (uint32_t a = 0; a < 2U; ++a) {
+                const IPPTsPng *const assoc = (a == 0) ? &cptr->assoc4 : &cptr->assoc6;
 
                 if (ip_isset(&assoc->ip_port.ip)) {
-                    last_pinged = m->lastdump - assoc->last_pinged;
+                    uint64_t last_pinged = m->lastdump - assoc->last_pinged;
 
-                    if (last_pinged > 999) {
-                        last_pinged = 999;
+                    if (last_pinged > 999U) {
+                        last_pinged = 999U;
                     }
 
-                    Ip_Ntoa ip_str;
-                    char id_str[TOX_BYTES_TO_STRING_BUF_SIZE];
+                    char ip_str[IP_NTOA_LEN] = {0};
+                    net_ip_ntoa(&assoc->ip_port.ip, ip_str, nullptr);
+                    char id_str[TOX_BYTES_TO_STRING_BUF_SIZE] = {0};
                     bytes_to_string(cptr->public_key, CRYPTO_PUBLIC_KEY_SIZE, id_str, sizeof(id_str));
-                    LOGGER_TRACE(m->log, "C[%2u] %s:%u [%3u] %s",
-                                 client, net_ip_ntoa(&assoc->ip_port.ip, &ip_str),
-                                 net_ntohs(assoc->ip_port.port), last_pinged,
+                    LOGGER_TRACE(env->log, "C[%2u] %s:%u [%3u] %s",
+                                 client, ip_str,
+                                 (unsigned int)net_ntohs(assoc->ip_port.port), (unsigned int)last_pinged,
                                  id_str);
                 }
             }
         }
 
         /* dht contains additional "friends" (requests) */
-        if (m->num_friends != dht_get_num_friends(m->dht)) {
-            LOGGER_TRACE(m->log, "Friend num in DHT %u != friend num in msger %u", dht_get_num_friends(m->dht), m->num_friends);
+        const uint16_t dht_friends = dht_get_num_friends(m->dht);
+        if (m->num_friends != dht_friends) {
+            LOGGER_TRACE(env->log, "Friend num in DHT %u != friend num in msger %u",
+                         (unsigned int)dht_friends, m->num_friends);
         }
 
-        for (uint32_t friend_idx = 0; friend_idx < dht_get_num_friends(m->dht); ++friend_idx) {
+        for (uint32_t friend_idx = 0; friend_idx < dht_friends; ++friend_idx) {
             const DHT_Friend *const dhtfptr = dht_get_friend(m->dht, friend_idx);
+            if (dhtfptr == nullptr) {
+                continue;
+            }
+
             const int32_t friend_number = getfriend_id(m, dht_friend_public_key(dhtfptr));
-            char friend_id_str[TOX_BYTES_TO_STRING_BUF_SIZE];
+            char friend_id_str[TOX_BYTES_TO_STRING_BUF_SIZE] = {0};
             bytes_to_string(dht_friend_public_key(dhtfptr), CRYPTO_PUBLIC_KEY_SIZE, friend_id_str, sizeof(friend_id_str));
 
-            if (friend_number >= 0) {
-                const Friend *const msgfptr = &m->friends[friend_number];
-                LOGGER_TRACE(m->log, "F[%2d:%2u] <%.*s> %s",
-                             friend_number, friend_idx, msgfptr->name_length, msgfptr->name,
-                             friend_id_str);
+            const Friend *const msgfptr = get_friend_const(m, friend_number);
+            if (msgfptr != nullptr) {
+                char name_str[MAX_NAME_LENGTH + 1U] = {0};
+                const uint16_t nlen = msgfptr->name_length <= MAX_NAME_LENGTH ? msgfptr->name_length : MAX_NAME_LENGTH;
+                if (nlen > 0) {
+                    memcpy(name_str, msgfptr->name, nlen);
+                }
+                name_str[nlen] = '\0';
+                LOGGER_TRACE(env->log, "F[%2d:%2u] <%s> %s",
+                             friend_number, friend_idx, name_str, friend_id_str);
             } else {
-                LOGGER_TRACE(m->log, "F[--:%2u] %s", friend_idx,
-                             friend_id_str);
+                LOGGER_TRACE(env->log, "F[--:%2u] %s", friend_idx, friend_id_str);
             }
 
             for (uint32_t client = 0; client < MAX_FRIEND_CLIENTS; ++client) {
                 const Client_data *cptr = dht_friend_client(dhtfptr, client);
-                const IPPTsPng *const assocs[] = {&cptr->assoc4, &cptr->assoc6};
 
-                for (size_t a = 0; a < sizeof(assocs) / sizeof(assocs[0]); ++a) {
-                    const IPPTsPng *const assoc = assocs[a];
+                for (uint32_t a = 0; a < 2U; ++a) {
+                    const IPPTsPng *const assoc = (a == 0) ? &cptr->assoc4 : &cptr->assoc6;
 
                     if (ip_isset(&assoc->ip_port.ip)) {
-                        last_pinged = m->lastdump - assoc->last_pinged;
+                        uint64_t last_pinged = m->lastdump - assoc->last_pinged;
 
-                        if (last_pinged > 999) {
-                            last_pinged = 999;
+                        if (last_pinged > 999U) {
+                            last_pinged = 999U;
                         }
 
-                        Ip_Ntoa ip_str;
-                        char id_str[TOX_BYTES_TO_STRING_BUF_SIZE];
+                        char ip_str[IP_NTOA_LEN] = {0};
+                        net_ip_ntoa(&assoc->ip_port.ip, ip_str, nullptr);
+                        char id_str[TOX_BYTES_TO_STRING_BUF_SIZE] = {0};
                         bytes_to_string(cptr->public_key, CRYPTO_PUBLIC_KEY_SIZE, id_str, sizeof(id_str));
-                        LOGGER_TRACE(m->log, "F[%2u] => C[%2u] %s:%u [%3u] %s",
-                                     friend_idx, client, net_ip_ntoa(&assoc->ip_port.ip, &ip_str),
-                                     net_ntohs(assoc->ip_port.port), last_pinged,
+                        LOGGER_TRACE(env->log, "F[%2u] => C[%2u] %s:%u [%3u] %s",
+                                     friend_idx, client, ip_str,
+                                     (unsigned int)net_ntohs(assoc->ip_port.port), (unsigned int)last_pinged,
                                      id_str);
                     }
                 }
@@ -2734,8 +3884,8 @@ void do_messenger(Messenger *m, void *userdata)
 
 /** new messenger format for load/save, more robust and forward compatible */
 
-#define SAVED_FRIEND_REQUEST_SIZE 1024
-#define NUM_SAVED_PATH_NODES 8
+#define SAVED_FRIEND_REQUEST_SIZE 1024U
+#define NUM_SAVED_PATH_NODES 8U
 
 struct Saved_Friend {
     uint8_t status;
@@ -2751,127 +3901,114 @@ struct Saved_Friend {
     uint8_t last_seen_time[sizeof(uint64_t)];
 };
 
+#define SAVED_FRIEND_SERIALIZED_SIZE ( \
+    1U + CRYPTO_PUBLIC_KEY_SIZE + SAVED_FRIEND_REQUEST_SIZE + 1U + (uint32_t)sizeof(uint16_t) + \
+    MAX_NAME_LENGTH + (uint32_t)sizeof(uint16_t) + MAX_STATUSMESSAGE_LENGTH + 1U + (uint32_t)sizeof(uint16_t) + \
+    1U + 3U + (uint32_t)sizeof(uint32_t) + (uint32_t)sizeof(uint64_t))
+
 static uint32_t friend_size(void)
 {
-    uint32_t data = 0;
-    const struct Saved_Friend *const temp = nullptr;
-
-#define VALUE_MEMBER(data, name) \
-    do {                         \
-        data += sizeof(name);    \
-    } while (0)
-#define ARRAY_MEMBER(data, name) \
-    do {                         \
-        data += sizeof(name);    \
-    } while (0)
-#define U16_MEMBER(data, name) \
-    do {                       \
-        data += sizeof(name);  \
-    } while (0)
-
-    // Exactly the same in friend_load, friend_save, and friend_size
-    VALUE_MEMBER(data, temp->status);
-    ARRAY_MEMBER(data, temp->real_pk);
-    ARRAY_MEMBER(data, temp->info);
-    ++data; // padding
-    U16_MEMBER(data, temp->info_size);
-    ARRAY_MEMBER(data, temp->name);
-    U16_MEMBER(data, temp->name_length);
-    ARRAY_MEMBER(data, temp->statusmessage);
-    ++data; // padding
-    U16_MEMBER(data, temp->statusmessage_length);
-    VALUE_MEMBER(data, temp->userstatus);
-    data += 3; // padding
-    VALUE_MEMBER(data, temp->friendrequest_nospam);
-    ARRAY_MEMBER(data, temp->last_seen_time);
-
-#undef VALUE_MEMBER
-#undef ARRAY_MEMBER
-#undef U16_MEMBER
-
-    return data;
+    return SAVED_FRIEND_SERIALIZED_SIZE;
 }
 
-static uint8_t *_Nonnull friend_save(const struct Saved_Friend *_Nonnull temp, uint8_t *_Nonnull data)
+static uint32_t friend_save(const struct Saved_Friend *_Nonnull temp,
+                            uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint32_t length)
 {
-#define VALUE_MEMBER(data, name)           \
-    do {                                   \
-        memcpy(data, &name, sizeof(name)); \
-        data += sizeof(name);              \
-    } while (0)
+    if (length < SAVED_FRIEND_SERIALIZED_SIZE) {
+        return 0;
+    }
 
-#define ARRAY_MEMBER(data, name)          \
-    do {                                  \
-        memcpy(data, name, sizeof(name)); \
-        data += sizeof(name);             \
-    } while (0)
+    uint32_t pos = 0;
 
-#define U16_MEMBER(data, name)            \
-    do {                                  \
-        data += net_pack_u16(data, name); \
-    } while (0)
+    data[pos] = temp->status;
+    pos += 1U;
 
-    // Exactly the same in friend_load, friend_save, and friend_size
-    VALUE_MEMBER(data, temp->status);
-    ARRAY_MEMBER(data, temp->real_pk);
-    ARRAY_MEMBER(data, temp->info);
-    ++data; // padding
-    U16_MEMBER(data, temp->info_size);
-    ARRAY_MEMBER(data, temp->name);
-    U16_MEMBER(data, temp->name_length);
-    ARRAY_MEMBER(data, temp->statusmessage);
-    ++data; // padding
-    U16_MEMBER(data, temp->statusmessage_length);
-    VALUE_MEMBER(data, temp->userstatus);
-    data += 3; // padding
-    VALUE_MEMBER(data, temp->friendrequest_nospam);
-    ARRAY_MEMBER(data, temp->last_seen_time);
+    memcpy(data + pos, temp->real_pk, CRYPTO_PUBLIC_KEY_SIZE);
+    pos += CRYPTO_PUBLIC_KEY_SIZE;
 
-#undef VALUE_MEMBER
-#undef ARRAY_MEMBER
-#undef U16_MEMBER
+    memcpy(data + pos, temp->info, SAVED_FRIEND_REQUEST_SIZE);
+    pos += SAVED_FRIEND_REQUEST_SIZE;
 
-    return data;
+    data[pos] = 0; // padding
+    pos += 1U;
+
+    pos += (uint32_t)net_pack_u16(data + pos, temp->info_size);
+
+    memcpy(data + pos, temp->name, MAX_NAME_LENGTH);
+    pos += MAX_NAME_LENGTH;
+
+    pos += (uint32_t)net_pack_u16(data + pos, temp->name_length);
+
+    memcpy(data + pos, temp->statusmessage, MAX_STATUSMESSAGE_LENGTH);
+    pos += MAX_STATUSMESSAGE_LENGTH;
+
+    data[pos] = 0; // padding
+    pos += 1U;
+
+    pos += (uint32_t)net_pack_u16(data + pos, temp->statusmessage_length);
+
+    data[pos] = temp->userstatus;
+    pos += 1U;
+
+    data[pos] = 0;
+    data[pos + 1U] = 0;
+    data[pos + 2U] = 0;
+    pos += 3U; // padding
+
+    memcpy(data + pos, &temp->friendrequest_nospam, sizeof(temp->friendrequest_nospam));
+    pos += (uint32_t)sizeof(temp->friendrequest_nospam);
+
+    memcpy(data + pos, temp->last_seen_time, sizeof(temp->last_seen_time));
+    pos += (uint32_t)sizeof(temp->last_seen_time);
+
+    assert(pos == SAVED_FRIEND_SERIALIZED_SIZE);
+    return pos;
 }
 
-static const uint8_t *_Nonnull friend_load(struct Saved_Friend *_Nonnull temp, const uint8_t *_Nonnull data)
+static uint32_t friend_load(struct Saved_Friend *_Nonnull temp,
+                            const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint32_t length)
 {
-#define VALUE_MEMBER(data, name)           \
-    do {                                   \
-        memcpy(&name, data, sizeof(name)); \
-        data += sizeof(name);              \
-    } while (0)
+    if (length < SAVED_FRIEND_SERIALIZED_SIZE) {
+        return 0;
+    }
 
-#define ARRAY_MEMBER(data, name)          \
-    do {                                  \
-        memcpy(name, data, sizeof(name)); \
-        data += sizeof(name);             \
-    } while (0)
+    uint32_t pos = 0;
 
-#define U16_MEMBER(data, name)               \
-    do {                                     \
-        data += net_unpack_u16(data, &name); \
-    } while (0)
+    temp->status = data[pos];
+    pos += 1U;
 
-    // Exactly the same in friend_load, friend_save, and friend_size
-    VALUE_MEMBER(data, temp->status);
-    ARRAY_MEMBER(data, temp->real_pk);
-    ARRAY_MEMBER(data, temp->info);
-    ++data; // padding
-    U16_MEMBER(data, temp->info_size);
-    ARRAY_MEMBER(data, temp->name);
-    U16_MEMBER(data, temp->name_length);
-    ARRAY_MEMBER(data, temp->statusmessage);
-    ++data; // padding
-    U16_MEMBER(data, temp->statusmessage_length);
-    VALUE_MEMBER(data, temp->userstatus);
-    data += 3; // padding
-    VALUE_MEMBER(data, temp->friendrequest_nospam);
-    ARRAY_MEMBER(data, temp->last_seen_time);
+    memcpy(temp->real_pk, data + pos, CRYPTO_PUBLIC_KEY_SIZE);
+    pos += CRYPTO_PUBLIC_KEY_SIZE;
 
-#undef VALUE_MEMBER
-#undef ARRAY_MEMBER
-#undef U16_MEMBER
+    memcpy(temp->info, data + pos, SAVED_FRIEND_REQUEST_SIZE);
+    pos += SAVED_FRIEND_REQUEST_SIZE;
+
+    pos += 1U; // padding
+
+    pos += (uint32_t)net_unpack_u16(data + pos, &temp->info_size);
+
+    memcpy(temp->name, data + pos, MAX_NAME_LENGTH);
+    pos += MAX_NAME_LENGTH;
+
+    pos += (uint32_t)net_unpack_u16(data + pos, &temp->name_length);
+
+    memcpy(temp->statusmessage, data + pos, MAX_STATUSMESSAGE_LENGTH);
+    pos += MAX_STATUSMESSAGE_LENGTH;
+
+    pos += 1U; // padding
+
+    pos += (uint32_t)net_unpack_u16(data + pos, &temp->statusmessage_length);
+
+    temp->userstatus = data[pos];
+    pos += 1U;
+
+    pos += 3U; // padding
+
+    memcpy(&temp->friendrequest_nospam, data + pos, sizeof(temp->friendrequest_nospam));
+    pos += (uint32_t)sizeof(temp->friendrequest_nospam);
+
+    memcpy(temp->last_seen_time, data + pos, sizeof(temp->last_seen_time));
+    pos += (uint32_t)sizeof(temp->last_seen_time);
 
     // A length longer than what it measures is taken as none.
     if (temp->info_size > sizeof(temp->info)) {
@@ -2886,242 +4023,206 @@ static const uint8_t *_Nonnull friend_load(struct Saved_Friend *_Nonnull temp, c
         temp->statusmessage_length = 0;
     }
 
-    return data;
-}
-
-static uint32_t m_state_plugins_size(const Messenger *_Nonnull m)
-{
-    const uint32_t size32 = sizeof(uint32_t);
-    const uint32_t sizesubhead = size32 * 2;
-
-    uint32_t size = 0;
-
-    for (uint8_t i = 0; i < m->options.state_plugins_count; ++i) {
-        const Messenger_State_Plugin *const plugin = &m->options.state_plugins[i];
-        size += sizesubhead + plugin->size(m);
-    }
-
-    return size;
-}
-
-/** @brief Registers a state plugin for saving, loading, and getting the size of a section of the save.
- *
- * @retval true on success
- * @retval false on error
- */
-bool m_register_state_plugin(Messenger *m, State_Type type, m_state_size_cb *size_callback,
-                             m_state_load_cb *load_callback,
-                             m_state_save_cb *save_callback)
-{
-    if (m->options.state_plugins_count == UINT8_MAX) {
-        return false;
-    }
-
-    const uint8_t index = m->options.state_plugins_count;
-    Messenger_State_Plugin *temp = (Messenger_State_Plugin *)mem_vrealloc(
-                                       m->mem, m->options.state_plugins, index + 1, sizeof(Messenger_State_Plugin));
-
-    if (temp == nullptr) {
-        return false;
-    }
-
-    m->options.state_plugins = temp;
-    ++m->options.state_plugins_count;
-
-    m->options.state_plugins[index].type = type;
-    m->options.state_plugins[index].size = size_callback;
-    m->options.state_plugins[index].load = load_callback;
-    m->options.state_plugins[index].save = save_callback;
-
-    return true;
-}
-
-/** return size of the messenger data (for saving). */
-uint32_t messenger_size(const Messenger *m)
-{
-    return m_state_plugins_size(m);
-}
-
-/** @brief Save the messenger in data, which has length bytes of room (`messenger_size()` is enough).
- *
- * @return how many bytes it wrote: at most length.
- */
-uint32_t messenger_save(const Messenger *m, uint8_t data[], uint32_t length)
-{
-    uint32_t written = 0;
-
-    for (uint8_t i = 0; i < m->options.state_plugins_count; ++i) {
-        const Messenger_State_Plugin plugin = m->options.state_plugins[i];
-        const uint32_t section = plugin.save(m, data + written, length - written);
-
-        if (section > length - written) {
-            LOGGER_ERROR(m->log, "state plugin %u wrote past the end of its buffer", plugin.type);
-            break;
-        }
-
-        written += section;
-    }
-
-    return written;
+    assert(pos == SAVED_FRIEND_SERIALIZED_SIZE);
+    return pos;
 }
 
 /** Whether a section of len bytes and its header fit in length bytes. */
 static bool section_fits(uint32_t length, uint32_t len)
 {
-    return length >= STATE_SECTION_HEADER_SIZE && length - STATE_SECTION_HEADER_SIZE >= len;
+    return length >= STATE_SECTION_HEADER_SIZE && length - (uint32_t)STATE_SECTION_HEADER_SIZE >= len;
 }
 
-// nospam state plugin
-static uint32_t nospam_keys_size(const Messenger *_Nonnull m)
+// nospam and keys section
+static uint32_t nospam_keys_size(void)
 {
-    return sizeof(uint32_t) + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_SECRET_KEY_SIZE;
+    return (uint32_t)sizeof(uint32_t) + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_SECRET_KEY_SIZE;
 }
 
-static State_Load_Status load_nospam_keys(Messenger *_Nonnull m, const uint8_t *_Nonnull data, uint32_t length)
+static State_Load_Status load_nospam_keys(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+        const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint32_t length)
 {
-    if (length != nospam_keys_size(m)) {
+    if (length != nospam_keys_size() || m->fr == nullptr || m->net_crypto == nullptr) {
         return STATE_LOAD_STATUS_ERROR;
     }
 
-    uint32_t nospam;
+    uint32_t nospam = 0;
     lendian_bytes_to_host32(&nospam, data);
     set_nospam(m->fr, nospam);
-    load_secret_key(m->net_crypto, data + sizeof(uint32_t) + CRYPTO_PUBLIC_KEY_SIZE);
 
-    if (!pk_equal(data + sizeof(uint32_t), nc_get_self_public_key(m->net_crypto))) {
-        LOGGER_ERROR(m->log, "public key stored in savedata does not match its secret key");
+    uint8_t pk[CRYPTO_PUBLIC_KEY_SIZE] = {0};
+    uint8_t sk[CRYPTO_SECRET_KEY_SIZE] = {0};
+    memcpy(pk, data + sizeof(uint32_t), CRYPTO_PUBLIC_KEY_SIZE);
+    memcpy(sk, data + sizeof(uint32_t) + CRYPTO_PUBLIC_KEY_SIZE, CRYPTO_SECRET_KEY_SIZE);
+    load_secret_key(m->net_crypto, sk);
+    crypto_memzero(sk, sizeof(sk));
+
+    if (!pk_equal(pk, nc_get_self_public_key(m->net_crypto))) {
+        LOGGER_ERROR(env->log, "public key stored in savedata does not match its secret key");
         return STATE_LOAD_STATUS_ERROR;
     }
 
     return STATE_LOAD_STATUS_CONTINUE;
 }
 
-static uint32_t save_nospam_keys(const Messenger *_Nonnull m, uint8_t *_Nonnull data, uint32_t length)
+static uint32_t save_nospam_keys(const Messenger *_Nonnull m,
+                                 uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint32_t length)
 {
-    const uint32_t len = nospam_keys_size(m);
+    if (m->fr == nullptr || m->net_crypto == nullptr) {
+        return 0;
+    }
+
+    const uint32_t len = nospam_keys_size();
 
     if (!section_fits(length, len)) {
         return 0;
     }
 
     static_assert(sizeof(get_nospam(m->fr)) == sizeof(uint32_t), "nospam doesn't fit in a 32 bit int");
-    uint8_t *const section = state_write_section_header(data, STATE_COOKIE_TYPE, len, STATE_TYPE_NOSPAMKEYS);
+    state_write_section_header(data, STATE_COOKIE_TYPE, len, STATE_TYPE_NOSPAMKEYS);
     const uint32_t nospam = get_nospam(m->fr);
-    host_to_lendian_bytes32(section, nospam);
-    save_keys(m->net_crypto, section + sizeof(uint32_t));
-    return STATE_SECTION_HEADER_SIZE + len;
+    host_to_lendian_bytes32(data + STATE_SECTION_HEADER_SIZE, nospam);
+
+    uint8_t keys[CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_SECRET_KEY_SIZE] = {0};
+    save_keys(m->net_crypto, keys);
+    memcpy(data + STATE_SECTION_HEADER_SIZE + sizeof(uint32_t), keys, sizeof(keys));
+    crypto_memzero(keys, sizeof(keys));
+
+    return (uint32_t)STATE_SECTION_HEADER_SIZE + len;
 }
 
-// DHT state plugin
+// DHT section
 static uint32_t m_dht_size(const Messenger *_Nonnull m)
 {
-    return dht_size(m->dht);
+    return m->dht != nullptr ? dht_size(m->dht) : 0;
 }
 
-static uint32_t save_dht(const Messenger *_Nonnull m, uint8_t *_Nonnull data, uint32_t length)
+static uint32_t save_dht(const Messenger *_Nonnull m, const Logger *_Nonnull log,
+                         uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint32_t length)
 {
+    if (m->dht == nullptr) {
+        return 0;
+    }
+
     const uint32_t len = m_dht_size(m);
 
     if (!section_fits(length, len)) {
         return 0;
     }
 
-    if (!dht_save(m->dht, state_write_section_header(data, STATE_COOKIE_TYPE, len, STATE_TYPE_DHT), len)) {
-        LOGGER_ERROR(m->log, "could not save the DHT nodes");
+    state_write_section_header(data, STATE_COOKIE_TYPE, len, STATE_TYPE_DHT);
+    if (!dht_save(m->dht, log, data + STATE_SECTION_HEADER_SIZE, len)) {
+        LOGGER_ERROR(log, "could not save the DHT nodes");
     }
 
-    return STATE_SECTION_HEADER_SIZE + len;
+    return (uint32_t)STATE_SECTION_HEADER_SIZE + len;
 }
 
-static State_Load_Status m_dht_load(Messenger *_Nonnull m, const uint8_t *_Nonnull data, uint32_t length)
+static State_Load_Status m_dht_load(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                    const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint32_t length)
 {
-    dht_load(m->dht, data, length); // TODO(endoffile78): Should we throw an error if dht_load fails?
+    if (m->dht != nullptr) {
+        dht_load(m->dht, env->log, data, length);
+    }
     return STATE_LOAD_STATUS_CONTINUE;
 }
 
-// friendlist state plugin
+// friendlist section
 static uint32_t saved_friendslist_size(const Messenger *_Nonnull m)
 {
     return count_friendlist(m) * friend_size();
 }
 
-static uint32_t friends_list_save(const Messenger *_Nonnull m, uint8_t *_Nonnull data, uint32_t length)
+static uint32_t friends_list_save(const Messenger *_Nonnull m,
+                                  uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint32_t length)
 {
     const uint32_t count = count_friendlist(m);
+    const uint32_t f_size = friend_size();
 
-    if (count > UINT32_MAX / friend_size()) {
+    if (count > UINT32_MAX / f_size) {
         return 0;
     }
 
-    const uint32_t len = count * friend_size();
+    const uint32_t len = count * f_size;
 
     if (!section_fits(length, len)) {
         return 0;
     }
 
-    data = state_write_section_header(data, STATE_COOKIE_TYPE, len, STATE_TYPE_FRIENDS);
+    state_write_section_header(data, STATE_COOKIE_TYPE, len, STATE_TYPE_FRIENDS);
 
     uint32_t num = 0;
-    uint8_t *cur_data = data;
+    uint32_t offset = (uint32_t)STATE_SECTION_HEADER_SIZE;
 
-    for (uint32_t i = 0; i < m->num_friends && num < count; ++i) {
-        if (m->friends[i].status > 0) {
-            struct Saved_Friend temp = { 0 };
-            temp.status = m->friends[i].status;
-            memcpy(temp.real_pk, m->friends[i].real_pk, CRYPTO_PUBLIC_KEY_SIZE);
+    if (m->friends != nullptr) {
+        const uint32_t limit = min_u32(m->num_friends, m->friends_cap);
+        for (uint32_t i = 0; i < limit && num < count; ++i) {
+            if (m->friends[i].status > 0) {
+                struct Saved_Friend temp = {0};
+                temp.status = m->friends[i].status;
+                memcpy(temp.real_pk, m->friends[i].real_pk, CRYPTO_PUBLIC_KEY_SIZE);
 
-            if (temp.status < 3) {
-                // TODO(iphydf): Use uint16_t and min_u16 here.
-                const size_t friendrequest_length =
-                    min_u32(m->friends[i].info_size,
-                            min_u32(SAVED_FRIEND_REQUEST_SIZE, MAX_FRIEND_REQUEST_DATA_SIZE));
-                memcpy(temp.info, m->friends[i].info, friendrequest_length);
+                if (temp.status < 3) {
+                    const uint32_t friendrequest_length =
+                        min_u32(m->friends[i].info_size,
+                                min_u32(SAVED_FRIEND_REQUEST_SIZE, MAX_FRIEND_REQUEST_DATA_SIZE));
+                    if (friendrequest_length > 0) {
+                        memcpy(temp.info, m->friends[i].info, friendrequest_length);
+                    }
 
-                temp.info_size = m->friends[i].info_size;
-                temp.friendrequest_nospam = m->friends[i].friendrequest_nospam;
-            } else {
-                temp.status = 3;
-                memcpy(temp.name, m->friends[i].name, m->friends[i].name_length);
-                temp.name_length = m->friends[i].name_length;
-                memcpy(temp.statusmessage, m->friends[i].statusmessage, m->friends[i].statusmessage_length);
-                temp.statusmessage_length = m->friends[i].statusmessage_length;
-                temp.userstatus = m->friends[i].userstatus;
+                    temp.info_size = m->friends[i].info_size;
+                    temp.friendrequest_nospam = m->friends[i].friendrequest_nospam;
+                } else {
+                    temp.status = 3;
+                    const uint16_t nlen = min_u16(m->friends[i].name_length, MAX_NAME_LENGTH);
+                    if (nlen > 0) {
+                        memcpy(temp.name, m->friends[i].name, nlen);
+                    }
+                    temp.name_length = nlen;
 
-                net_pack_u64(temp.last_seen_time, m->friends[i].last_seen_time);
+                    const uint16_t smlen = min_u16(m->friends[i].statusmessage_length, MAX_STATUSMESSAGE_LENGTH);
+                    if (smlen > 0) {
+                        memcpy(temp.statusmessage, m->friends[i].statusmessage, smlen);
+                    }
+                    temp.statusmessage_length = smlen;
+                    temp.userstatus = m->friends[i].userstatus;
+
+                    net_pack_u64(temp.last_seen_time, m->friends[i].last_seen_time);
+                }
+
+                const uint32_t wrote = friend_save(&temp, data + offset, length - offset);
+                assert(wrote == f_size);
+                offset += wrote;
+                ++num;
             }
-
-            uint8_t *next_data = friend_save(&temp, cur_data);
-            assert(next_data - cur_data == friend_size());
-            cur_data = next_data;
-            ++num;
         }
     }
 
-    assert(cur_data - data == num * friend_size());
+    assert(offset - (uint32_t)STATE_SECTION_HEADER_SIZE == num * f_size);
 
-    return STATE_SECTION_HEADER_SIZE + len;
+    return (uint32_t)STATE_SECTION_HEADER_SIZE + len;
 }
 
-static State_Load_Status friends_list_load(Messenger *_Nonnull m, const uint8_t *_Nonnull data, uint32_t length)
+static State_Load_Status friends_list_load(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+        const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint32_t length)
 {
     const uint32_t l_friend_size = friend_size();
 
     if (length % l_friend_size != 0) {
-        return STATE_LOAD_STATUS_ERROR; // TODO(endoffile78): error or continue?
+        return STATE_LOAD_STATUS_ERROR;
     }
 
     const uint32_t num = length / l_friend_size;
-    const uint8_t *cur_data = data;
+    uint32_t offset = 0;
 
     for (uint32_t i = 0; i < num; ++i) {
-        struct Saved_Friend temp = { 0 };
-        const uint8_t *next_data = friend_load(&temp, cur_data);
-        assert(next_data - cur_data == l_friend_size);
-
-        cur_data = next_data;
+        struct Saved_Friend temp = {0};
+        const uint32_t consumed = friend_load(&temp, data + offset, length - offset);
+        assert(consumed == l_friend_size);
+        offset += consumed;
 
         if (temp.status >= 3) {
-            const int fnum = m_addfriend_norequest(m, temp.real_pk);
+            const int32_t fnum = m_addfriend_norequest(m, env, temp.real_pk);
 
             if (fnum < 0) {
                 continue;
@@ -3130,53 +4231,62 @@ static State_Load_Status friends_list_load(Messenger *_Nonnull m, const uint8_t 
             setfriendname(m, fnum, temp.name, temp.name_length);
             set_friend_statusmessage(m, fnum, temp.statusmessage, temp.statusmessage_length);
             set_friend_userstatus(m, fnum, temp.userstatus);
-            net_unpack_u64(temp.last_seen_time, &m->friends[fnum].last_seen_time);
+            Friend *f = get_friend_mut(m, fnum);
+            if (f != nullptr) {
+                net_unpack_u64(temp.last_seen_time, &f->last_seen_time);
+            }
         } else if (temp.status != 0) {
-            /* TODO(irungentoo): This is not a good way to do this. */
-            uint8_t address[FRIEND_ADDRESS_SIZE];
+            uint8_t address[FRIEND_ADDRESS_SIZE] = {0};
             pk_copy(address, temp.real_pk);
             memcpy(address + CRYPTO_PUBLIC_KEY_SIZE, &temp.friendrequest_nospam, sizeof(uint32_t));
-            uint16_t checksum = data_checksum(address, FRIEND_ADDRESS_SIZE - sizeof(checksum));
+            const uint16_t checksum = data_checksum(address, FRIEND_ADDRESS_SIZE - (uint32_t)sizeof(checksum));
             memcpy(address + CRYPTO_PUBLIC_KEY_SIZE + sizeof(uint32_t), &checksum, sizeof(checksum));
-            m_addfriend(m, address, temp.info, temp.info_size);
+            m_addfriend(m, env, address, temp.info, temp.info_size);
         }
     }
 
     return STATE_LOAD_STATUS_CONTINUE;
 }
 
-static void pack_groupchats(const GC_Session *_Nonnull c, Bin_Pack *_Nonnull bp)
+// groups section
+static void pack_groupchats(const GC_Session *_Nonnull c, const Logger *_Nonnull log, Bin_Pack *_Nonnull bp)
 {
-    assert(bp != nullptr && c != nullptr);
     bin_pack_array(bp, gc_count_groups(c));
 
-    for (uint32_t i = 0; i < c->num_chats; ++i) { // this loop must match the one in gc_count_groups()
+    if (c->chats == nullptr) {
+        return;
+    }
+
+    const uint32_t limit = min_u32(c->num_chats, c->chats_cap);
+    for (uint32_t i = 0; i < limit; ++i) { // this loop must match the one in gc_count_groups()
         const GC_Chat *chat = &c->chats[i];
 
         if (!gc_group_is_valid(chat)) {
             continue;
         }
 
-        gc_group_save(chat, bp);
+        gc_group_save(chat, log, bp);
     }
 }
 
-static bool pack_groupchats_handler(const void *_Nonnull obj, const Logger *_Nonnull logger, Bin_Pack *_Nonnull bp)
+static uint32_t saved_groups_size(const Messenger *_Nonnull m, const Logger *_Nonnull log)
 {
-    const GC_Session *session = (const GC_Session *)obj;
-    pack_groupchats(session, bp);
-    return true;  // TODO(iphydf): Return bool from pack functions.
+    if (m->group_handler == nullptr) {
+        return 0;
+    }
+
+    Bin_Pack sz = bin_pack_new_buf(nullptr, 0);
+    pack_groupchats(m->group_handler, log, &sz);
+    return bin_pack_pos(&sz);
 }
 
-static uint32_t saved_groups_size(const Messenger *_Nonnull m)
-{
-    const GC_Session *session = m->group_handler;
-    return bin_pack_obj_size(pack_groupchats_handler, session, m->log);
-}
-
-static uint32_t groups_save(const Messenger *_Nonnull m, uint8_t *_Nonnull data, uint32_t length)
+static uint32_t groups_save(const Messenger *_Nonnull m, const Logger *_Nonnull log,
+                            uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint32_t length)
 {
     const GC_Session *c = m->group_handler;
+    if (c == nullptr) {
+        return 0;
+    }
 
     const uint32_t num_groups = gc_count_groups(c);
 
@@ -3184,230 +4294,257 @@ static uint32_t groups_save(const Messenger *_Nonnull m, uint8_t *_Nonnull data,
         return 0;
     }
 
-    const uint32_t len = saved_groups_size(m);
+    const uint32_t len = saved_groups_size(m, log);
 
     if (len == 0 || !section_fits(length, len)) {
         return 0;
     }
 
-    uint8_t *const section = state_write_section_header(data, STATE_COOKIE_TYPE, len, STATE_TYPE_GROUPS);
+    state_write_section_header(data, STATE_COOKIE_TYPE, len, STATE_TYPE_GROUPS);
 
-    if (!bin_pack_obj(pack_groupchats_handler, c, m->log, section, len)) {
-        LOGGER_FATAL(m->log, "failed to pack group chats into buffer of length %u", len);
-        return STATE_SECTION_HEADER_SIZE;
+    Bin_Pack bp = bin_pack_new_buf(data + STATE_SECTION_HEADER_SIZE, len);
+    pack_groupchats(c, log, &bp);
+
+    if (bin_pack_pos(&bp) != len) {
+        LOGGER_FATAL(log, "failed to pack group chats into buffer of length %u", len);
+        return (uint32_t)STATE_SECTION_HEADER_SIZE;
     }
 
-    LOGGER_DEBUG(m->log, "Saved %u groups (length %u)", num_groups, len);
-
-    return STATE_SECTION_HEADER_SIZE + len;
+    LOGGER_DEBUG(log, "Saved %u groups (length %u)", num_groups, len);
+    return (uint32_t)STATE_SECTION_HEADER_SIZE + len;
 }
 
-static bool handle_groups_load(void *_Nonnull obj, Bin_Unpack *_Nonnull bu)
+static State_Load_Status groups_load(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env, Ev *_Nonnull ev,
+                                     const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint32_t length)
 {
-    Messenger *m = (Messenger *)obj;
+    Bin_Unpack bu = bin_unpack_new(data, length);
 
-    uint32_t num_groups;
-    if (!bin_unpack_array(bu, &num_groups)) {
-        LOGGER_ERROR(m->log, "msgpack failed to unpack groupchats array: expected array");
-        return false;
+    uint32_t num_groups = 0;
+    if (!bin_unpack_array(&bu, &num_groups)) {
+        LOGGER_ERROR(env->log, "msgpack failed to unpack groupchats array: expected array");
+        return STATE_LOAD_STATUS_ERROR;
     }
 
-    LOGGER_DEBUG(m->log, "Loading %u groups", num_groups);
+    LOGGER_DEBUG(env->log, "Loading %u groups", num_groups);
+
+    GC_Session *gh = TOX_TAKE(m->group_handler);
+    if (gh == nullptr) {
+        return STATE_LOAD_STATUS_ERROR;
+    }
 
     for (uint32_t i = 0; i < num_groups; ++i) {
-        const int group_number = gc_group_load(m->group_handler, bu);
+        const int group_number = gc_group_load(gh, m, env, ev, &bu);
 
         if (group_number < 0) {
-            LOGGER_WARNING(m->log, "Failed to load group %u", i);
+            LOGGER_WARNING(env->log, "Failed to load group %u", i);
             // Can't recover trivially. We may need to skip over some data here.
             break;
         }
     }
 
-    LOGGER_DEBUG(m->log, "Successfully loaded %u groups", gc_count_groups(m->group_handler));
-
-    return true;
-}
-
-static State_Load_Status groups_load(Messenger *_Nonnull m, const uint8_t *_Nonnull data, uint32_t length)
-{
-    if (!bin_unpack_obj(m->mem, handle_groups_load, m, data, length)) {
-        LOGGER_ERROR(m->log, "msgpack failed to unpack groupchats array");
-        return STATE_LOAD_STATUS_ERROR;
-    }
+    LOGGER_DEBUG(env->log, "Successfully loaded %u groups", gc_count_groups(gh));
+    m_put_group_handler(m, env, ev, gh);
 
     return STATE_LOAD_STATUS_CONTINUE;
 }
 
-// name state plugin
+// name section
 static uint32_t name_size(const Messenger *_Nonnull m)
 {
     return m->name_length;
 }
 
-static uint32_t save_name(const Messenger *_Nonnull m, uint8_t *_Nonnull data, uint32_t length)
+static uint32_t save_name(const Messenger *_Nonnull m,
+                          uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint32_t length)
 {
-    const uint32_t len = m->name_length;
+    const uint32_t len = min_u32(m->name_length, MAX_NAME_LENGTH);
 
     if (!section_fits(length, len)) {
         return 0;
     }
 
-    memcpy(state_write_section_header(data, STATE_COOKIE_TYPE, len, STATE_TYPE_NAME), m->name, len);
-    return STATE_SECTION_HEADER_SIZE + len;
+    state_write_section_header(data, STATE_COOKIE_TYPE, len, STATE_TYPE_NAME);
+    if (len > 0) {
+        memcpy(data + STATE_SECTION_HEADER_SIZE, m->name, len);
+    }
+    return (uint32_t)STATE_SECTION_HEADER_SIZE + len;
 }
 
-static State_Load_Status load_name(Messenger *_Nonnull m, const uint8_t *_Nonnull data, uint32_t length)
+static State_Load_Status load_name(Messenger *_Nonnull m,
+                                   const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint32_t length)
 {
     if (length > 0 && length <= MAX_NAME_LENGTH) {
-        setname(m, data, length);
+        setname(m, data, (uint16_t)length);
     }
 
     return STATE_LOAD_STATUS_CONTINUE;
 }
 
-// status message state plugin
+// status message section
 static uint32_t status_message_size(const Messenger *_Nonnull m)
 {
     return m->statusmessage_length;
 }
 
-static uint32_t save_status_message(const Messenger *_Nonnull m, uint8_t *_Nonnull data, uint32_t length)
+static uint32_t save_status_message(const Messenger *_Nonnull m,
+                                    uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint32_t length)
 {
-    const uint32_t len = m->statusmessage_length;
+    const uint32_t len = min_u32(m->statusmessage_length, MAX_STATUSMESSAGE_LENGTH);
 
     if (!section_fits(length, len)) {
         return 0;
     }
 
-    memcpy(state_write_section_header(data, STATE_COOKIE_TYPE, len, STATE_TYPE_STATUSMESSAGE), m->statusmessage, len);
-    return STATE_SECTION_HEADER_SIZE + len;
+    state_write_section_header(data, STATE_COOKIE_TYPE, len, STATE_TYPE_STATUSMESSAGE);
+    if (len > 0) {
+        memcpy(data + STATE_SECTION_HEADER_SIZE, m->statusmessage, len);
+    }
+    return (uint32_t)STATE_SECTION_HEADER_SIZE + len;
 }
 
-static State_Load_Status load_status_message(Messenger *_Nonnull m, const uint8_t *_Nonnull data, uint32_t length)
+static State_Load_Status load_status_message(Messenger *_Nonnull m,
+        const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint32_t length)
 {
     if (length > 0 && length <= MAX_STATUSMESSAGE_LENGTH) {
-        m_set_statusmessage(m, data, length);
+        m_set_statusmessage(m, data, (uint16_t)length);
     }
 
     return STATE_LOAD_STATUS_CONTINUE;
 }
 
-// status state plugin
-static uint32_t status_size(const Messenger *_Nonnull m)
+// status section
+static uint32_t status_size(void)
 {
-    return 1;
+    return 1U;
 }
 
-static uint32_t save_status(const Messenger *_Nonnull m, uint8_t *_Nonnull data, uint32_t length)
+static uint32_t save_status(const Messenger *_Nonnull m,
+                            uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint32_t length)
 {
-    const uint32_t len = status_size(m);
+    const uint32_t len = status_size();
 
     if (!section_fits(length, len)) {
         return 0;
     }
 
-    uint8_t *const section = state_write_section_header(data, STATE_COOKIE_TYPE, len, STATE_TYPE_STATUS);
-    *section = m->userstatus;
-    return STATE_SECTION_HEADER_SIZE + len;
+    state_write_section_header(data, STATE_COOKIE_TYPE, len, STATE_TYPE_STATUS);
+    data[STATE_SECTION_HEADER_SIZE] = (uint8_t)m->userstatus;
+    return (uint32_t)STATE_SECTION_HEADER_SIZE + len;
 }
 
-static State_Load_Status load_status(Messenger *_Nonnull m, const uint8_t *_Nonnull data, uint32_t length)
+static State_Load_Status load_status(Messenger *_Nonnull m,
+                                     const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint32_t length)
 {
     if (length == 1) {
-        m_set_userstatus(m, *data);
+        m_set_userstatus(m, data[0]);
     }
 
     return STATE_LOAD_STATUS_CONTINUE;
 }
 
-// TCP Relay state plugin
-static uint32_t tcp_relay_size(const Messenger *_Nonnull m)
+// TCP Relay section
+static uint32_t tcp_relay_size(void)
 {
     return NUM_SAVED_TCP_RELAYS * PACKED_NODE_SIZE_IP6;
 }
 
-static uint32_t save_tcp_relays(const Messenger *_Nonnull m, uint8_t *_Nonnull data, uint32_t length)
+static uint32_t save_tcp_relays(const Messenger *_Nonnull m, const Logger *_Nonnull log,
+                                uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint32_t length)
 {
-    if (!section_fits(length, tcp_relay_size(m))) {
+    const uint32_t max_len = tcp_relay_size();
+    if (!section_fits(length, max_len)) {
         return 0;
     }
 
-    Node_format relays[NUM_SAVED_TCP_RELAYS] = {{{0}}};
-    uint8_t *const section = state_write_section_header(data, STATE_COOKIE_TYPE, 0, STATE_TYPE_TCP_RELAY);
+    Node_format relays[NUM_SAVED_TCP_RELAYS] = {0};
+    state_write_section_header(data, STATE_COOKIE_TYPE, 0, STATE_TYPE_TCP_RELAY);
 
-    if (m->num_loaded_relays > 0) {
-        memcpy(relays, m->loaded_relays, sizeof(Node_format) * m->num_loaded_relays);
+    const uint16_t loaded = min_u16(m->num_loaded_relays, NUM_SAVED_TCP_RELAYS);
+    for (uint16_t i = 0; i < loaded; ++i) {
+        relays[i] = m->loaded_relays[i];
     }
 
-    uint32_t num = m->num_loaded_relays;
-    num += copy_connected_tcp_relays(m->net_crypto, relays + num, NUM_SAVED_TCP_RELAYS - num);
+    uint32_t num = loaded;
+    if (m->net_crypto != nullptr && num < NUM_SAVED_TCP_RELAYS) {
+        num += copy_connected_tcp_relays(m->net_crypto, log, &relays[num],
+                                         (uint16_t)(NUM_SAVED_TCP_RELAYS - num));
+    }
 
-    const int l = pack_nodes(m->log, section, tcp_relay_size(m), relays, num);
+    if (num > NUM_SAVED_TCP_RELAYS) {
+        num = NUM_SAVED_TCP_RELAYS;
+    }
+
+    const int l = pack_nodes(log, data + STATE_SECTION_HEADER_SIZE, (uint16_t)max_len, relays, (uint16_t)num);
 
     if (l <= 0) {
-        return STATE_SECTION_HEADER_SIZE;
+        return (uint32_t)STATE_SECTION_HEADER_SIZE;
     }
 
-    const uint32_t len = l;
+    const uint32_t len = (uint32_t)l;
     state_write_section_header(data, STATE_COOKIE_TYPE, len, STATE_TYPE_TCP_RELAY);
-    return STATE_SECTION_HEADER_SIZE + len;
+    return (uint32_t)STATE_SECTION_HEADER_SIZE + len;
 }
 
-static State_Load_Status load_tcp_relays(Messenger *_Nonnull m, const uint8_t *_Nonnull data, uint32_t length)
+static State_Load_Status load_tcp_relays(Messenger *_Nonnull m,
+        const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint32_t length)
 {
-    if (length > 0) {
-        const int num = unpack_nodes(m->loaded_relays, NUM_SAVED_TCP_RELAYS, nullptr, data, length, true);
+    if (length > 0 && length <= UINT16_MAX) {
+        const int num = unpack_nodes(m->loaded_relays, NUM_SAVED_TCP_RELAYS, nullptr,
+                                     data, (uint16_t)length, true);
 
-        if (num == -1) {
+        if (num < 0) {
             m->num_loaded_relays = 0;
             return STATE_LOAD_STATUS_CONTINUE;
         }
 
-        m->num_loaded_relays = num;
+        m->num_loaded_relays = (uint16_t)min_u32((uint32_t)num, NUM_SAVED_TCP_RELAYS);
         m->has_added_relays = false;
     }
 
     return STATE_LOAD_STATUS_CONTINUE;
 }
 
-// path node state plugin
-static uint32_t path_node_size(const Messenger *_Nonnull m)
+// path node section
+static uint32_t path_node_size(void)
 {
     return NUM_SAVED_PATH_NODES * PACKED_NODE_SIZE_IP6;
 }
 
-static uint32_t save_path_nodes(const Messenger *_Nonnull m, uint8_t *_Nonnull data, uint32_t length)
+static uint32_t save_path_nodes(const Messenger *_Nonnull m, const Logger *_Nonnull log,
+                                uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint32_t length)
 {
-    if (!section_fits(length, path_node_size(m))) {
+    const uint32_t max_len = path_node_size();
+    if (!section_fits(length, max_len)) {
         return 0;
     }
 
-    Node_format nodes[NUM_SAVED_PATH_NODES] = {{{0}}};
-    uint8_t *const section = state_write_section_header(data, STATE_COOKIE_TYPE, 0, STATE_TYPE_PATH_NODE);
-    const unsigned int num = onion_backup_nodes(m->onion_c, nodes, NUM_SAVED_PATH_NODES);
-    const int l = pack_nodes(m->log, section, path_node_size(m), nodes, num);
+    Node_format nodes[NUM_SAVED_PATH_NODES] = {0};
+    state_write_section_header(data, STATE_COOKIE_TYPE, 0, STATE_TYPE_PATH_NODE);
+
+    const uint16_t num = m->onion_c != nullptr ? onion_backup_nodes(m->onion_c, nodes, NUM_SAVED_PATH_NODES) : 0;
+    const int l = pack_nodes(log, data + STATE_SECTION_HEADER_SIZE, (uint16_t)max_len, nodes, num);
 
     if (l <= 0) {
-        return STATE_SECTION_HEADER_SIZE;
+        return (uint32_t)STATE_SECTION_HEADER_SIZE;
     }
 
-    const uint32_t len = l;
+    const uint32_t len = (uint32_t)l;
     state_write_section_header(data, STATE_COOKIE_TYPE, len, STATE_TYPE_PATH_NODE);
-    return STATE_SECTION_HEADER_SIZE + len;
+    return (uint32_t)STATE_SECTION_HEADER_SIZE + len;
 }
 
-static State_Load_Status load_path_nodes(Messenger *_Nonnull m, const uint8_t *_Nonnull data, uint32_t length)
+static State_Load_Status load_path_nodes(Messenger *_Nonnull m,
+        const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint32_t length)
 {
-    if (length > 0) {
-        Node_format nodes[NUM_SAVED_PATH_NODES];
-        const int num = unpack_nodes(nodes, NUM_SAVED_PATH_NODES, nullptr, data, length, false);
+    if (length > 0 && length <= UINT16_MAX && m->onion_c != nullptr) {
+        Node_format nodes[NUM_SAVED_PATH_NODES] = {0};
+        const int num = unpack_nodes(nodes, NUM_SAVED_PATH_NODES, nullptr, data, (uint16_t)length, false);
 
-        if (num == -1) {
+        if (num < 0) {
             return STATE_LOAD_STATUS_CONTINUE;
         }
 
-        for (int i = 0; i < num; ++i) {
+        for (int i = 0; i < num && (uint32_t)i < NUM_SAVED_PATH_NODES; ++i) {
             onion_add_bs_path_node(m->onion_c, &nodes[i].ip_port, nodes[i].public_key);
         }
     }
@@ -3415,35 +4552,166 @@ static State_Load_Status load_path_nodes(Messenger *_Nonnull m, const uint8_t *_
     return STATE_LOAD_STATUS_CONTINUE;
 }
 
-static void m_register_default_plugins(Messenger *_Nonnull m)
+/** Return size of the messenger data (for saving). */
+uint32_t messenger_size(const Messenger *m, const Logger *log)
 {
-    m_register_state_plugin(m, STATE_TYPE_NOSPAMKEYS, nospam_keys_size, load_nospam_keys, save_nospam_keys);
-    m_register_state_plugin(m, STATE_TYPE_DHT, m_dht_size, m_dht_load, save_dht);
-    m_register_state_plugin(m, STATE_TYPE_FRIENDS, saved_friendslist_size, friends_list_load, friends_list_save);
-    m_register_state_plugin(m, STATE_TYPE_NAME, name_size, load_name, save_name);
-    m_register_state_plugin(m, STATE_TYPE_STATUSMESSAGE, status_message_size, load_status_message,
-                            save_status_message);
-    m_register_state_plugin(m, STATE_TYPE_STATUS, status_size, load_status, save_status);
+    const uint32_t hdr = (uint32_t)STATE_SECTION_HEADER_SIZE;
+    uint32_t size = 0;
+
+    size += hdr + nospam_keys_size();
+    size += hdr + m_dht_size(m);
+    size += hdr + saved_friendslist_size(m);
+    size += hdr + name_size(m);
+    size += hdr + status_message_size(m);
+    size += hdr + status_size();
     if (m->options.groups_persistence_enabled) {
-        m_register_state_plugin(m, STATE_TYPE_GROUPS, saved_groups_size, groups_load, groups_save);
+        size += hdr + saved_groups_size(m, log);
     }
-    m_register_state_plugin(m, STATE_TYPE_TCP_RELAY, tcp_relay_size, load_tcp_relays, save_tcp_relays);
-    m_register_state_plugin(m, STATE_TYPE_PATH_NODE, path_node_size, load_path_nodes, save_path_nodes);
+    size += hdr + tcp_relay_size();
+    size += hdr + path_node_size();
+
+    return size;
 }
 
-bool messenger_load_state_section(Messenger *m, const uint8_t *data, uint32_t length, uint16_t type,
-                                  State_Load_Status *status)
+/** @brief Save the messenger in data, which has length bytes of room (`messenger_size()` is enough).
+ *
+ * @return how many bytes it wrote: at most length.
+ */
+uint32_t messenger_save(const Messenger *m, const Logger *log,
+                        uint8_t *TOX_COUNTED_BY(length) data, uint32_t length)
 {
-    for (uint8_t i = 0; i < m->options.state_plugins_count; ++i) {
-        const Messenger_State_Plugin *const plugin = &m->options.state_plugins[i];
+    uint32_t written = 0;
 
-        if (plugin->type == type) {
-            *status = plugin->load(m, data, length);
-            return true;
+    uint32_t sec = save_nospam_keys(m, data + written, length - written);
+    if (sec > length - written) {
+        LOGGER_ERROR(log, "state section %u wrote past the end of its buffer", (unsigned int)STATE_TYPE_NOSPAMKEYS);
+        return written;
+    }
+    written += sec;
+
+    sec = save_dht(m, log, data + written, length - written);
+    if (sec > length - written) {
+        LOGGER_ERROR(log, "state section %u wrote past the end of its buffer", (unsigned int)STATE_TYPE_DHT);
+        return written;
+    }
+    written += sec;
+
+    sec = friends_list_save(m, data + written, length - written);
+    if (sec > length - written) {
+        LOGGER_ERROR(log, "state section %u wrote past the end of its buffer", (unsigned int)STATE_TYPE_FRIENDS);
+        return written;
+    }
+    written += sec;
+
+    sec = save_name(m, data + written, length - written);
+    if (sec > length - written) {
+        LOGGER_ERROR(log, "state section %u wrote past the end of its buffer", (unsigned int)STATE_TYPE_NAME);
+        return written;
+    }
+    written += sec;
+
+    sec = save_status_message(m, data + written, length - written);
+    if (sec > length - written) {
+        LOGGER_ERROR(log, "state section %u wrote past the end of its buffer", (unsigned int)STATE_TYPE_STATUSMESSAGE);
+        return written;
+    }
+    written += sec;
+
+    sec = save_status(m, data + written, length - written);
+    if (sec > length - written) {
+        LOGGER_ERROR(log, "state section %u wrote past the end of its buffer", (unsigned int)STATE_TYPE_STATUS);
+        return written;
+    }
+    written += sec;
+
+    if (m->options.groups_persistence_enabled) {
+        sec = groups_save(m, log, data + written, length - written);
+        if (sec > length - written) {
+            LOGGER_ERROR(log, "state section %u wrote past the end of its buffer", (unsigned int)STATE_TYPE_GROUPS);
+            return written;
         }
+        written += sec;
     }
 
-    return false;
+    sec = save_tcp_relays(m, log, data + written, length - written);
+    if (sec > length - written) {
+        LOGGER_ERROR(log, "state section %u wrote past the end of its buffer", (unsigned int)STATE_TYPE_TCP_RELAY);
+        return written;
+    }
+    written += sec;
+
+    sec = save_path_nodes(m, log, data + written, length - written);
+    if (sec > length - written) {
+        LOGGER_ERROR(log, "state section %u wrote past the end of its buffer", (unsigned int)STATE_TYPE_PATH_NODE);
+        return written;
+    }
+    written += sec;
+
+    return written;
+}
+
+bool messenger_load_state_section(Messenger *m, const Messenger_Env *env, Ev *ev,
+                                  Tox_Events_State *events,
+                                  const uint8_t *TOX_COUNTED_BY(length) data, uint32_t length,
+                                  uint16_t type, State_Load_Status *status)
+{
+    switch (type) {
+        case STATE_TYPE_NOSPAMKEYS:
+            *status = load_nospam_keys(m, env, data, length);
+            return true;
+
+        case STATE_TYPE_DHT:
+            *status = m_dht_load(m, env, data, length);
+            return true;
+
+        case STATE_TYPE_FRIENDS:
+            *status = friends_list_load(m, env, data, length);
+            return true;
+
+        case STATE_TYPE_NAME:
+            *status = load_name(m, data, length);
+            return true;
+
+        case STATE_TYPE_STATUSMESSAGE:
+            *status = load_status_message(m, data, length);
+            return true;
+
+        case STATE_TYPE_STATUS:
+            *status = load_status(m, data, length);
+            return true;
+
+        case STATE_TYPE_GROUPS:
+            if (!m->options.groups_persistence_enabled) {
+                return false;
+            }
+            *status = groups_load(m, env, ev, data, length);
+            return true;
+
+        case STATE_TYPE_TCP_RELAY:
+            *status = load_tcp_relays(m, data, length);
+            return true;
+
+        case STATE_TYPE_PATH_NODE:
+            *status = load_path_nodes(m, data, length);
+            return true;
+
+        case STATE_TYPE_CONFERENCES: {
+            struct Group_Chats *g_c = TOX_TAKE(m->conferences_object);
+            if (g_c == nullptr) {
+                return false;
+            }
+            const bool handled = conferences_load_state_section(g_c, m, env, events, data, length, type, status);
+            m_put_conferences(m, env, g_c);
+            return handled;
+        }
+
+        case STATE_TYPE_END:
+            *status = length != 0 ? STATE_LOAD_STATUS_ERROR : STATE_LOAD_STATUS_END;
+            return true;
+
+        default:
+            return false;
+    }
 }
 
 /** @brief Return the number of friends in the instance m.
@@ -3453,9 +4721,14 @@ bool messenger_load_state_section(Messenger *m, const uint8_t *data, uint32_t le
  */
 uint32_t count_friendlist(const Messenger *m)
 {
-    uint32_t ret = 0;
+    if (m->friends == nullptr) {
+        return 0;
+    }
 
-    for (uint32_t i = 0; i < m->num_friends; ++i) {
+    uint32_t ret = 0;
+    const uint32_t limit = min_u32(m->num_friends, m->friends_cap);
+
+    for (uint32_t i = 0; i < limit; ++i) {
         if (m->friends[i].status > 0) {
             ++ret;
         }
@@ -3470,19 +4743,16 @@ uint32_t count_friendlist(const Messenger *m)
  * If the array was too small, the contents
  * of out_list will be truncated to list_size.
  */
-uint32_t copy_friendlist(const Messenger *m, uint32_t *out_list, uint32_t list_size)
+uint32_t copy_friendlist(const Messenger *m, uint32_t *TOX_COUNTED_BY_OR_NULL(list_size) out_list, uint32_t list_size)
 {
-    if (out_list == nullptr) {
-        return 0;
-    }
-
-    if (m->num_friends == 0) {
+    if (out_list == nullptr || m->friends == nullptr || m->num_friends == 0) {
         return 0;
     }
 
     uint32_t ret = 0;
+    const uint32_t limit = min_u32(m->num_friends, m->friends_cap);
 
-    for (uint32_t i = 0; i < m->num_friends; ++i) {
+    for (uint32_t i = 0; i < limit; ++i) {
         if (ret >= list_size) {
             break; /* Abandon ship */
         }
@@ -3496,248 +4766,209 @@ uint32_t copy_friendlist(const Messenger *m, uint32_t *out_list, uint32_t list_s
     return ret;
 }
 
-static fr_friend_request_cb m_handle_friend_request;
-static void m_handle_friend_request(
-    void *object, const uint8_t *public_key, const uint8_t *message, size_t length, void *user_data)
-{
-    Messenger *m = (Messenger *)object;
-    assert(m != nullptr);
-
-    if (m->friend_request != nullptr) {
-        m->friend_request(m, public_key, message, length, user_data);
-    }
-}
-
 /** @brief Run this at startup.
  *
  * @return allocated instance of Messenger on success.
- * @retval 0 if there are problems.
- *
- * if error is not NULL it will be set to one of the values in the enum above.
+ * @retval nullptr if there are problems.
  */
-Messenger *new_messenger(Mono_Time *mono_time, const Memory *mem, const Memory *secure_mem, const Random *rng, const Network *ns,
-                         Messenger_Options *options, Messenger_Error *error)
+Messenger *TOX_OWNED _Nullable new_messenger(
+    const Messenger_Env *env, Ev *ev,
+    const Memory *TOX_STATIC mem, const Memory *TOX_STATIC secure_mem,
+    const Random *TOX_STATIC rng, const Network *TOX_STATIC ns,
+    const Messenger_Options *options, Messenger_Error *error)
 {
-    if (options == nullptr) {
-        return nullptr;
-    }
+    *error = MESSENGER_ERROR_OTHER;
 
-    if (error != nullptr) {
-        *error = MESSENGER_ERROR_OTHER;
-    }
-
-    Messenger *m = (Messenger *)mem_alloc(mem, sizeof(Messenger));
-
-    if (m == nullptr) {
-        return nullptr;
-    }
-
-    m->log = options->log;
-    m->mono_time = mono_time;
-    m->mem = mem;
-    m->secure_mem = secure_mem;
-    m->rng = rng;
-    m->ns = ns;
-    m->ev = options->ev;
-    m->forwarding = nullptr;
-    m->announce = nullptr;
-    m->tcp_server = nullptr;
+    Messenger_Options opts = *options;
 
     Friend_Requests *fr = friendreq_new(mem);
     if (fr == nullptr) {
-        mem_delete(mem, m);
         return nullptr;
     }
-    m->fr = fr;
 
     unsigned int net_err = 0;
 
-    if (!options->udp_disabled && options->proxy_info.proxy_type != TCP_PROXY_NONE) {
+    if (!opts.udp_disabled && opts.proxy_info.proxy_type != TCP_PROXY_NONE) {
         // We don't currently support UDP over proxy.
-        LOGGER_INFO(m->log, "UDP enabled and proxy set: disabling UDP");
-        options->udp_disabled = true;
+        LOGGER_INFO(env->log, "UDP enabled and proxy set: disabling UDP");
+        opts.udp_disabled = true;
     }
 
-    Networking_Core *net;
-    if (options->udp_disabled) {
-        net = new_networking_no_udp(m->log, m->mem, m->ns, m->ev);
+    Networking_Core *TOX_OWNED _Nullable net = nullptr;
+    if (opts.udp_disabled) {
+        net = new_networking_no_udp(env->log, mem, ns);
     } else {
-        IP ip;
-        ip_init(&ip, options->ipv6enabled);
-        net = new_networking_ex(m->log, m->mem, m->ns, m->ev, &ip, options->port_range[0], options->port_range[1], &net_err);
+        IP ip = {0};
+        ip_init(&ip, opts.ipv6enabled);
+        net = new_networking_ex(env->log, mem, ns, ev, &ip, opts.port_range[0], opts.port_range[1], &net_err);
     }
 
     if (net == nullptr) {
-        friendreq_kill(m->fr);
+        friendreq_kill(fr);
 
-        if (error != nullptr && net_err == 1) {
-            LOGGER_WARNING(m->log, "network initialisation failed (no ports available)");
+        if (net_err == 1) {
+            LOGGER_WARNING(env->log, "network initialisation failed (no ports available)");
             *error = MESSENGER_ERROR_PORT;
         }
 
-        mem_delete(mem, m);
         return nullptr;
     }
-    m->net = net;
 
-    DHT *dht = new_dht(m->log, m->mem, m->secure_mem, m->rng, m->ns, m->mono_time, m->net, options->hole_punching_enabled, options->local_discovery_enabled);
+    DHT *TOX_OWNED _Nullable dht = new_dht(env->log, mem, secure_mem, rng, ns, env->mono_time,
+                                           opts.hole_punching_enabled, opts.local_discovery_enabled);
     if (dht == nullptr) {
-        kill_networking(m->net);
-        friendreq_kill(m->fr);
-        mem_delete(mem, m);
+        kill_networking(net, env->log, ev);
+        friendreq_kill(fr);
         return nullptr;
     }
-    m->dht = dht;
 
-    Net_Profile *tcp_np = netprof_new(m->log, mem);
-    if (tcp_np == nullptr) {
-        LOGGER_WARNING(m->log, "TCP netprof initialisation failed");
-        kill_dht(m->dht);
-        kill_networking(m->net);
-        friendreq_kill(m->fr);
-        mem_delete(mem, m);
-        return nullptr;
-    }
-    m->tcp_np = tcp_np;
-
-    const Net_Crypto_DHT nc_dht = {&m_dht_funcs, m->dht};
-    Net_Crypto *net_crypto = new_net_crypto(m->log, m->mem, m->rng, m->ns, m->mono_time, m->ev, m->net, &nc_dht, &options->proxy_info, m->tcp_np, options->handshake_mode);
-
+    Net_Crypto *TOX_OWNED _Nullable net_crypto = new_net_crypto(env->log, mem, rng, ns, env->mono_time, dht,
+            &opts.proxy_info, opts.handshake_mode);
     if (net_crypto == nullptr) {
-        LOGGER_WARNING(m->log, "net_crypto initialisation failed");
-
-        netprof_kill(mem, m->tcp_np);
-        kill_dht(m->dht);
-        kill_networking(m->net);
-        friendreq_kill(m->fr);
-        mem_delete(mem, m);
+        LOGGER_WARNING(env->log, "net_crypto initialisation failed");
+        kill_dht(dht);
+        kill_networking(net, env->log, ev);
+        friendreq_kill(fr);
         return nullptr;
     }
-    m->net_crypto = net_crypto;
 
-    GC_Announces_List *group_announce = new_gca_list(m->mem);
+    GC_Announces_List *TOX_OWNED _Nullable group_announce = new_gca_list(mem);
     if (group_announce == nullptr) {
-        LOGGER_WARNING(m->log, "DHT group chats initialisation failed");
-
-        kill_net_crypto(m->net_crypto);
-        netprof_kill(mem, m->tcp_np);
-        kill_dht(m->dht);
-        kill_networking(m->net);
-        friendreq_kill(m->fr);
-        mem_delete(mem, m);
+        LOGGER_WARNING(env->log, "DHT group chats initialisation failed");
+        kill_net_crypto(net_crypto, ev, env->log);
+        kill_dht(dht);
+        kill_networking(net, env->log, ev);
+        friendreq_kill(fr);
         return nullptr;
     }
-    m->group_announce = group_announce;
 
-    if (options->dht_announcements_enabled) {
-        m->forwarding = new_forwarding(m->log, m->mem, m->rng, m->mono_time, m->dht, m->net);
-        if (m->forwarding != nullptr) {
-            m->announce = new_announcements(m->log, m->mem, m->secure_mem, m->rng, m->mono_time, m->forwarding, m->dht, m->net);
+    Forwarding *TOX_OWNED _Nullable forwarding = nullptr;
+    Announcements *TOX_OWNED _Nullable announce = nullptr;
+
+    if (opts.dht_announcements_enabled) {
+        forwarding = new_forwarding(mem, rng);
+        if (forwarding != nullptr) {
+            announce = new_announcements(env->log, mem, secure_mem, rng, env->mono_time, dht);
         }
     }
 
-    Onion *onion = new_onion(m->log, m->mem, m->secure_mem, m->mono_time, m->rng, m->dht, m->net);
-    Onion_Announce *onion_a = new_onion_announce(m->log, m->mem, m->secure_mem, m->rng, m->mono_time, m->dht, m->net);
-    Onion_Client *onion_c = new_onion_client(m->log, m->mem, m->rng, m->mono_time, m->net_crypto, m->dht, m->net);
-    Friend_Connections *fr_c = nullptr;
+    Onion *TOX_OWNED _Nullable onion = new_onion(env->log, mem, secure_mem, env->mono_time, rng, dht);
+    Onion_Announce *TOX_OWNED _Nullable onion_a = new_onion_announce(env->log, mem, secure_mem, rng, env->mono_time, dht);
+    Onion_Client *TOX_OWNED _Nullable onion_c = new_onion_client(mem, rng);
+    Friend_Connections *TOX_OWNED _Nullable fr_c = nullptr;
 
     if (onion_c != nullptr) {
-        fr_c = new_friend_connections(m->log, m->mem, m->mono_time, m->ns, onion_c, m->dht, m->net_crypto, m->net, options->local_discovery_enabled);
+        fr_c = new_friend_connections(env->log, mem, ns, opts.local_discovery_enabled);
     }
 
-    if ((options->dht_announcements_enabled && (m->forwarding == nullptr || m->announce == nullptr)) ||
+    if ((opts.dht_announcements_enabled && (forwarding == nullptr || announce == nullptr)) ||
             onion == nullptr || onion_a == nullptr || onion_c == nullptr || fr_c == nullptr) {
-        LOGGER_WARNING(m->log, "onion initialisation failed");
+        LOGGER_WARNING(env->log, "onion initialisation failed");
 
         kill_onion(onion);
         kill_onion_announce(onion_a);
-        kill_friend_connections(fr_c);
+        kill_friend_connections(fr_c, env->log, env->mono_time, dht, net_crypto, onion_c, net);
         kill_onion_client(onion_c);
-        kill_gca(m->group_announce);
-        kill_announcements(m->announce);
-        kill_forwarding(m->forwarding);
-        kill_net_crypto(m->net_crypto);
-        netprof_kill(mem, m->tcp_np);
-        kill_dht(m->dht);
-        kill_networking(m->net);
-        friendreq_kill(m->fr);
-        mem_delete(mem, m);
+        kill_gca(group_announce);
+        kill_announcements(announce);
+        kill_forwarding(forwarding);
+        kill_net_crypto(net_crypto, ev, env->log);
+        kill_dht(dht);
+        kill_networking(net, env->log, ev);
+        friendreq_kill(fr);
         return nullptr;
     }
-    m->onion = onion;
-    m->onion_a = onion_a;
-    m->onion_c = onion_c;
-    m->fr_c = fr_c;
 
-    gca_onion_init(m->group_announce, m->onion_a);
-
-    GC_Session *group_handler = new_dht_groupchats(m);
+    GC_Session *TOX_OWNED _Nullable group_handler = new_dht_groupchats(mem);
     if (group_handler == nullptr) {
-        LOGGER_WARNING(m->log, "conferences initialisation failed");
+        LOGGER_WARNING(env->log, "conferences initialisation failed");
 
-        kill_onion(m->onion);
-        kill_onion_announce(m->onion_a);
-        kill_friend_connections(m->fr_c);
-        kill_onion_client(m->onion_c);
-        kill_gca(m->group_announce);
-        kill_announcements(m->announce);
-        kill_forwarding(m->forwarding);
-        kill_net_crypto(m->net_crypto);
-        netprof_kill(mem, m->tcp_np);
-        kill_dht(m->dht);
-        kill_networking(m->net);
-        friendreq_kill(m->fr);
-        mem_delete(mem, m);
+        kill_onion(onion);
+        kill_onion_announce(onion_a);
+        kill_friend_connections(fr_c, env->log, env->mono_time, dht, net_crypto, onion_c, net);
+        kill_onion_client(onion_c);
+        kill_gca(group_announce);
+        kill_announcements(announce);
+        kill_forwarding(forwarding);
+        kill_net_crypto(net_crypto, ev, env->log);
+        kill_dht(dht);
+        kill_networking(net, env->log, ev);
+        friendreq_kill(fr);
         return nullptr;
     }
-    m->group_handler = group_handler;
 
-    if (options->tcp_server_port != 0) {
-        m->tcp_server = new_tcp_server(m->log, m->mem, m->rng, m->ns, m->mono_time, m->ev, options->ipv6enabled, 1,
-                                       &options->tcp_server_port, dht_get_self_secret_key(m->dht),
-                                       m->onion, m->forwarding);
+    TCP_Server *TOX_OWNED _Nullable tcp_server = nullptr;
+    if (opts.tcp_server_port != 0) {
+        const uint16_t port = opts.tcp_server_port;
+        tcp_server = new_tcp_server(env->log, mem, rng, ns, ev, opts.ipv6enabled, 1,
+                                    &port, dht_get_self_secret_key(dht));
 
-        if (m->tcp_server == nullptr) {
-            LOGGER_WARNING(m->log, "TCP server initialisation failed");
+        if (tcp_server == nullptr) {
+            LOGGER_WARNING(env->log, "TCP server initialisation failed");
 
-            kill_onion(m->onion);
-            kill_onion_announce(m->onion_a);
-            kill_dht_groupchats(m->group_handler);
-            kill_friend_connections(m->fr_c);
-            kill_onion_client(m->onion_c);
-            kill_gca(m->group_announce);
-            kill_announcements(m->announce);
-            kill_forwarding(m->forwarding);
-            kill_net_crypto(m->net_crypto);
-            netprof_kill(mem, m->tcp_np);
-            kill_dht(m->dht);
-            kill_networking(m->net);
-            friendreq_kill(m->fr);
-            mem_delete(mem, m);
+            kill_onion(onion);
+            kill_onion_announce(onion_a);
+            kill_dht_groupchats(group_handler, nullptr, env, ev);
+            kill_friend_connections(fr_c, env->log, env->mono_time, dht, net_crypto, onion_c, net);
+            kill_onion_client(onion_c);
+            kill_gca(group_announce);
+            kill_announcements(announce);
+            kill_forwarding(forwarding);
+            kill_net_crypto(net_crypto, ev, env->log);
+            kill_dht(dht);
+            kill_networking(net, env->log, ev);
+            friendreq_kill(fr);
 
-            if (error != nullptr) {
-                *error = MESSENGER_ERROR_TCP_SERVER;
-            }
-
+            *error = MESSENGER_ERROR_TCP_SERVER;
             return nullptr;
         }
     }
 
-    m->options = *options;
-    friendreq_init(m->fr, m->fr_c);
+    Messenger *m = (Messenger *)calloc(1, sizeof(Messenger));
+    if (m == nullptr) {
+        kill_tcp_server(tcp_server, ev, env->log);
+        kill_onion(onion);
+        kill_onion_announce(onion_a);
+        kill_dht_groupchats(group_handler, nullptr, env, ev);
+        kill_friend_connections(fr_c, env->log, env->mono_time, dht, net_crypto, onion_c, net);
+        kill_onion_client(onion_c);
+        kill_gca(group_announce);
+        kill_announcements(announce);
+        kill_forwarding(forwarding);
+        kill_net_crypto(net_crypto, ev, env->log);
+        kill_dht(dht);
+        kill_networking(net, env->log, ev);
+        friendreq_kill(fr);
+        return nullptr;
+    }
+
+    m->mem = mem;
+    m->secure_mem = secure_mem;
+    m->rng = rng;
+    m->ns = ns;
+
+    m->net = net;
+    m->net_crypto = net_crypto;
+    m->dht = dht;
+    m->forwarding = forwarding;
+    m->announce = announce;
+    m->onion = onion;
+    m->onion_a = onion_a;
+    m->onion_c = onion_c;
+    m->fr_c = fr_c;
+    m->tcp_server = tcp_server;
+    m->fr = fr;
+    m->group_handler = group_handler;
+    m->group_announce = group_announce;
+    m->conferences_object = nullptr;
+
+    m->options = opts;
     set_nospam(m->fr, random_u32(m->rng));
-    set_filter_function(m->fr, &friend_already_added, m);
 
     m->lastdump = 0;
     m->is_receiving_file = 0;
 
-    m_register_default_plugins(m);
-    callback_friendrequest(m->fr, m_handle_friend_request, m);
-
-    if (error != nullptr) {
-        *error = MESSENGER_ERROR_NONE;
-    }
-
+    *error = MESSENGER_ERROR_NONE;
     return m;
 }
 
@@ -3745,56 +4976,69 @@ Messenger *new_messenger(Mono_Time *mono_time, const Memory *mem, const Memory *
  *
  * Free all datastructures.
  */
-void kill_messenger(Messenger *m)
+void kill_messenger(Messenger *TOX_OWNED _Nullable m, const Messenger_Env *env, Ev *ev)
 {
     if (m == nullptr) {
         return;
     }
 
-    if (m->tcp_server != nullptr) {
-        kill_tcp_server(m->tcp_server);
+    const Logger *log = env != nullptr ? env->log : nullptr;
+    const Mono_Time *mono_time = env != nullptr ? env->mono_time : nullptr;
+
+    struct Group_Chats *confs = TOX_TAKE(m->conferences_object);
+    kill_groupchats(confs, m, env);
+
+    GC_Session *gh = TOX_TAKE(m->group_handler);
+    kill_dht_groupchats(gh, m, env, ev);
+
+    kill_groupchats(TOX_TAKE(m->conferences_object), nullptr, env);
+    kill_dht_groupchats(TOX_TAKE(m->group_handler), nullptr, env, ev);
+
+    kill_tcp_server(TOX_TAKE(m->tcp_server), ev, log);
+    kill_onion(TOX_TAKE(m->onion));
+    kill_onion_announce(TOX_TAKE(m->onion_a));
+
+    Friend_Connections *fr_c = TOX_TAKE(m->fr_c);
+    Onion_Client *onion_c = TOX_TAKE(m->onion_c);
+    Net_Crypto *net_crypto = TOX_TAKE(m->net_crypto);
+    DHT *dht = TOX_TAKE(m->dht);
+    Networking_Core *net = TOX_TAKE(m->net);
+
+    kill_friend_connections(fr_c, log, mono_time, dht, net_crypto, onion_c, net);
+    kill_onion_client(onion_c);
+    kill_gca(TOX_TAKE(m->group_announce));
+    kill_announcements(TOX_TAKE(m->announce));
+    kill_forwarding(TOX_TAKE(m->forwarding));
+    kill_net_crypto(net_crypto, ev, log);
+    kill_dht(dht);
+    kill_networking(net, log, ev);
+
+    const uint32_t f_cap = m->friends_cap;
+    Friend *friends = TOX_TAKE(m->friends);
+    TOX_SET(m->friends, m->friends_cap, nullptr, 0);
+    m->num_friends = 0;
+    if (friends != nullptr) {
+        for (uint32_t i = 0; i < f_cap; ++i) {
+            cleanup_friend(&friends[i]);
+        }
+        cleanup_friend(friends);
+        free(friends);
     }
 
-    kill_onion(m->onion);
-    kill_onion_announce(m->onion_a);
-    kill_dht_groupchats(m->group_handler);
-    kill_friend_connections(m->fr_c);
-    kill_onion_client(m->onion_c);
-    kill_gca(m->group_announce);
-    kill_announcements(m->announce);
-    kill_forwarding(m->forwarding);
-    kill_net_crypto(m->net_crypto);
-    netprof_kill(m->mem, m->tcp_np);
-    kill_dht(m->dht);
-    kill_networking(m->net);
-
-    for (uint32_t i = 0; i < m->num_friends; ++i) {
-        clear_receipts(m, i);
-    }
-
-    mem_delete(m->mem, m->friends);
-    friendreq_kill(m->fr);
-
-    mem_delete(m->mem, m->options.state_plugins);
-    mem_delete(m->mem, m);
+    friendreq_kill(TOX_TAKE(m->fr));
+    free(m);
 }
 
-bool m_is_receiving_file(Messenger *m)
+bool m_is_receiving_file(const Messenger *m)
 {
-    // Only run the expensive loop below once every 64 tox_iterate calls.
-    const uint8_t skip_count = 64;
-
-    if (m->is_receiving_file != 0) {
-        --m->is_receiving_file;
-        return true;
+    if (m->friends == nullptr) {
+        return false;
     }
 
-    // TODO(iphydf): This is a very expensive loop. Consider keeping track of
-    // the number of live file transfers.
-    for (size_t friend_number = 0; friend_number < m->num_friends; ++friend_number) {
-        for (size_t i = 0; i < MAX_CONCURRENT_FILE_PIPES; ++i) {
+    const uint32_t limit = min_u32(m->num_friends, m->friends_cap);
+    for (uint32_t friend_number = 0; friend_number < limit; ++friend_number) {
+        for (uint32_t i = 0; i < MAX_CONCURRENT_FILE_PIPES; ++i) {
             if (m->friends[friend_number].file_receiving[i].status == FILESTATUS_TRANSFERRING) {
-                m->is_receiving_file = skip_count;
                 return true;
             }
         }

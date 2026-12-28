@@ -5,6 +5,7 @@
 #include "events_alloc.h"
 
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../attributes.h"
@@ -12,6 +13,7 @@
 #include "../bin_unpack.h"
 #include "../ccompat.h"
 #include "../mem.h"
+#include "../os_memory.h"
 #include "../tox.h"
 #include "../tox_event.h"
 #include "../tox_event_struct.h"
@@ -68,11 +70,9 @@ Tox_Group_Privacy_State tox_event_group_privacy_state_get_privacy_state(const To
 
 static void tox_event_group_privacy_state_construct(Tox_Event_Group_Privacy_State *_Nonnull group_privacy_state)
 {
-    *group_privacy_state = (Tox_Event_Group_Privacy_State) {
-        0
-    };
+    (void)group_privacy_state;
 }
-static void tox_event_group_privacy_state_destruct(Tox_Event_Group_Privacy_State *_Nonnull group_privacy_state, const Memory *_Nonnull mem)
+static void tox_event_group_privacy_state_destruct(Tox_Event_Group_Privacy_State *TOX_EMPTIES _Nonnull group_privacy_state, const Memory *_Nonnull mem)
 {
     return;
 }
@@ -109,10 +109,10 @@ const Tox_Event_Group_Privacy_State *tox_event_get_group_privacy_state(const Tox
     return event->type == TOX_EVENT_TYPE_GROUP_PRIVACY_STATE ? event->data.group_privacy_state : nullptr;
 }
 
-Tox_Event_Group_Privacy_State *tox_event_group_privacy_state_new(const Memory *mem)
+Tox_Event_Group_Privacy_State *TOX_OWNED _Nullable tox_event_group_privacy_state_new(const Memory *mem)
 {
     Tox_Event_Group_Privacy_State *const group_privacy_state =
-        (Tox_Event_Group_Privacy_State *)mem_alloc(mem, sizeof(Tox_Event_Group_Privacy_State));
+        (Tox_Event_Group_Privacy_State *)calloc(1, sizeof(Tox_Event_Group_Privacy_State));
 
     if (group_privacy_state == nullptr) {
         return nullptr;
@@ -122,48 +122,46 @@ Tox_Event_Group_Privacy_State *tox_event_group_privacy_state_new(const Memory *m
     return group_privacy_state;
 }
 
-void tox_event_group_privacy_state_free(Tox_Event_Group_Privacy_State *group_privacy_state, const Memory *mem)
+void tox_event_group_privacy_state_free(Tox_Event_Group_Privacy_State *TOX_OWNED _Nullable group_privacy_state, const Memory *mem)
 {
+    (void)mem;
     if (group_privacy_state != nullptr) {
         tox_event_group_privacy_state_destruct(group_privacy_state, mem);
+        free(group_privacy_state);
     }
-    mem_delete(mem, group_privacy_state);
 }
 
-static void tox_events_add_group_privacy_state(Tox_Events_State *_Nonnull state, Tox_Event_Group_Privacy_State *_Nonnull group_privacy_state)
+static void tox_events_add_group_privacy_state(Tox_Events_State *_Nonnull state, Tox_Event_Group_Privacy_State *TOX_OWNED _Nonnull group_privacy_state)
 {
+    const Memory *mem = os_memory();
     if (state->events == nullptr) {
-        tox_event_group_privacy_state_free(group_privacy_state, state->mem);
+        tox_event_group_privacy_state_free(group_privacy_state, mem);
         return;
     }
 
-    Tox_Event event;
+    Tox_Event event = {0};
     event.type = TOX_EVENT_TYPE_GROUP_PRIVACY_STATE;
     event.data.group_privacy_state = group_privacy_state;
 
     if (!tox_events_add(state->events, &event)) {
-        tox_event_group_privacy_state_free(group_privacy_state, state->mem);
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
     }
 }
 
-bool tox_event_group_privacy_state_unpack(
-    Tox_Event_Group_Privacy_State **event, Bin_Unpack *bu, const Memory *mem)
+Tox_Event_Group_Privacy_State *TOX_OWNED _Nullable tox_event_group_privacy_state_unpack(Bin_Unpack *bu, const Memory *mem)
 {
-    assert(event != nullptr);
-    Tox_Event_Group_Privacy_State *const unpacked = tox_event_group_privacy_state_new(mem);
+    Tox_Event_Group_Privacy_State *TOX_SINGLE const unpacked = tox_event_group_privacy_state_new(mem);
 
     if (unpacked == nullptr) {
-        return false;
+        return nullptr;
     }
 
     if (!tox_event_group_privacy_state_unpack_into(unpacked, bu)) {
         tox_event_group_privacy_state_free(unpacked, mem);
-        return false;
+        return nullptr;
     }
 
-    *event = unpacked;
-    return true;
+    return unpacked;
 }
 
 /*****************************************************
@@ -178,7 +176,7 @@ void tox_events_handle_group_privacy_state(
     Tox_Group_Privacy_State privacy_state,
     Tox_Events_State *state)
 {
-    Tox_Event_Group_Privacy_State *group_privacy_state = tox_event_group_privacy_state_new(state->mem);
+    Tox_Event_Group_Privacy_State *TOX_SINGLE group_privacy_state = tox_event_group_privacy_state_new(os_memory());
 
     if (group_privacy_state == nullptr) {
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;

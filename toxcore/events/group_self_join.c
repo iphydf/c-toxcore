@@ -5,6 +5,7 @@
 #include "events_alloc.h"
 
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../attributes.h"
@@ -12,6 +13,7 @@
 #include "../bin_unpack.h"
 #include "../ccompat.h"
 #include "../mem.h"
+#include "../os_memory.h"
 #include "../tox.h"
 #include "../tox_event.h"
 #include "../tox_event_struct.h"
@@ -54,11 +56,9 @@ const uint8_t *tox_event_group_self_join_get_group_chat_id(const Tox_Event_Group
 
 static void tox_event_group_self_join_construct(Tox_Event_Group_Self_Join *_Nonnull group_self_join)
 {
-    *group_self_join = (Tox_Event_Group_Self_Join) {
-        0
-    };
+    (void)group_self_join;
 }
-static void tox_event_group_self_join_destruct(Tox_Event_Group_Self_Join *_Nonnull group_self_join, const Memory *_Nonnull mem)
+static void tox_event_group_self_join_destruct(Tox_Event_Group_Self_Join *TOX_EMPTIES _Nonnull group_self_join, const Memory *_Nonnull mem)
 {
     return;
 }
@@ -93,10 +93,10 @@ const Tox_Event_Group_Self_Join *tox_event_get_group_self_join(const Tox_Event *
     return event->type == TOX_EVENT_TYPE_GROUP_SELF_JOIN ? event->data.group_self_join : nullptr;
 }
 
-Tox_Event_Group_Self_Join *tox_event_group_self_join_new(const Memory *mem)
+Tox_Event_Group_Self_Join *TOX_OWNED _Nullable tox_event_group_self_join_new(const Memory *mem)
 {
     Tox_Event_Group_Self_Join *const group_self_join =
-        (Tox_Event_Group_Self_Join *)mem_alloc(mem, sizeof(Tox_Event_Group_Self_Join));
+        (Tox_Event_Group_Self_Join *)calloc(1, sizeof(Tox_Event_Group_Self_Join));
 
     if (group_self_join == nullptr) {
         return nullptr;
@@ -106,48 +106,46 @@ Tox_Event_Group_Self_Join *tox_event_group_self_join_new(const Memory *mem)
     return group_self_join;
 }
 
-void tox_event_group_self_join_free(Tox_Event_Group_Self_Join *group_self_join, const Memory *mem)
+void tox_event_group_self_join_free(Tox_Event_Group_Self_Join *TOX_OWNED _Nullable group_self_join, const Memory *mem)
 {
+    (void)mem;
     if (group_self_join != nullptr) {
         tox_event_group_self_join_destruct(group_self_join, mem);
+        free(group_self_join);
     }
-    mem_delete(mem, group_self_join);
 }
 
-static void tox_events_add_group_self_join(Tox_Events_State *_Nonnull state, Tox_Event_Group_Self_Join *_Nonnull group_self_join)
+static void tox_events_add_group_self_join(Tox_Events_State *_Nonnull state, Tox_Event_Group_Self_Join *TOX_OWNED _Nonnull group_self_join)
 {
+    const Memory *mem = os_memory();
     if (state->events == nullptr) {
-        tox_event_group_self_join_free(group_self_join, state->mem);
+        tox_event_group_self_join_free(group_self_join, mem);
         return;
     }
 
-    Tox_Event event;
+    Tox_Event event = {0};
     event.type = TOX_EVENT_TYPE_GROUP_SELF_JOIN;
     event.data.group_self_join = group_self_join;
 
     if (!tox_events_add(state->events, &event)) {
-        tox_event_group_self_join_free(group_self_join, state->mem);
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
     }
 }
 
-bool tox_event_group_self_join_unpack(
-    Tox_Event_Group_Self_Join **event, Bin_Unpack *bu, const Memory *mem)
+Tox_Event_Group_Self_Join *TOX_OWNED _Nullable tox_event_group_self_join_unpack(Bin_Unpack *bu, const Memory *mem)
 {
-    assert(event != nullptr);
-    Tox_Event_Group_Self_Join *const unpacked = tox_event_group_self_join_new(mem);
+    Tox_Event_Group_Self_Join *TOX_SINGLE const unpacked = tox_event_group_self_join_new(mem);
 
     if (unpacked == nullptr) {
-        return false;
+        return nullptr;
     }
 
     if (!tox_event_group_self_join_unpack_into(unpacked, bu)) {
         tox_event_group_self_join_free(unpacked, mem);
-        return false;
+        return nullptr;
     }
 
-    *event = unpacked;
-    return true;
+    return unpacked;
 }
 
 /*****************************************************
@@ -161,7 +159,7 @@ void tox_events_handle_group_self_join(
     const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE],
     Tox_Events_State *state)
 {
-    Tox_Event_Group_Self_Join *group_self_join = tox_event_group_self_join_new(state->mem);
+    Tox_Event_Group_Self_Join *TOX_SINGLE group_self_join = tox_event_group_self_join_new(os_memory());
 
     if (group_self_join == nullptr) {
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;

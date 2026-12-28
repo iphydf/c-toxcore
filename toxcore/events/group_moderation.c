@@ -5,6 +5,7 @@
 #include "events_alloc.h"
 
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../attributes.h"
@@ -12,6 +13,7 @@
 #include "../bin_unpack.h"
 #include "../ccompat.h"
 #include "../mem.h"
+#include "../os_memory.h"
 #include "../tox.h"
 #include "../tox_event.h"
 #include "../tox_event_struct.h"
@@ -118,11 +120,9 @@ Tox_Group_Mod_Event tox_event_group_moderation_get_mod_type(const Tox_Event_Grou
 
 static void tox_event_group_moderation_construct(Tox_Event_Group_Moderation *_Nonnull group_moderation)
 {
-    *group_moderation = (Tox_Event_Group_Moderation) {
-        0
-    };
+    (void)group_moderation;
 }
-static void tox_event_group_moderation_destruct(Tox_Event_Group_Moderation *_Nonnull group_moderation, const Memory *_Nonnull mem)
+static void tox_event_group_moderation_destruct(Tox_Event_Group_Moderation *TOX_EMPTIES _Nonnull group_moderation, const Memory *_Nonnull mem)
 {
     return;
 }
@@ -167,10 +167,10 @@ const Tox_Event_Group_Moderation *tox_event_get_group_moderation(const Tox_Event
     return event->type == TOX_EVENT_TYPE_GROUP_MODERATION ? event->data.group_moderation : nullptr;
 }
 
-Tox_Event_Group_Moderation *tox_event_group_moderation_new(const Memory *mem)
+Tox_Event_Group_Moderation *TOX_OWNED _Nullable tox_event_group_moderation_new(const Memory *mem)
 {
     Tox_Event_Group_Moderation *const group_moderation =
-        (Tox_Event_Group_Moderation *)mem_alloc(mem, sizeof(Tox_Event_Group_Moderation));
+        (Tox_Event_Group_Moderation *)calloc(1, sizeof(Tox_Event_Group_Moderation));
 
     if (group_moderation == nullptr) {
         return nullptr;
@@ -180,48 +180,46 @@ Tox_Event_Group_Moderation *tox_event_group_moderation_new(const Memory *mem)
     return group_moderation;
 }
 
-void tox_event_group_moderation_free(Tox_Event_Group_Moderation *group_moderation, const Memory *mem)
+void tox_event_group_moderation_free(Tox_Event_Group_Moderation *TOX_OWNED _Nullable group_moderation, const Memory *mem)
 {
+    (void)mem;
     if (group_moderation != nullptr) {
         tox_event_group_moderation_destruct(group_moderation, mem);
+        free(group_moderation);
     }
-    mem_delete(mem, group_moderation);
 }
 
-static void tox_events_add_group_moderation(Tox_Events_State *_Nonnull state, Tox_Event_Group_Moderation *_Nonnull group_moderation)
+static void tox_events_add_group_moderation(Tox_Events_State *_Nonnull state, Tox_Event_Group_Moderation *TOX_OWNED _Nonnull group_moderation)
 {
+    const Memory *mem = os_memory();
     if (state->events == nullptr) {
-        tox_event_group_moderation_free(group_moderation, state->mem);
+        tox_event_group_moderation_free(group_moderation, mem);
         return;
     }
 
-    Tox_Event event;
+    Tox_Event event = {0};
     event.type = TOX_EVENT_TYPE_GROUP_MODERATION;
     event.data.group_moderation = group_moderation;
 
     if (!tox_events_add(state->events, &event)) {
-        tox_event_group_moderation_free(group_moderation, state->mem);
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
     }
 }
 
-bool tox_event_group_moderation_unpack(
-    Tox_Event_Group_Moderation **event, Bin_Unpack *bu, const Memory *mem)
+Tox_Event_Group_Moderation *TOX_OWNED _Nullable tox_event_group_moderation_unpack(Bin_Unpack *bu, const Memory *mem)
 {
-    assert(event != nullptr);
-    Tox_Event_Group_Moderation *const unpacked = tox_event_group_moderation_new(mem);
+    Tox_Event_Group_Moderation *TOX_SINGLE const unpacked = tox_event_group_moderation_new(mem);
 
     if (unpacked == nullptr) {
-        return false;
+        return nullptr;
     }
 
     if (!tox_event_group_moderation_unpack_into(unpacked, bu)) {
         tox_event_group_moderation_free(unpacked, mem);
-        return false;
+        return nullptr;
     }
 
-    *event = unpacked;
-    return true;
+    return unpacked;
 }
 
 /*****************************************************
@@ -240,7 +238,7 @@ void tox_events_handle_group_moderation(
     Tox_Group_Mod_Event mod_type,
     Tox_Events_State *state)
 {
-    Tox_Event_Group_Moderation *group_moderation = tox_event_group_moderation_new(state->mem);
+    Tox_Event_Group_Moderation *TOX_SINGLE group_moderation = tox_event_group_moderation_new(os_memory());
 
     if (group_moderation == nullptr) {
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;

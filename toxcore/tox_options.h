@@ -20,6 +20,20 @@
 #define _Nullable
 #endif
 
+#if defined(__SAFE_C__) && !defined(__cplusplus)
+#define TOX_OPT_COUNTED_BY_OR_NULL(n) __counted_by_or_null(n)
+#define TOX_OPT_NOESCAPE _Noescape
+#define TOX_OPT_OWNED _Owned
+#define TOX_OPT_STATIC _Static
+#define TOX_OPT_VIEW _View
+#else
+#define TOX_OPT_COUNTED_BY_OR_NULL(n)
+#define TOX_OPT_NOESCAPE
+#define TOX_OPT_OWNED
+#define TOX_OPT_STATIC
+#define TOX_OPT_VIEW
+#endif
+
 //!TOKSTYLE+
 
 #ifdef __cplusplus
@@ -57,7 +71,7 @@ typedef enum Tox_Options_Proxy_Type {
     TOX_OPTIONS_PROXY_TYPE_SOCKS5,
 } Tox_Options_Proxy_Type;
 
-const char *_Nonnull tox_options_proxy_type_to_string(Tox_Options_Proxy_Type value);
+const char *TOX_OPT_STATIC _Nonnull tox_options_proxy_type_to_string(Tox_Options_Proxy_Type value);
 
 /**
  * @brief Type of savedata to create the Tox instance from.
@@ -79,7 +93,7 @@ typedef enum Tox_Options_Savedata_Type {
     TOX_OPTIONS_SAVEDATA_TYPE_SECRET_KEY,
 } Tox_Options_Savedata_Type;
 
-const char *_Nonnull tox_options_savedata_type_to_string(Tox_Options_Savedata_Type value);
+const char *TOX_OPT_STATIC _Nonnull tox_options_savedata_type_to_string(Tox_Options_Savedata_Type value);
 
 /**
  * @brief Handshake mode for crypto connections.
@@ -126,9 +140,14 @@ const char *_Nonnull tox_handshake_mode_to_string(Tox_Handshake_Mode value);
  * @param message The log message.
  * @param user_data The user data pointer passed to tox_new in options.
  */
-typedef void tox_options_log_cb(struct Tox *_Nonnull tox, Tox_Log_Level level, const char *_Nonnull file,
-                                uint32_t line, const char *_Nonnull func, const char *_Nonnull message,
-                                void *_Nullable user_data);
+typedef void tox_options_log_cb(Tox_Log_Level level, const char *_Nonnull file,
+                                uint32_t line, const char *_Nonnull func,
+                                const char *_Nonnull TOX_OPT_NOESCAPE message);
+
+typedef struct TOX_OPT_VIEW Tox_Savedata_View {
+    const uint8_t *_Nullable TOX_OPT_COUNTED_BY_OR_NULL(length) data;
+    size_t length;
+} Tox_Savedata_View;
 
 /**
  * @brief This struct contains all the startup options for Tox.
@@ -187,20 +206,23 @@ Tox_Options_Savedata_Type tox_options_get_savedata_type(const Tox_Options *_Nonn
 
 void tox_options_set_savedata_type(Tox_Options *_Nonnull options, Tox_Options_Savedata_Type savedata_type);
 
-const uint8_t *_Nullable tox_options_get_savedata_data(const Tox_Options *_Nonnull options);
+Tox_Savedata_View tox_options_get_savedata(const Tox_Options *_Nonnull options);
 
 bool tox_options_set_savedata_data(
-    Tox_Options *_Nonnull options, const uint8_t savedata_data[_Nullable], size_t length);
+    Tox_Options *_Nonnull options, const uint8_t savedata_data[_Nullable TOX_OPT_COUNTED_BY_OR_NULL(length)], size_t length);
 
 size_t tox_options_get_savedata_length(const Tox_Options *_Nonnull options);
 
+typedef struct Tox_Options_Log_Callback {
+    tox_options_log_cb *_Nullable cb;
+} Tox_Options_Log_Callback;
+
 tox_options_log_cb *_Nullable tox_options_get_log_callback(const Tox_Options *_Nonnull options);
 
+void tox_options_get_log_callback_out(const Tox_Options *_Nonnull options,
+                                      Tox_Options_Log_Callback *_Nonnull out);
+
 void tox_options_set_log_callback(Tox_Options *_Nonnull options, tox_options_log_cb *_Nullable log_callback);
-
-void *_Nullable tox_options_get_log_user_data(const Tox_Options *_Nonnull options);
-
-void tox_options_set_log_user_data(Tox_Options *_Nonnull options, void *_Nullable log_user_data);
 
 bool tox_options_get_experimental_owned_data(const Tox_Options *_Nonnull options);
 
@@ -264,6 +286,16 @@ typedef enum Tox_Err_Options_New {
 const char *_Nonnull tox_err_options_new_to_string(Tox_Err_Options_New value);
 
 /**
+ * @brief Releases all resources associated with an options objects.
+ *
+ * Passing a pointer that was not returned by tox_options_new results in
+ * undefined behaviour.
+ *
+ * This function behaves like `free()`, so NULL is an acceptable argument value.
+ */
+void tox_options_free(Tox_Options *TOX_OPT_OWNED _Nullable options);
+
+/**
  * @brief Allocates a new Tox_Options object and initialises it with the default
  *   options.
  *
@@ -275,17 +307,7 @@ const char *_Nonnull tox_err_options_new_to_string(Tox_Err_Options_New value);
  *
  * @return A new Tox_Options object with default options or NULL on failure.
  */
-Tox_Options *_Nullable tox_options_new(Tox_Err_Options_New *_Nullable error);
-
-/**
- * @brief Releases all resources associated with an options objects.
- *
- * Passing a pointer that was not returned by tox_options_new results in
- * undefined behaviour.
- *
- * This function behaves like `free()`, so NULL is an acceptable argument value.
- */
-void tox_options_free(Tox_Options *_Nullable options);
+Tox_Options *TOX_OPT_OWNED _Nullable tox_options_new(Tox_Err_Options_New *_Nullable error);
 
 /** @} */
 
@@ -304,12 +326,12 @@ typedef Tox_Options_Proxy_Type Tox_Proxy_Type;
 #define TOX_PROXY_TYPE_NONE TOX_OPTIONS_PROXY_TYPE_NONE
 #define TOX_PROXY_TYPE_HTTP TOX_OPTIONS_PROXY_TYPE_HTTP
 #define TOX_PROXY_TYPE_SOCKS5 TOX_OPTIONS_PROXY_TYPE_SOCKS5
-const char *_Nonnull tox_proxy_type_to_string(Tox_Proxy_Type value);
+const char *TOX_OPT_STATIC _Nonnull tox_proxy_type_to_string(Tox_Proxy_Type value);
 typedef Tox_Options_Savedata_Type Tox_Savedata_Type;
 #define TOX_SAVEDATA_TYPE_NONE TOX_OPTIONS_SAVEDATA_TYPE_NONE
 #define TOX_SAVEDATA_TYPE_TOX_SAVE TOX_OPTIONS_SAVEDATA_TYPE_TOX_SAVE
 #define TOX_SAVEDATA_TYPE_SECRET_KEY TOX_OPTIONS_SAVEDATA_TYPE_SECRET_KEY
-const char *_Nonnull tox_savedata_type_to_string(Tox_Savedata_Type value);
+const char *TOX_OPT_STATIC _Nonnull tox_savedata_type_to_string(Tox_Savedata_Type value);
 typedef tox_options_log_cb tox_log_cb;
 void tox_options_set_savedata_length(Tox_Options *_Nonnull options, size_t savedata_length);
 #ifdef __cplusplus

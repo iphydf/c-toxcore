@@ -5,6 +5,7 @@
 #include "events_alloc.h"
 
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../attributes.h"
@@ -12,6 +13,7 @@
 #include "../bin_unpack.h"
 #include "../ccompat.h"
 #include "../mem.h"
+#include "../os_memory.h"
 #include "../tox.h"
 #include "../tox_event.h"
 #include "../tox_event_struct.h"
@@ -27,7 +29,7 @@
 struct Tox_Event_Group_Password {
     uint32_t group_number;
     uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE];
-    uint8_t *_Nullable password;
+    uint8_t *TOX_OWNED _Nullable TOX_COUNTED_BY_OR_NULL(password_length) password;
     uint32_t password_length;
 };
 
@@ -40,6 +42,20 @@ uint32_t tox_event_group_password_get_group_number(const Tox_Event_Group_Passwor
 {
     assert(group_password != nullptr);
     return group_password->group_number;
+}
+
+static bool unpack_field_password(Tox_Event_Group_Password *_Nonnull event, Bin_Unpack *_Nonnull bu)
+{
+    Bin_Unpack_Bytes tmp = {nullptr, 0};
+    if (!bin_unpack_bin(bu, &tmp)) {
+        free(TOX_TAKE(tmp.data));
+        return false;
+    }
+    uint8_t *old = TOX_TAKE(event->password);
+    uint8_t *new_data = TOX_TAKE(tmp.data);
+    TOX_SET(event->password, event->password_length, new_data, tmp.length);
+    free(old);
+    return true;
 }
 
 static bool tox_event_group_password_set_group_chat_id(Tox_Event_Group_Password *_Nonnull group_password, const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE])
@@ -55,14 +71,12 @@ const uint8_t *tox_event_group_password_get_group_chat_id(const Tox_Event_Group_
 }
 
 static bool tox_event_group_password_set_password(Tox_Event_Group_Password *_Nonnull group_password,
-        const Memory *_Nonnull mem, const uint8_t *_Nullable password, uint32_t password_length)
+        const Memory *_Nonnull mem, const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(password_length) password, uint32_t password_length)
 {
     assert(group_password != nullptr);
-    if (group_password->password != nullptr) {
-        mem_delete(mem, group_password->password);
-        group_password->password = nullptr;
-        group_password->password_length = 0;
-    }
+    uint8_t *old_password = TOX_TAKE(group_password->password);
+    TOX_SET(group_password->password, group_password->password_length, nullptr, 0);
+    free(old_password);
 
     if (password == nullptr) {
         assert(password_length == 0);
@@ -70,8 +84,7 @@ static bool tox_event_group_password_set_password(Tox_Event_Group_Password *_Non
     }
 
     if (password_length == 0) {
-        group_password->password = nullptr;
-        group_password->password_length = 0;
+        TOX_SET(group_password->password, group_password->password_length, nullptr, 0);
         return true;
     }
 
@@ -82,8 +95,7 @@ static bool tox_event_group_password_set_password(Tox_Event_Group_Password *_Non
     }
 
     memcpy(password_copy, password, password_length);
-    group_password->password = password_copy;
-    group_password->password_length = password_length;
+    TOX_SET(group_password->password, group_password->password_length, password_copy, password_length);
     return true;
 }
 uint32_t tox_event_group_password_get_password_length(const Tox_Event_Group_Password *group_password)
@@ -99,13 +111,13 @@ const uint8_t *tox_event_group_password_get_password(const Tox_Event_Group_Passw
 
 static void tox_event_group_password_construct(Tox_Event_Group_Password *_Nonnull group_password)
 {
-    *group_password = (Tox_Event_Group_Password) {
-        0
-    };
+    (void)group_password;
 }
-static void tox_event_group_password_destruct(Tox_Event_Group_Password *_Nonnull group_password, const Memory *_Nonnull mem)
+static void tox_event_group_password_destruct(Tox_Event_Group_Password *TOX_EMPTIES _Nonnull group_password, const Memory *_Nonnull mem)
 {
-    mem_delete(mem, group_password->password);
+    uint8_t *old_password = TOX_TAKE(group_password->password);
+    TOX_SET(group_password->password, group_password->password_length, nullptr, 0);
+    free(old_password);
 }
 
 bool tox_event_group_password_pack(
@@ -126,7 +138,7 @@ static bool tox_event_group_password_unpack_into(Tox_Event_Group_Password *_Nonn
 
     return bin_unpack_u32(bu, &event->group_number)
            && bin_unpack_bin_fixed(bu, event->group_chat_id, TOX_GROUP_CHAT_ID_SIZE)
-           && bin_unpack_bin(bu, &event->password, &event->password_length);
+           && unpack_field_password(event, bu);
 }
 
 /*****************************************************
@@ -140,10 +152,10 @@ const Tox_Event_Group_Password *tox_event_get_group_password(const Tox_Event *ev
     return event->type == TOX_EVENT_TYPE_GROUP_PASSWORD ? event->data.group_password : nullptr;
 }
 
-Tox_Event_Group_Password *tox_event_group_password_new(const Memory *mem)
+Tox_Event_Group_Password *TOX_OWNED _Nullable tox_event_group_password_new(const Memory *mem)
 {
     Tox_Event_Group_Password *const group_password =
-        (Tox_Event_Group_Password *)mem_alloc(mem, sizeof(Tox_Event_Group_Password));
+        (Tox_Event_Group_Password *)calloc(1, sizeof(Tox_Event_Group_Password));
 
     if (group_password == nullptr) {
         return nullptr;
@@ -153,48 +165,46 @@ Tox_Event_Group_Password *tox_event_group_password_new(const Memory *mem)
     return group_password;
 }
 
-void tox_event_group_password_free(Tox_Event_Group_Password *group_password, const Memory *mem)
+void tox_event_group_password_free(Tox_Event_Group_Password *TOX_OWNED _Nullable group_password, const Memory *mem)
 {
+    (void)mem;
     if (group_password != nullptr) {
         tox_event_group_password_destruct(group_password, mem);
+        free(group_password);
     }
-    mem_delete(mem, group_password);
 }
 
-static void tox_events_add_group_password(Tox_Events_State *_Nonnull state, Tox_Event_Group_Password *_Nonnull group_password)
+static void tox_events_add_group_password(Tox_Events_State *_Nonnull state, Tox_Event_Group_Password *TOX_OWNED _Nonnull group_password)
 {
+    const Memory *mem = os_memory();
     if (state->events == nullptr) {
-        tox_event_group_password_free(group_password, state->mem);
+        tox_event_group_password_free(group_password, mem);
         return;
     }
 
-    Tox_Event event;
+    Tox_Event event = {0};
     event.type = TOX_EVENT_TYPE_GROUP_PASSWORD;
     event.data.group_password = group_password;
 
     if (!tox_events_add(state->events, &event)) {
-        tox_event_group_password_free(group_password, state->mem);
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
     }
 }
 
-bool tox_event_group_password_unpack(
-    Tox_Event_Group_Password **event, Bin_Unpack *bu, const Memory *mem)
+Tox_Event_Group_Password *TOX_OWNED _Nullable tox_event_group_password_unpack(Bin_Unpack *bu, const Memory *mem)
 {
-    assert(event != nullptr);
-    Tox_Event_Group_Password *const unpacked = tox_event_group_password_new(mem);
+    Tox_Event_Group_Password *TOX_SINGLE const unpacked = tox_event_group_password_new(mem);
 
     if (unpacked == nullptr) {
-        return false;
+        return nullptr;
     }
 
     if (!tox_event_group_password_unpack_into(unpacked, bu)) {
         tox_event_group_password_free(unpacked, mem);
-        return false;
+        return nullptr;
     }
 
-    *event = unpacked;
-    return true;
+    return unpacked;
 }
 
 /*****************************************************
@@ -206,10 +216,10 @@ bool tox_event_group_password_unpack(
 void tox_events_handle_group_password(
     uint32_t group_number,
     const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE],
-    const uint8_t *password, size_t password_length,
+    const uint8_t *TOX_COUNTED_BY_OR_NULL(password_length) password, size_t password_length,
     Tox_Events_State *state)
 {
-    Tox_Event_Group_Password *group_password = tox_event_group_password_new(state->mem);
+    Tox_Event_Group_Password *TOX_SINGLE group_password = tox_event_group_password_new(os_memory());
 
     if (group_password == nullptr) {
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
@@ -218,8 +228,8 @@ void tox_events_handle_group_password(
 
     tox_event_group_password_set_group_number(group_password, group_number);
     tox_event_group_password_set_group_chat_id(group_password, group_chat_id);
-    if (!tox_event_group_password_set_password(group_password, state->mem, password, password_length)) {
-        tox_event_group_password_free(group_password, state->mem);
+    if (!tox_event_group_password_set_password(group_password, os_memory(), password, password_length)) {
+        tox_event_group_password_free(group_password, os_memory());
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
         return;
     }

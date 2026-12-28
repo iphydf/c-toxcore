@@ -22,13 +22,11 @@
 extern "C" {
 #endif
 
-typedef struct TCP_Priority_List TCP_Priority_List;
-struct TCP_Priority_List {
-    TCP_Priority_List *_Nullable next;
+typedef struct TCP_Priority_Item {
+    uint8_t *TOX_OWNED _Nullable TOX_COUNTED_BY_OR_NULL(size) data;
     uint16_t size;
     uint16_t sent;
-    uint8_t *_Nonnull data;
-};
+} TCP_Priority_Item;
 
 #define NUM_RESERVED_PORTS 16
 #define NUM_CLIENT_CONNECTIONS (256 - NUM_RESERVED_PORTS)
@@ -48,7 +46,7 @@ typedef enum Tcp_Packet {
     TCP_PACKET_FORWARDING               = 11,
 } Tcp_Packet;
 
-const char *_Nonnull tcp_packet_type_to_string(Tcp_Packet type);
+const char *TOX_STATIC _Nonnull tcp_packet_type_to_string(Tcp_Packet type);
 bool tcp_packet_from_int(uint32_t value, Tcp_Packet *_Nonnull out_enum);
 
 #define TCP_HANDSHAKE_PLAIN_SIZE (CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_NONCE_SIZE)
@@ -56,90 +54,53 @@ bool tcp_packet_from_int(uint32_t value, Tcp_Packet *_Nonnull out_enum);
 #define TCP_CLIENT_HANDSHAKE_SIZE (CRYPTO_PUBLIC_KEY_SIZE + TCP_SERVER_HANDSHAKE_SIZE)
 #define TCP_MAX_OOB_DATA_LENGTH 1024
 
-/** frequency to ping connected nodes and timeout in seconds */
 #define TCP_PING_FREQUENCY 30
 #define TCP_PING_TIMEOUT 10
 
-#define MAX_PACKET_SIZE 2048
-
-/** @brief The maximum number of priority packets we queue for one connection.
- *
- * A peer that stops reading makes us queue a reply for each packet it sends.
- * We send the queue whenever the socket becomes writable, so a peer that reads
- * normally never gets near this limit. It only stops a peer that floods us
- * without reading.
- */
-#define TCP_MAX_PRIORITY_PACKETS 1024
+#define MAX_PACKET_SIZE 2048U
+#define TCP_MAX_PRIORITY_PACKETS 1024U
 
 typedef struct TCP_Connection {
-    const Memory *_Nonnull mem;
-    const Random *_Nonnull rng;
-    const Network *_Nonnull ns;
+    const Memory *TOX_STATIC _Nonnull mem;
+    const Random *TOX_STATIC _Nonnull rng;
+    const Network *TOX_STATIC _Nonnull ns;
     Socket sock;
-    IP_Port ip_port;  // for debugging.
-    uint8_t sent_nonce[CRYPTO_NONCE_SIZE]; /* Nonce of sent packets. */
+    IP_Port ip_port;
+    uint8_t sent_nonce[CRYPTO_NONCE_SIZE];
     uint8_t shared_key[CRYPTO_SHARED_KEY_SIZE];
     uint8_t last_packet[2 + MAX_PACKET_SIZE];
     uint16_t last_packet_length;
     uint16_t last_packet_sent;
 
-    TCP_Priority_List *_Nullable priority_queue_start;
-    TCP_Priority_List *_Nullable priority_queue_end;
+    TCP_Priority_Item *TOX_OWNED _Nullable TOX_COUNTED_BY_OR_NULL(priority_queue_cap) priority_queue;
+    uint32_t priority_queue_head;
     uint32_t priority_queue_length;
+    uint32_t priority_queue_cap;
 
-    /* The start of the data `read_tcp_packet` was last asked for, while the rest hasn't arrived. */
-    uint8_t *_Nullable recv_partial; // _Owned
+    uint8_t *TOX_OWNED _Nullable TOX_COUNTED_BY_OR_NULL(recv_partial_wanted) recv_partial;
     uint16_t recv_partial_length;
     uint16_t recv_partial_wanted;
-
-    // This is a shared pointer to the parent's respective Net_Profile object
-    // (either TCP_Server for TCP server packets or TCP_Connections for TCP client packets).
-    Net_Profile *_Nullable net_profile;
 } TCP_Connection;
 
 void wipe_priority_list(TCP_Connection *_Nonnull con);
+void tcp_connection_cleanup(TCP_Connection *TOX_EMPTIES _Nonnull con);
 
-/**
- * @retval 0 if pending data was sent completely
- * @retval -1 if it wasn't
- */
 int send_pending_data_nonpriority(const Logger *_Nonnull logger, TCP_Connection *_Nonnull con);
-
-/**
- * @retval 0 if pending data was sent completely
- * @retval -1 if it wasn't
- */
 int send_pending_data(const Logger *_Nonnull logger, TCP_Connection *_Nonnull con);
 
-/**
- * @retval 1 on success.
- * @retval 0 if could not send packet.
- * @retval -1 on failure (connection must be killed).
- */
-int write_packet_tcp_secure_connection(const Logger *_Nonnull logger, TCP_Connection *_Nonnull con, const uint8_t *_Nonnull data, uint16_t length, bool priority);
+int write_packet_tcp_secure_connection(const Logger *_Nonnull logger, TCP_Connection *_Nonnull con,
+                                       Net_Profile *_Nullable net_profile,
+                                       const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length, bool priority);
 
-/** @brief Read length bytes from the connection's socket.
- *
- * Takes what has arrived out of the socket even when that's less than length,
- * and keeps it in the connection, so the socket is only readable again when
- * more arrives. Until all of it is there, each call must ask for the same
- * length.
- *
- * return length on success
- * return -1 on failure/not enough data yet.
- */
-int read_tcp_packet(const Logger *_Nonnull logger, TCP_Connection *_Nonnull con, uint8_t *_Nonnull data, uint16_t length);
+int read_tcp_packet(const Logger *_Nonnull logger, TCP_Connection *_Nonnull con,
+                    uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length);
 
-/** @brief Free the data `read_tcp_packet` keeps for a packet that hasn't fully arrived. */
 void tcp_free_recv_partial(TCP_Connection *_Nonnull con);
 
-/**
- * @return length of received packet on success.
- * @retval 0 if could not read any packet.
- * @retval -1 on failure (connection must be killed).
- */
-int read_packet_tcp_secure_connection(const Logger *_Nonnull logger, TCP_Connection *_Nonnull con, uint16_t *_Nonnull next_packet_length,
-                                      uint8_t recv_nonce[_Nonnull CRYPTO_NONCE_SIZE], uint8_t *_Nonnull data, uint16_t max_len);
+int read_packet_tcp_secure_connection(const Logger *_Nonnull logger, TCP_Connection *_Nonnull con,
+                                      uint16_t *_Nonnull next_packet_length,
+                                      uint8_t recv_nonce[_Nonnull CRYPTO_NONCE_SIZE],
+                                      uint8_t *_Nonnull TOX_COUNTED_BY(max_len) data, uint16_t max_len);
 
 #ifdef __cplusplus
 } /* extern "C" */

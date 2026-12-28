@@ -18,87 +18,82 @@ Socket net_socket_from_native(int sock)
 
 int ns_close(const Network *ns, Socket sock)
 {
-    return ns->funcs->close(ns->obj, sock);
+    return ns->funcs->close(sock);
 }
 
 Socket ns_accept(const Network *ns, Socket sock)
 {
-    return ns->funcs->accept(ns->obj, sock);
+    return ns->funcs->accept(sock);
 }
 
 int ns_bind(const Network *ns, Socket sock, const IP_Port *addr)
 {
-    return ns->funcs->bind(ns->obj, sock, addr);
+    return ns->funcs->bind(sock, addr);
 }
 
 int ns_listen(const Network *ns, Socket sock, int backlog)
 {
-    return ns->funcs->listen(ns->obj, sock, backlog);
+    return ns->funcs->listen(sock, backlog);
 }
 
 int ns_connect(const Network *ns, Socket sock, const IP_Port *addr)
 {
-    return ns->funcs->connect(ns->obj, sock, addr);
+    return ns->funcs->connect(sock, addr);
 }
 
 int ns_recvbuf(const Network *ns, Socket sock)
 {
-    return ns->funcs->recvbuf(ns->obj, sock);
+    return ns->funcs->recvbuf(sock);
 }
 
-int ns_recv(const Network *ns, Socket sock, uint8_t *buf, size_t len)
+int ns_recv(const Network *ns, Socket sock, uint8_t *TOX_COUNTED_BY(len) buf, size_t len)
 {
-    return ns->funcs->recv(ns->obj, sock, buf, len);
+    return ns->funcs->recv(sock, buf, len);
 }
 
-int ns_recvfrom(const Network *ns, Socket sock, uint8_t *buf, size_t len, IP_Port *addr)
+int ns_recvfrom(const Network *ns, Socket sock, uint8_t *TOX_COUNTED_BY(len) buf, size_t len, IP_Port *addr)
 {
-    return ns->funcs->recvfrom(ns->obj, sock, buf, len, addr);
+    return ns->funcs->recvfrom(sock, buf, len, addr);
 }
 
-int ns_send(const Network *ns, Socket sock, const uint8_t *buf, size_t len)
+int ns_send(const Network *ns, Socket sock, const uint8_t *TOX_COUNTED_BY(len) buf, size_t len)
 {
-    return ns->funcs->send(ns->obj, sock, buf, len);
+    return ns->funcs->send(sock, buf, len);
 }
 
-int ns_sendto(const Network *ns, Socket sock, const uint8_t *buf, size_t len, const IP_Port *addr)
+int ns_sendto(const Network *ns, Socket sock, const uint8_t *TOX_COUNTED_BY(len) buf, size_t len, const IP_Port *addr)
 {
-    return ns->funcs->sendto(ns->obj, sock, buf, len, addr);
+    return ns->funcs->sendto(sock, buf, len, addr);
 }
 
 Socket ns_socket(const Network *ns, int domain, int type, int proto)
 {
-    return ns->funcs->socket(ns->obj, domain, type, proto);
+    return ns->funcs->socket(domain, type, proto);
 }
 
 int ns_socket_nonblock(const Network *ns, Socket sock, bool nonblock)
 {
-    return ns->funcs->socket_nonblock(ns->obj, sock, nonblock);
+    return ns->funcs->socket_nonblock(sock, nonblock);
 }
 
-int ns_getsockopt(const Network *ns, Socket sock, int level, int optname, void *optval, size_t optlen)
+int ns_getsockopt(const Network *ns, Socket sock, int level, int optname, void *TOX_SIZED_BY(optlen) optval, size_t optlen)
 {
-    return ns->funcs->getsockopt(ns->obj, sock, level, optname, optval, optlen);
+    return ns->funcs->getsockopt(sock, level, optname, optval, optlen);
 }
 
-int ns_setsockopt(const Network *ns, Socket sock, int level, int optname, const void *optval, size_t optlen)
+int ns_setsockopt(const Network *ns, Socket sock, int level, int optname, const void *TOX_SIZED_BY(optlen) optval, size_t optlen)
 {
-    return ns->funcs->setsockopt(ns->obj, sock, level, optname, optval, optlen);
+    return ns->funcs->setsockopt(sock, level, optname, optval, optlen);
 }
 
-int ns_getaddrinfo(const Network *ns, const Memory *mem, const char *address, int family, int protocol, IP_Port **addrs)
+int ns_getaddrinfo(const Network *ns, const char *address, int family, int protocol, IP_Port *TOX_COUNTED_BY(max_addrs) addrs, uint32_t max_addrs)
 {
-    return ns->funcs->getaddrinfo(ns->obj, mem, address, family, protocol, addrs);
+    return ns->funcs->getaddrinfo(address, family, protocol, addrs, max_addrs);
 }
 
-int ns_freeaddrinfo(const Network *ns, const Memory *mem, IP_Port *addrs)
+int ns_broadcast_addresses(const Network *ns, const Memory *mem, IP ips[TOX_COUNTED_BY(ips_count)], uint32_t ips_count)
 {
-    return ns->funcs->freeaddrinfo(ns->obj, mem, addrs);
-}
-
-int ns_broadcast_addresses(const Network *ns, const Memory *mem, IP ips[], uint32_t ips_count)
-{
-    return ns->funcs->broadcast_addresses(ns->obj, mem, ips, ips_count);
+    return ns->funcs->broadcast_addresses(mem, ips, ips_count);
 }
 
 size_t net_pack_bool(uint8_t bytes[sizeof(bool)], bool v)

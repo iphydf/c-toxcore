@@ -5,6 +5,7 @@
 #include "events_alloc.h"
 
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../attributes.h"
@@ -12,6 +13,7 @@
 #include "../bin_unpack.h"
 #include "../ccompat.h"
 #include "../mem.h"
+#include "../os_memory.h"
 #include "../tox.h"
 #include "../tox_event.h"
 #include "../tox_event_struct.h"
@@ -27,9 +29,9 @@
 struct Tox_Event_Group_Invite {
     uint32_t friend_number;
     uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE];
-    uint8_t *_Nullable invite_data;
+    uint8_t *TOX_OWNED _Nullable TOX_COUNTED_BY_OR_NULL(invite_data_length) invite_data;
     uint32_t invite_data_length;
-    uint8_t *_Nullable group_name;
+    uint8_t *TOX_OWNED _Nullable TOX_COUNTED_BY_OR_NULL(group_name_length) group_name;
     uint32_t group_name_length;
 };
 
@@ -42,6 +44,34 @@ uint32_t tox_event_group_invite_get_friend_number(const Tox_Event_Group_Invite *
 {
     assert(group_invite != nullptr);
     return group_invite->friend_number;
+}
+
+static bool unpack_field_invite_data(Tox_Event_Group_Invite *_Nonnull event, Bin_Unpack *_Nonnull bu)
+{
+    Bin_Unpack_Bytes tmp = {nullptr, 0};
+    if (!bin_unpack_bin(bu, &tmp)) {
+        free(TOX_TAKE(tmp.data));
+        return false;
+    }
+    uint8_t *old = TOX_TAKE(event->invite_data);
+    uint8_t *new_data = TOX_TAKE(tmp.data);
+    TOX_SET(event->invite_data, event->invite_data_length, new_data, tmp.length);
+    free(old);
+    return true;
+}
+
+static bool unpack_field_group_name(Tox_Event_Group_Invite *_Nonnull event, Bin_Unpack *_Nonnull bu)
+{
+    Bin_Unpack_Bytes tmp = {nullptr, 0};
+    if (!bin_unpack_bin(bu, &tmp)) {
+        free(TOX_TAKE(tmp.data));
+        return false;
+    }
+    uint8_t *old = TOX_TAKE(event->group_name);
+    uint8_t *new_data = TOX_TAKE(tmp.data);
+    TOX_SET(event->group_name, event->group_name_length, new_data, tmp.length);
+    free(old);
+    return true;
 }
 
 static bool tox_event_group_invite_set_friend_public_key(Tox_Event_Group_Invite *_Nonnull group_invite, const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE])
@@ -57,14 +87,12 @@ const uint8_t *tox_event_group_invite_get_friend_public_key(const Tox_Event_Grou
 }
 
 static bool tox_event_group_invite_set_invite_data(Tox_Event_Group_Invite *_Nonnull group_invite,
-        const Memory *_Nonnull mem, const uint8_t *_Nullable invite_data, uint32_t invite_data_length)
+        const Memory *_Nonnull mem, const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(invite_data_length) invite_data, uint32_t invite_data_length)
 {
     assert(group_invite != nullptr);
-    if (group_invite->invite_data != nullptr) {
-        mem_delete(mem, group_invite->invite_data);
-        group_invite->invite_data = nullptr;
-        group_invite->invite_data_length = 0;
-    }
+    uint8_t *old_invite_data = TOX_TAKE(group_invite->invite_data);
+    TOX_SET(group_invite->invite_data, group_invite->invite_data_length, nullptr, 0);
+    free(old_invite_data);
 
     if (invite_data == nullptr) {
         assert(invite_data_length == 0);
@@ -72,8 +100,7 @@ static bool tox_event_group_invite_set_invite_data(Tox_Event_Group_Invite *_Nonn
     }
 
     if (invite_data_length == 0) {
-        group_invite->invite_data = nullptr;
-        group_invite->invite_data_length = 0;
+        TOX_SET(group_invite->invite_data, group_invite->invite_data_length, nullptr, 0);
         return true;
     }
 
@@ -84,8 +111,7 @@ static bool tox_event_group_invite_set_invite_data(Tox_Event_Group_Invite *_Nonn
     }
 
     memcpy(invite_data_copy, invite_data, invite_data_length);
-    group_invite->invite_data = invite_data_copy;
-    group_invite->invite_data_length = invite_data_length;
+    TOX_SET(group_invite->invite_data, group_invite->invite_data_length, invite_data_copy, invite_data_length);
     return true;
 }
 uint32_t tox_event_group_invite_get_invite_data_length(const Tox_Event_Group_Invite *group_invite)
@@ -100,14 +126,12 @@ const uint8_t *tox_event_group_invite_get_invite_data(const Tox_Event_Group_Invi
 }
 
 static bool tox_event_group_invite_set_group_name(Tox_Event_Group_Invite *_Nonnull group_invite,
-        const Memory *_Nonnull mem, const uint8_t *_Nullable group_name, uint32_t group_name_length)
+        const Memory *_Nonnull mem, const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(group_name_length) group_name, uint32_t group_name_length)
 {
     assert(group_invite != nullptr);
-    if (group_invite->group_name != nullptr) {
-        mem_delete(mem, group_invite->group_name);
-        group_invite->group_name = nullptr;
-        group_invite->group_name_length = 0;
-    }
+    uint8_t *old_group_name = TOX_TAKE(group_invite->group_name);
+    TOX_SET(group_invite->group_name, group_invite->group_name_length, nullptr, 0);
+    free(old_group_name);
 
     if (group_name == nullptr) {
         assert(group_name_length == 0);
@@ -115,8 +139,7 @@ static bool tox_event_group_invite_set_group_name(Tox_Event_Group_Invite *_Nonnu
     }
 
     if (group_name_length == 0) {
-        group_invite->group_name = nullptr;
-        group_invite->group_name_length = 0;
+        TOX_SET(group_invite->group_name, group_invite->group_name_length, nullptr, 0);
         return true;
     }
 
@@ -127,8 +150,7 @@ static bool tox_event_group_invite_set_group_name(Tox_Event_Group_Invite *_Nonnu
     }
 
     memcpy(group_name_copy, group_name, group_name_length);
-    group_invite->group_name = group_name_copy;
-    group_invite->group_name_length = group_name_length;
+    TOX_SET(group_invite->group_name, group_invite->group_name_length, group_name_copy, group_name_length);
     return true;
 }
 uint32_t tox_event_group_invite_get_group_name_length(const Tox_Event_Group_Invite *group_invite)
@@ -144,14 +166,16 @@ const uint8_t *tox_event_group_invite_get_group_name(const Tox_Event_Group_Invit
 
 static void tox_event_group_invite_construct(Tox_Event_Group_Invite *_Nonnull group_invite)
 {
-    *group_invite = (Tox_Event_Group_Invite) {
-        0
-    };
+    (void)group_invite;
 }
-static void tox_event_group_invite_destruct(Tox_Event_Group_Invite *_Nonnull group_invite, const Memory *_Nonnull mem)
+static void tox_event_group_invite_destruct(Tox_Event_Group_Invite *TOX_EMPTIES _Nonnull group_invite, const Memory *_Nonnull mem)
 {
-    mem_delete(mem, group_invite->invite_data);
-    mem_delete(mem, group_invite->group_name);
+    uint8_t *old_invite_data = TOX_TAKE(group_invite->invite_data);
+    TOX_SET(group_invite->invite_data, group_invite->invite_data_length, nullptr, 0);
+    free(old_invite_data);
+    uint8_t *old_group_name = TOX_TAKE(group_invite->group_name);
+    TOX_SET(group_invite->group_name, group_invite->group_name_length, nullptr, 0);
+    free(old_group_name);
 }
 
 bool tox_event_group_invite_pack(
@@ -173,8 +197,8 @@ static bool tox_event_group_invite_unpack_into(Tox_Event_Group_Invite *_Nonnull 
 
     return bin_unpack_u32(bu, &event->friend_number)
            && bin_unpack_bin_fixed(bu, event->friend_public_key, TOX_PUBLIC_KEY_SIZE)
-           && bin_unpack_bin(bu, &event->invite_data, &event->invite_data_length)
-           && bin_unpack_bin(bu, &event->group_name, &event->group_name_length);
+           && unpack_field_invite_data(event, bu)
+           && unpack_field_group_name(event, bu);
 }
 
 /*****************************************************
@@ -188,10 +212,10 @@ const Tox_Event_Group_Invite *tox_event_get_group_invite(const Tox_Event *event)
     return event->type == TOX_EVENT_TYPE_GROUP_INVITE ? event->data.group_invite : nullptr;
 }
 
-Tox_Event_Group_Invite *tox_event_group_invite_new(const Memory *mem)
+Tox_Event_Group_Invite *TOX_OWNED _Nullable tox_event_group_invite_new(const Memory *mem)
 {
     Tox_Event_Group_Invite *const group_invite =
-        (Tox_Event_Group_Invite *)mem_alloc(mem, sizeof(Tox_Event_Group_Invite));
+        (Tox_Event_Group_Invite *)calloc(1, sizeof(Tox_Event_Group_Invite));
 
     if (group_invite == nullptr) {
         return nullptr;
@@ -201,48 +225,46 @@ Tox_Event_Group_Invite *tox_event_group_invite_new(const Memory *mem)
     return group_invite;
 }
 
-void tox_event_group_invite_free(Tox_Event_Group_Invite *group_invite, const Memory *mem)
+void tox_event_group_invite_free(Tox_Event_Group_Invite *TOX_OWNED _Nullable group_invite, const Memory *mem)
 {
+    (void)mem;
     if (group_invite != nullptr) {
         tox_event_group_invite_destruct(group_invite, mem);
+        free(group_invite);
     }
-    mem_delete(mem, group_invite);
 }
 
-static void tox_events_add_group_invite(Tox_Events_State *_Nonnull state, Tox_Event_Group_Invite *_Nonnull group_invite)
+static void tox_events_add_group_invite(Tox_Events_State *_Nonnull state, Tox_Event_Group_Invite *TOX_OWNED _Nonnull group_invite)
 {
+    const Memory *mem = os_memory();
     if (state->events == nullptr) {
-        tox_event_group_invite_free(group_invite, state->mem);
+        tox_event_group_invite_free(group_invite, mem);
         return;
     }
 
-    Tox_Event event;
+    Tox_Event event = {0};
     event.type = TOX_EVENT_TYPE_GROUP_INVITE;
     event.data.group_invite = group_invite;
 
     if (!tox_events_add(state->events, &event)) {
-        tox_event_group_invite_free(group_invite, state->mem);
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
     }
 }
 
-bool tox_event_group_invite_unpack(
-    Tox_Event_Group_Invite **event, Bin_Unpack *bu, const Memory *mem)
+Tox_Event_Group_Invite *TOX_OWNED _Nullable tox_event_group_invite_unpack(Bin_Unpack *bu, const Memory *mem)
 {
-    assert(event != nullptr);
-    Tox_Event_Group_Invite *const unpacked = tox_event_group_invite_new(mem);
+    Tox_Event_Group_Invite *TOX_SINGLE const unpacked = tox_event_group_invite_new(mem);
 
     if (unpacked == nullptr) {
-        return false;
+        return nullptr;
     }
 
     if (!tox_event_group_invite_unpack_into(unpacked, bu)) {
         tox_event_group_invite_free(unpacked, mem);
-        return false;
+        return nullptr;
     }
 
-    *event = unpacked;
-    return true;
+    return unpacked;
 }
 
 /*****************************************************
@@ -254,11 +276,11 @@ bool tox_event_group_invite_unpack(
 void tox_events_handle_group_invite(
     uint32_t friend_number,
     const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE],
-    const uint8_t *invite_data, size_t invite_data_length,
-    const uint8_t *group_name, size_t group_name_length,
+    const uint8_t *TOX_COUNTED_BY_OR_NULL(invite_data_length) invite_data, size_t invite_data_length,
+    const uint8_t *TOX_COUNTED_BY_OR_NULL(group_name_length) group_name, size_t group_name_length,
     Tox_Events_State *state)
 {
-    Tox_Event_Group_Invite *group_invite = tox_event_group_invite_new(state->mem);
+    Tox_Event_Group_Invite *TOX_SINGLE group_invite = tox_event_group_invite_new(os_memory());
 
     if (group_invite == nullptr) {
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
@@ -267,13 +289,13 @@ void tox_events_handle_group_invite(
 
     tox_event_group_invite_set_friend_number(group_invite, friend_number);
     tox_event_group_invite_set_friend_public_key(group_invite, friend_public_key);
-    if (!tox_event_group_invite_set_invite_data(group_invite, state->mem, invite_data, invite_data_length)) {
-        tox_event_group_invite_free(group_invite, state->mem);
+    if (!tox_event_group_invite_set_invite_data(group_invite, os_memory(), invite_data, invite_data_length)) {
+        tox_event_group_invite_free(group_invite, os_memory());
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
         return;
     }
-    if (!tox_event_group_invite_set_group_name(group_invite, state->mem, group_name, group_name_length)) {
-        tox_event_group_invite_free(group_invite, state->mem);
+    if (!tox_event_group_invite_set_group_name(group_invite, os_memory(), group_name, group_name_length)) {
+        tox_event_group_invite_free(group_invite, os_memory());
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
         return;
     }

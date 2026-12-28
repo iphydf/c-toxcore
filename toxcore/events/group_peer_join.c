@@ -5,6 +5,7 @@
 #include "events_alloc.h"
 
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../attributes.h"
@@ -12,6 +13,7 @@
 #include "../bin_unpack.h"
 #include "../ccompat.h"
 #include "../mem.h"
+#include "../os_memory.h"
 #include "../tox.h"
 #include "../tox_event.h"
 #include "../tox_event_struct.h"
@@ -79,11 +81,9 @@ const uint8_t *tox_event_group_peer_join_get_peer_public_key(const Tox_Event_Gro
 
 static void tox_event_group_peer_join_construct(Tox_Event_Group_Peer_Join *_Nonnull group_peer_join)
 {
-    *group_peer_join = (Tox_Event_Group_Peer_Join) {
-        0
-    };
+    (void)group_peer_join;
 }
-static void tox_event_group_peer_join_destruct(Tox_Event_Group_Peer_Join *_Nonnull group_peer_join, const Memory *_Nonnull mem)
+static void tox_event_group_peer_join_destruct(Tox_Event_Group_Peer_Join *TOX_EMPTIES _Nonnull group_peer_join, const Memory *_Nonnull mem)
 {
     return;
 }
@@ -122,10 +122,10 @@ const Tox_Event_Group_Peer_Join *tox_event_get_group_peer_join(const Tox_Event *
     return event->type == TOX_EVENT_TYPE_GROUP_PEER_JOIN ? event->data.group_peer_join : nullptr;
 }
 
-Tox_Event_Group_Peer_Join *tox_event_group_peer_join_new(const Memory *mem)
+Tox_Event_Group_Peer_Join *TOX_OWNED _Nullable tox_event_group_peer_join_new(const Memory *mem)
 {
     Tox_Event_Group_Peer_Join *const group_peer_join =
-        (Tox_Event_Group_Peer_Join *)mem_alloc(mem, sizeof(Tox_Event_Group_Peer_Join));
+        (Tox_Event_Group_Peer_Join *)calloc(1, sizeof(Tox_Event_Group_Peer_Join));
 
     if (group_peer_join == nullptr) {
         return nullptr;
@@ -135,48 +135,46 @@ Tox_Event_Group_Peer_Join *tox_event_group_peer_join_new(const Memory *mem)
     return group_peer_join;
 }
 
-void tox_event_group_peer_join_free(Tox_Event_Group_Peer_Join *group_peer_join, const Memory *mem)
+void tox_event_group_peer_join_free(Tox_Event_Group_Peer_Join *TOX_OWNED _Nullable group_peer_join, const Memory *mem)
 {
+    (void)mem;
     if (group_peer_join != nullptr) {
         tox_event_group_peer_join_destruct(group_peer_join, mem);
+        free(group_peer_join);
     }
-    mem_delete(mem, group_peer_join);
 }
 
-static void tox_events_add_group_peer_join(Tox_Events_State *_Nonnull state, Tox_Event_Group_Peer_Join *_Nonnull group_peer_join)
+static void tox_events_add_group_peer_join(Tox_Events_State *_Nonnull state, Tox_Event_Group_Peer_Join *TOX_OWNED _Nonnull group_peer_join)
 {
+    const Memory *mem = os_memory();
     if (state->events == nullptr) {
-        tox_event_group_peer_join_free(group_peer_join, state->mem);
+        tox_event_group_peer_join_free(group_peer_join, mem);
         return;
     }
 
-    Tox_Event event;
+    Tox_Event event = {0};
     event.type = TOX_EVENT_TYPE_GROUP_PEER_JOIN;
     event.data.group_peer_join = group_peer_join;
 
     if (!tox_events_add(state->events, &event)) {
-        tox_event_group_peer_join_free(group_peer_join, state->mem);
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
     }
 }
 
-bool tox_event_group_peer_join_unpack(
-    Tox_Event_Group_Peer_Join **event, Bin_Unpack *bu, const Memory *mem)
+Tox_Event_Group_Peer_Join *TOX_OWNED _Nullable tox_event_group_peer_join_unpack(Bin_Unpack *bu, const Memory *mem)
 {
-    assert(event != nullptr);
-    Tox_Event_Group_Peer_Join *const unpacked = tox_event_group_peer_join_new(mem);
+    Tox_Event_Group_Peer_Join *TOX_SINGLE const unpacked = tox_event_group_peer_join_new(mem);
 
     if (unpacked == nullptr) {
-        return false;
+        return nullptr;
     }
 
     if (!tox_event_group_peer_join_unpack_into(unpacked, bu)) {
         tox_event_group_peer_join_free(unpacked, mem);
-        return false;
+        return nullptr;
     }
 
-    *event = unpacked;
-    return true;
+    return unpacked;
 }
 
 /*****************************************************
@@ -192,7 +190,7 @@ void tox_events_handle_group_peer_join(
     const uint8_t peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE],
     Tox_Events_State *state)
 {
-    Tox_Event_Group_Peer_Join *group_peer_join = tox_event_group_peer_join_new(state->mem);
+    Tox_Event_Group_Peer_Join *TOX_SINGLE group_peer_join = tox_event_group_peer_join_new(os_memory());
 
     if (group_peer_join == nullptr) {
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;

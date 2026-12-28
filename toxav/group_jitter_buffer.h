@@ -17,21 +17,23 @@ extern "C" {
 typedef struct Group_Audio_Packet {
     uint16_t sequnum;
     uint16_t length;
-    uint8_t *_Nonnull data;
+    uint8_t *TOX_OWNED _Nullable TOX_COUNTED_BY_OR_NULL(length) data;
 } Group_Audio_Packet;
 
-void group_audio_packet_free(Group_Audio_Packet *_Nullable pk);
+void group_audio_packet_free(Group_Audio_Packet *TOX_OWNED _Nullable pk);
 
 /** Jitter buffer for the audio packets of a conference peer. */
 typedef struct Group_JitterBuffer Group_JitterBuffer;
 
-Group_JitterBuffer *_Nullable group_jbuf_new(unsigned int capacity);
-void group_jbuf_kill(Group_JitterBuffer *_Nullable q);
+Group_JitterBuffer *TOX_OWNED _Nullable group_jbuf_new(unsigned int capacity);
+void group_jbuf_kill(Group_JitterBuffer *TOX_OWNED _Nullable q);
 
 /** @retval 0 if packet was queued
  * @retval -1 if it wasn't.
  */
-int group_jbuf_write(Group_JitterBuffer *_Nonnull q, const Mono_Time *_Nonnull mono_time, Group_Audio_Packet *_Nonnull pk);
+int group_jbuf_write(Group_JitterBuffer *_Nonnull q, const Mono_Time *_Nonnull mono_time,
+                     uint16_t sequnum,
+                     const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length);
 
 /**
  * success is:
@@ -39,7 +41,7 @@ int group_jbuf_write(Group_JitterBuffer *_Nonnull q, const Mono_Time *_Nonnull m
  * - 1 when there's a good packet
  * - 2 when there's a lost packet
  */
-Group_Audio_Packet *_Nullable group_jbuf_read(Group_JitterBuffer *_Nonnull q, int *_Nonnull success);
+Group_Audio_Packet *TOX_OWNED _Nullable group_jbuf_read(Group_JitterBuffer *_Nonnull q, int *_Nonnull success);
 
 #ifdef __cplusplus
 } /* extern "C" */

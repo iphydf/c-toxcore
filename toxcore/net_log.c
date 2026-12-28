@@ -10,6 +10,7 @@
 #include "net_log.h"
 
 #include "attributes.h"
+#include "ccompat.h"
 #include "logger.h"
 #include "network.h"
 #include "util.h"
@@ -132,9 +133,14 @@ static const char *_Nonnull net_packet_type_name(Net_Packet_Type type)
     return "<unknown>";
 }
 
-void net_log_data(const Logger *log, const char *message, const uint8_t *buffer,
+void net_log_data(const Logger *log, const char *message,
+                  const uint8_t *TOX_COUNTED_BY(buflen) buffer,
                   uint16_t buflen, const IP_Port *ip_port, long res)
 {
+    if (buflen == 0) {
+        return;
+    }
+
     if (res < 0) { /* Windows doesn't necessarily know `%zu` */
         char data_str[TOX_BYTES_TO_STRING_BUF_SIZE] = {'\0'};
 
@@ -142,14 +148,16 @@ void net_log_data(const Logger *log, const char *message, const uint8_t *buffer,
             bytes_to_string(buffer + 1, buflen - 1, data_str, sizeof(data_str));
         }
 
-        Ip_Ntoa ip_str;
+        char ip_str[IP_NTOA_LEN] = {0};
+        net_ip_ntoa(&ip_port->ip, ip_str, nullptr);
         const int error = net_error();
-        Net_Strerror error_str;
+        char error_str[NET_STRERROR_SIZE] = {0};
+        net_strerror(error, error_str);
         LOGGER_TRACE(log, "[%02x = %-21s] %s %3u%c %s:%u (%d: %s) | %s",
                      buffer[0], net_packet_type_name((Net_Packet_Type)buffer[0]), message,
                      min_u16(buflen, 999), 'E',
-                     net_ip_ntoa(&ip_port->ip, &ip_str), net_ntohs(ip_port->port), error,
-                     net_strerror(error, &error_str), data_str);
+                     ip_str, net_ntohs(ip_port->port), error,
+                     error_str, data_str);
     } else if ((res > 0) && ((size_t)res <= buflen)) {
         char data_str[TOX_BYTES_TO_STRING_BUF_SIZE] = {'\0'};
 
@@ -157,11 +165,12 @@ void net_log_data(const Logger *log, const char *message, const uint8_t *buffer,
             bytes_to_string(buffer + 1, (size_t)res - 1, data_str, sizeof(data_str));
         }
 
-        Ip_Ntoa ip_str;
+        char ip_str[IP_NTOA_LEN] = {0};
+        net_ip_ntoa(&ip_port->ip, ip_str, nullptr);
         LOGGER_TRACE(log, "[%02x = %-21s] %s %3u%c %s:%u (%d: %s) | %s",
                      buffer[0], net_packet_type_name((Net_Packet_Type)buffer[0]), message,
-                     min_u16(res, 999), (size_t)res < buflen ? '<' : '=',
-                     net_ip_ntoa(&ip_port->ip, &ip_str), net_ntohs(ip_port->port), 0, "OK",
+                     min_u16((uint16_t)res, 999), (size_t)res < buflen ? '<' : '=',
+                     ip_str, net_ntohs(ip_port->port), 0, "OK",
                      data_str);
     } else { /* empty or overwrite */
         char data_str[TOX_BYTES_TO_STRING_BUF_SIZE] = {'\0'};
@@ -170,11 +179,12 @@ void net_log_data(const Logger *log, const char *message, const uint8_t *buffer,
             bytes_to_string(buffer + 1, buflen - 1, data_str, sizeof(data_str));
         }
 
-        Ip_Ntoa ip_str;
+        char ip_str[IP_NTOA_LEN] = {0};
+        net_ip_ntoa(&ip_port->ip, ip_str, nullptr);
         LOGGER_TRACE(log, "[%02x = %-21s] %s %ld%c%u %s:%u (%d: %s) | %s",
                      buffer[0], net_packet_type_name((Net_Packet_Type)buffer[0]), message,
                      res, res == 0 ? '!' : '>', buflen,
-                     net_ip_ntoa(&ip_port->ip, &ip_str), net_ntohs(ip_port->port), 0, "OK",
+                     ip_str, net_ntohs(ip_port->port), 0, "OK",
                      data_str);
     }
 }

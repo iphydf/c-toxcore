@@ -9,123 +9,77 @@
 #include <stdint.h>
 
 #include "attributes.h"
+#include "logger.h"
 #include "mem.h"
-#include "net.h"  // For Socket
+#include "net.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/**
- * @brief An event loop: waits for sockets to become ready and calls their
- *   handlers.
- */
 typedef struct Ev Ev;
 
-/** @brief A watched socket. */
-typedef struct Ev_Watch Ev_Watch;
+/** @brief Handle to a watched socket (0 is invalid). */
+typedef uint32_t Ev_Watch_Id;
+#define EV_WATCH_INVALID 0U
 
-/** @brief Event types to monitor. */
 typedef uint8_t Ev_Events;
 
 #define EV_READ  (1U << 0)
 #define EV_WRITE (1U << 1)
 #define EV_ERROR (1U << 2)
 
-/**
- * @brief How many sockets one event loop watches at most: enough for a TCP
- *   relay's connections, and as many again for everything else.
- */
-#define EV_MAX_WATCHES 65536
+#define EV_MAX_WATCHES 65536U
 
-/**
- * @brief Handles the events of a ready socket.
- *
- * @param obj The object passed to `ev_add`.
- * @param key The key the socket was added or last modified with.
- * @param events The events that occurred. EV_ERROR is reported even if not
- *   asked for.
- */
-typedef void ev_handler_cb(void *_Nullable obj, uint32_t key, Ev_Events events);
+typedef enum Ev_Tag {
+    EV_TAG_NONE = 0,
+    EV_TAG_UDP = 1,
+    EV_TAG_TCP_CLIENT = 2,
+    EV_TAG_TCP_SERVER = 3,
+} Ev_Tag;
 
-/**
- * @brief Starts watching a socket.
- *
- * @param handler Called by `ev_run` when the socket is ready. Without one, a
- *   ready socket only ends the wait.
- *
- * @return The watch, to pass to `ev_mod` and `ev_del`, or null on failure.
- *   Delete it with `ev_del` before closing the socket.
- */
-Ev_Watch *_Nullable ev_add(Ev *_Nonnull ev, Socket sock, Ev_Events events, ev_handler_cb *_Nullable handler,
-                           void *_Nullable obj, uint32_t key);
+typedef struct Ev_Ready {
+    Ev_Watch_Id watch_id;
+    Ev_Tag tag;
+    uint32_t owner_id;
+    uint32_t key;
+    Ev_Events events;
+} Ev_Ready;
 
-/** @brief Changes the events and key of a watch. Fails without one. */
-bool ev_mod(Ev *_Nonnull ev, Ev_Watch *_Nullable watch, Ev_Events events, uint32_t key);
+typedef struct Ev_OS_Backend Ev_OS_Backend;
 
-/** @brief Stops watching a socket. Can be called from a handler. */
-void ev_del(Ev *_Nonnull ev, Ev_Watch *_Nullable watch);
+typedef bool ev_custom_add_cb(Ev_Watch_Id watch_id, Socket sock, Ev_Events events);
+typedef bool ev_custom_mod_cb(Ev_Watch_Id watch_id, Socket sock, Ev_Events events);
+typedef void ev_custom_del_cb(Ev_Watch_Id watch_id, Socket sock);
+typedef int32_t ev_custom_wait_cb(Ev_Watch_Id *_Nonnull TOX_COUNTED_BY(max_ready) ready_ids,
+                                  Ev_Events *_Nonnull TOX_COUNTED_BY(max_ready) ready_events,
+                                  uint32_t max_ready, int32_t timeout_ms);
 
-/**
- * @brief Waits for sockets to become ready and calls their handlers.
- *
- * @param timeout_ms How long to wait: 0 doesn't wait, -1 waits until a socket
- *   is ready.
- *
- * Handles every socket that is ready, each at least once. One whose handler
- * leaves it ready may be handled again in the same call.
- *
- * Must not be called from a callback.
- *
- * @return The number of times a socket was found ready, or -1 on error.
- */
-int32_t ev_run(Ev *_Nonnull ev, int32_t timeout_ms);
-
-/** @brief Frees the event loop. All its watches must have been deleted. */
-void ev_kill(Ev *_Nullable ev);
-
-/*
- * The interface for event loop backends.
- */
-
-typedef bool ev_add_cb(void *_Nullable self, Ev_Watch *_Nonnull watch, Socket sock, Ev_Events events);
-typedef bool ev_mod_cb(void *_Nullable self, Ev_Watch *_Nonnull watch, Socket sock, Ev_Events events);
-typedef void ev_del_cb(void *_Nullable self, Ev_Watch *_Nonnull watch, Socket sock);
-
-/**
- * @brief Waits up to `timeout_ms` and reports at most `max_ready` ready
- *   watches, with the events of `ready[i]` in `ready_events[i]`.
- *
- * When more are ready, the next call must go on with the others, so that
- * repeated calls get to all of them.
- *
- * @return The number of ready watches, or -1 on error.
- */
-typedef int32_t ev_wait_cb(void *_Nullable self, Ev_Watch *_Nonnull ready[_Nonnull], Ev_Events ready_events[_Nonnull],
-                           uint32_t max_ready, int32_t timeout_ms);
-typedef void ev_kill_cb(void *_Nullable self);
-
-/** @brief The functions an event loop backend implements. */
 typedef struct Ev_Funcs {
-    ev_add_cb *_Nonnull add_callback;
-    ev_mod_cb *_Nonnull mod_callback;
-    ev_del_cb *_Nonnull del_callback;
-    ev_wait_cb *_Nonnull wait_callback;
-    ev_kill_cb *_Nonnull kill_callback;
+    ev_custom_add_cb *_Nonnull add;
+    ev_custom_mod_cb *_Nonnull mod;
+    ev_custom_del_cb *_Nonnull del;
+    ev_custom_wait_cb *_Nonnull wait;
 } Ev_Funcs;
 
-/** @brief Backend of an event loop: the backend functions and the backend object. */
-typedef struct Ev_Backend {
-    const Ev_Funcs *_Nonnull funcs;
-    void *_Nullable self;
-} Ev_Backend;
+Ev *TOX_OWNED _Nullable ev_new_os(const Memory *_Nonnull mem, const Logger *_Nullable log);
+Ev *TOX_OWNED _Nullable ev_new_custom(const Ev_Funcs *TOX_STATIC _Nonnull funcs);
 
-/** @brief Creates an event loop on a backend, which `ev_kill` frees with its kill callback. */
-Ev *_Nullable ev_new(const Memory *_Nonnull mem, const Ev_Funcs *_Nonnull funcs, void *_Nullable self);
+Ev_Watch_Id ev_add(Ev *_Nonnull ev, const Logger *_Nullable log, Socket sock, Ev_Events events,
+                   Ev_Tag tag, uint32_t owner_id, uint32_t key);
 
-/** @brief A number the backend keeps for a watch, e.g. its index in the backend's arrays. */
-uint32_t ev_watch_backend_index(const Ev_Watch *_Nonnull watch);
-void ev_watch_set_backend_index(Ev_Watch *_Nonnull watch, uint32_t index);
+bool ev_mod(Ev *_Nonnull ev, const Logger *_Nullable log, Ev_Watch_Id watch_id, Ev_Events events, uint32_t key);
+
+void ev_del(Ev *_Nonnull ev, const Logger *_Nullable log, Ev_Watch_Id watch_id);
+
+/**
+ * @brief Waits for sockets to become ready and writes up to `max_ready` events into `ready_out`.
+ */
+int32_t ev_poll(Ev *_Nonnull ev, const Logger *_Nullable log,
+                Ev_Ready *_Nonnull TOX_COUNTED_BY(max_ready) ready_out, uint32_t max_ready,
+                int32_t timeout_ms);
+
+void ev_kill(Ev *TOX_OWNED _Nullable ev);
 
 #ifdef __cplusplus
 } /* extern "C" */

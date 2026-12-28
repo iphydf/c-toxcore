@@ -16,7 +16,7 @@
 #include "tox_options.h"
 
 //!TOKSTYLE-
-#ifndef DOXYGEN_IGNORE
+#if !defined(DOXYGEN_IGNORE) && !defined(__SAFE_C__)
 
 /* Compatibility with the 0.2 API: see the start of tox.h. */
 #define tox_group_peer_get_ip_address(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , tox_group_peer_get_ip_address_0_3, tox_group_peer_get_ip_address, , , , )(__VA_ARGS__)
@@ -33,30 +33,29 @@ extern "C" {
  *
  * @thread any
  */
-typedef uint64_t tox_mono_time_cb(void *_Nullable user_data);
+typedef uint64_t tox_mono_time_cb(void);
 
 typedef struct Random Random;
 typedef struct Network Network;
 typedef struct Memory Memory;
-typedef struct Ev_Backend Ev_Backend;
+typedef struct Ev_Funcs Ev_Funcs;
 
 typedef struct Tox_System {
     tox_mono_time_cb *_Nullable mono_time_callback;
-    void *_Nullable mono_time_user_data;
-    const Random *_Nullable rng;
-    const Network *_Nullable ns;
-    const Memory *_Nullable mem;
+    const Random *TOX_STATIC _Nullable rng;
+    const Network *TOX_STATIC _Nullable ns;
+    const Memory *TOX_STATIC _Nullable mem;
     /** Memory allocator for secrets. If null, `mem` is used. */
-    const Memory *_Nullable secure_mem;
-    /** Without one, Tox uses the operating system's event loop. */
-    const Ev_Backend *_Nullable ev_backend;
+    const Memory *TOX_STATIC _Nullable secure_mem;
+    /** Optional custom event loop backend (used by Tox_Machine). */
+    const Ev_Funcs *TOX_STATIC _Nullable ev_funcs;
 } Tox_System;
 
-Tox_System tox_default_system(void);
+void tox_default_system(Tox_System *_Nonnull out);
 
 const Tox_System *_Nonnull tox_get_system(const Tox *_Nonnull tox);
 
-typedef struct Tox_Options_Testing {
+typedef struct TOX_VIEW Tox_Options_Testing {
     const struct Tox_System *_Nullable operating_system;
 } Tox_Options_Testing;
 
@@ -65,7 +64,7 @@ typedef enum Tox_Err_New_Testing {
     TOX_ERR_NEW_TESTING_NULL,
 } Tox_Err_New_Testing;
 
-Tox *_Nullable tox_new_testing(const Tox_Options *_Nullable options, Tox_Err_New *_Nullable error, const Tox_Options_Testing *_Nullable testing, Tox_Err_New_Testing *_Nullable testing_error);
+Tox *TOX_OWNED _Nullable tox_new_testing(const Tox_Options *_Nullable options, Tox_Err_New *_Nullable error, const Tox_Options_Testing *_Nullable testing, Tox_Err_New_Testing *_Nullable testing_error);
 
 typedef enum Tox_Err_Iterate_Options_New {
     TOX_ERR_ITERATE_OPTIONS_NEW_OK,
@@ -85,14 +84,14 @@ typedef struct Tox_Iterate_Options Tox_Iterate_Options;
  * @param error An error code. Will be set to OK on success.
  * @return A new options object or NULL on failure.
  */
-Tox_Iterate_Options *_Nullable tox_iterate_options_new(Tox_Err_Iterate_Options_New *_Nullable error);
+Tox_Iterate_Options *TOX_OWNED _Nullable tox_iterate_options_new(Tox_Err_Iterate_Options_New *_Nullable error);
 
 /**
  * Frees the options object.
  *
  * This function behaves like `free()`, so NULL is an acceptable argument value.
  */
-void tox_iterate_options_free(Tox_Iterate_Options *_Nullable options);
+void tox_iterate_options_free(Tox_Iterate_Options *TOX_OWNED _Nullable options);
 
 /**
  * Set whether to drop all events when any allocation fails.
@@ -138,7 +137,7 @@ void tox_iterate_with_options(
 void tox_lock(const Tox *_Nonnull tox);
 void tox_unlock(const Tox *_Nonnull tox);
 
-Tox_Events *_Nullable tox_iterate_internal(Tox *_Nonnull tox, const Tox_Iterate_Options *_Nullable options, Tox_Err_Events_Iterate *_Nullable error);
+Tox_Events *TOX_OWNED _Nullable tox_iterate_internal(Tox *_Nonnull tox, const Tox_Iterate_Options *_Nullable options, Tox_Err_Events_Iterate *_Nullable error);
 
 /**
  * Set the callback for the `friend_lossy_packet` event for a specific packet
@@ -178,11 +177,12 @@ void tox_callback_friend_connection_status_av(Tox *_Nonnull tox, tox_friend_conn
  * conference invite. Otherwise it works the same: the first byte of `data` is
  * the packet ID.
  */
-bool tox_friend_send_lossless_packet_any_id(Tox *_Nonnull tox, uint32_t friend_number, const uint8_t *_Nullable data, size_t length,
+bool tox_friend_send_lossless_packet_any_id(Tox *_Nonnull tox, uint32_t friend_number,
+        const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(length) data, size_t length,
         Tox_Err_Friend_Custom_Packet *_Nullable error);
 
-void tox_set_av_object(Tox *_Nonnull tox, void *_Nullable object);
-void *_Nullable tox_get_av_object(const Tox *_Nonnull tox);
+void tox_set_av_id(Tox *_Nonnull tox, int32_t av_id);
+int32_t tox_get_av_id(const Tox *_Nonnull tox);
 
 /*******************************************************************************
  *
@@ -269,7 +269,7 @@ typedef enum Tox_Err_Dht_Send_Nodes_Request {
  *
  * @return true on success.
  */
-bool tox_dht_send_nodes_request(const Tox *_Nonnull tox, const uint8_t public_key[_Nullable TOX_DHT_NODE_PUBLIC_KEY_SIZE], const char *_Nullable ip, Tox_Port port,
+bool tox_dht_send_nodes_request(Tox *_Nonnull tox, const uint8_t public_key[_Nullable TOX_DHT_NODE_PUBLIC_KEY_SIZE], const char *_Nullable ip, Tox_Port port,
                                 const uint8_t target_public_key[_Nullable TOX_DHT_NODE_PUBLIC_KEY_SIZE], Tox_Err_Dht_Send_Nodes_Request *_Nullable error);
 
 /**
@@ -595,8 +595,7 @@ size_t tox_group_peer_get_ip_address_size(const Tox *_Nonnull tox, Tox_Group_Num
  *
  * @return true on success.
  */
-bool tox_group_peer_get_ip_address(const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_number, uint8_t ip_addr[_Nullable],
-                                   size_t ip_addr_size, Tox_Err_Group_Peer_Query *_Nullable error);
+bool tox_group_peer_get_ip_address(const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_number, uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(ip_addr_size) ip_addr, size_t ip_addr_size, Tox_Err_Group_Peer_Query *_Nullable error);
 
 /*******************************************************************************
  *
@@ -703,7 +702,7 @@ typedef enum Tox_Err_Group_Get_State {
  *
  * @return the state on success, NULL on failure.
  */
-Tox_Group_State *_Nullable tox_group_get_state(const Tox *_Nonnull tox, uint32_t group_number,
+Tox_Group_State *TOX_OWNED _Nullable tox_group_get_state(const Tox *_Nonnull tox, uint32_t group_number,
         Tox_Err_Group_Get_State *_Nullable error);
 
 typedef enum Tox_Err_Group_State_Load {
@@ -737,13 +736,13 @@ typedef enum Tox_Err_Group_State_Load {
  *
  * @return the state on success, NULL on failure.
  */
-Tox_Group_State *_Nullable tox_group_state_load(const Tox_System *_Nonnull sys, const uint8_t bytes[_Nonnull], uint32_t bytes_size,
+Tox_Group_State *TOX_OWNED _Nullable tox_group_state_load(const Tox_System *_Nonnull sys, const uint8_t *_Nonnull TOX_COUNTED_BY(bytes_size) bytes, uint32_t bytes_size,
         Tox_Err_Group_State_Load *_Nullable error);
 
 /**
  * Free a group state. Passing NULL is allowed.
  */
-void tox_group_state_free(Tox_Group_State *_Nullable state);
+void tox_group_state_free(Tox_Group_State *TOX_OWNED _Nullable state);
 
 /**
  * Return the number of bytes needed to store the group state.
@@ -770,7 +769,7 @@ typedef enum Tox_Err_Group_State_Get {
  *
  * @return true on success, false if the state doesn't fit.
  */
-bool tox_group_state_get_bytes(const Tox_Group_State *_Nonnull state, uint8_t bytes[_Nonnull], uint32_t bytes_size,
+bool tox_group_state_get_bytes(const Tox_Group_State *_Nonnull state, uint8_t *_Nonnull TOX_COUNTED_BY(bytes_size) bytes, uint32_t bytes_size,
                                Tox_Err_Group_State_Get *_Nullable error);
 
 /**
@@ -793,7 +792,7 @@ size_t tox_group_state_get_name_size(const Tox_Group_State *_Nonnull state);
  *
  * @return true on success, false if the name doesn't fit.
  */
-bool tox_group_state_get_name(const Tox_Group_State *_Nonnull state, uint8_t name[_Nullable], size_t name_size,
+bool tox_group_state_get_name(const Tox_Group_State *_Nonnull state, uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(name_size) name, size_t name_size,
                               Tox_Err_Group_State_Get *_Nullable error);
 
 /**
@@ -815,7 +814,7 @@ size_t tox_group_state_get_password_size(const Tox_Group_State *_Nonnull state);
  *
  * @return true on success, false if the password doesn't fit.
  */
-bool tox_group_state_get_password(const Tox_Group_State *_Nonnull state, uint8_t password[_Nullable], size_t password_size,
+bool tox_group_state_get_password(const Tox_Group_State *_Nonnull state, uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(password_size) password, size_t password_size,
                                   Tox_Err_Group_State_Get *_Nullable error);
 
 /**
@@ -836,7 +835,7 @@ size_t tox_group_state_get_topic_size(const Tox_Group_State *_Nonnull state);
  *
  * @return true on success, false if the topic doesn't fit.
  */
-bool tox_group_state_get_topic(const Tox_Group_State *_Nonnull state, uint8_t topic[_Nullable], size_t topic_size,
+bool tox_group_state_get_topic(const Tox_Group_State *_Nonnull state, uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(topic_size) topic, size_t topic_size,
                                Tox_Err_Group_State_Get *_Nullable error);
 
 /**
@@ -932,8 +931,8 @@ uint32_t tox_group_join_as(Tox *_Nonnull tox, const uint8_t chat_id[_Nonnull TOX
                            Tox_Group_Privacy_State privacy_state,
                            const uint8_t self_secret_key[_Nonnull TOX_GROUP_SECRET_KEY_SIZE],
                            const uint8_t chat_secret_key[_Nullable TOX_GROUP_SECRET_KEY_SIZE],
-                           const uint8_t name[_Nullable], size_t name_length,
-                           const uint8_t password[_Nullable], size_t password_length,
+                           const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(name_length) name, size_t name_length,
+                           const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(password_length) password, size_t password_length,
                            const Tox_Group_State *_Nullable state, Tox_Err_Group_Join_As *_Nullable error);
 
 #ifdef __cplusplus
@@ -941,7 +940,7 @@ uint32_t tox_group_join_as(Tox *_Nonnull tox, const uint8_t chat_id[_Nonnull TOX
 #endif
 
 //!TOKSTYLE-
-#ifndef DOXYGEN_IGNORE
+#if !defined(DOXYGEN_IGNORE) && !defined(__SAFE_C__)
 
 /* The 0.2 form: see the start of this header. */
 #ifdef __cplusplus

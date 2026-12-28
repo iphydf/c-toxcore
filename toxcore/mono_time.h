@@ -51,10 +51,10 @@ typedef struct Mono_Time Mono_Time;
  *
  * @thread any
  */
-typedef uint64_t mono_time_current_time_cb(void *_Nullable user_data);
+typedef uint64_t mono_time_current_time_cb(void);
 
-Mono_Time *_Nullable mono_time_new(const Memory *_Nonnull mem, mono_time_current_time_cb *_Nullable current_time_callback, void *_Nullable user_data);
-void mono_time_free(const Memory *_Nonnull mem, Mono_Time *_Nullable mono_time);
+void mono_time_free(const Memory *_Nonnull mem, Mono_Time *TOX_OWNED _Nullable mono_time);
+Mono_Time *TOX_OWNED _Nullable mono_time_new(const Memory *_Nonnull mem, mono_time_current_time_cb *_Nullable current_time_callback);
 /**
  * Update mono_time; subsequent calls to mono_time_get or mono_time_is_timeout
  * will use the time at the call to mono_time_update.
@@ -92,7 +92,8 @@ uint64_t current_time_monotonic(const Mono_Time *_Nonnull mono_time);
  * to increase monotonically.
  */
 void mono_time_set_current_time_callback(Mono_Time *_Nonnull mono_time,
-        mono_time_current_time_cb *_Nullable current_time_callback, void *_Nullable user_data);
+        mono_time_current_time_cb *_Nullable current_time_callback);
+void mono_time_set_custom_time(Mono_Time *_Nonnull mono_time, uint64_t time_ms);
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

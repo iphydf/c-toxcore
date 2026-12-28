@@ -109,12 +109,24 @@
 #define _Nullable
 #endif
 
+#if defined(__SAFE_C__) && !defined(__cplusplus)
+#define TOX_API_COUNTED_BY(n) __counted_by(n)
+#define TOX_API_COUNTED_BY_OR_NULL(n) __counted_by_or_null(n)
+#define TOX_API_OWNED _Owned
+#define TOX_API_STATIC _Static
+#else
+#define TOX_API_COUNTED_BY(n)
+#define TOX_API_COUNTED_BY_OR_NULL(n)
+#define TOX_API_OWNED
+#define TOX_API_STATIC
+#endif
+
 //!TOKSTYLE+
 
 #include "tox_options.h"  // IWYU pragma: export
 
 //!TOKSTYLE-
-#ifndef DOXYGEN_IGNORE
+#if !defined(DOXYGEN_IGNORE) && !defined(__SAFE_C__)
 
 /*
  * Compatibility with the 0.2 API, until the clients have moved: a function
@@ -516,7 +528,7 @@ const char *_Nonnull tox_err_new_to_string(Tox_Err_New value);
  *
  * @return A new Tox instance pointer on success or NULL on failure.
  */
-Tox *_Nullable tox_new(const Tox_Options *_Nullable options, Tox_Err_New *_Nullable error);
+Tox *TOX_API_OWNED _Nullable tox_new(const Tox_Options *_Nullable options, Tox_Err_New *_Nullable error);
 
 /**
  * @brief Releases all resources associated with the Tox instance and
@@ -527,7 +539,7 @@ Tox *_Nullable tox_new(const Tox_Options *_Nullable options, Tox_Err_New *_Nulla
  *
  * This function behaves like `free()`, so NULL is an acceptable argument value.
  */
-void tox_kill(Tox *_Nullable tox);
+void tox_kill(Tox *TOX_API_OWNED _Nullable tox);
 
 /**
  * @brief Calculates the number of bytes required to store the Tox instance with
@@ -565,7 +577,7 @@ const char *_Nonnull tox_err_get_savedata_to_string(Tox_Err_Get_Savedata value);
  *
  * @return true on success, false if the data doesn't fit.
  */
-bool tox_get_savedata(const Tox *_Nonnull tox, uint8_t savedata[_Nullable], size_t savedata_size,
+bool tox_get_savedata(const Tox *_Nonnull tox, uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(savedata_size) savedata, size_t savedata_size,
                       Tox_Err_Get_Savedata *_Nullable error);
 
 /** @} */
@@ -808,7 +820,7 @@ const char *_Nonnull tox_err_set_info_to_string(Tox_Err_Set_Info value);
  *
  * @return true on success.
  */
-bool tox_self_set_name(Tox *_Nonnull tox, const uint8_t name[_Nullable], size_t length, Tox_Err_Set_Info *_Nullable error);
+bool tox_self_set_name(Tox *_Nonnull tox, const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) name, size_t length, Tox_Err_Set_Info *_Nullable error);
 
 /**
  * @brief Return the length of the current nickname as passed to
@@ -847,7 +859,7 @@ const char *_Nonnull tox_err_self_get_name_to_string(Tox_Err_Self_Get_Name value
  *
  * @return true on success, false if the nickname doesn't fit.
  */
-bool tox_self_get_name(const Tox *_Nonnull tox, uint8_t name[_Nullable], size_t name_size,
+bool tox_self_get_name(const Tox *_Nonnull tox, uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(name_size) name, size_t name_size,
                        Tox_Err_Self_Get_Name *_Nullable error);
 
 /**
@@ -858,7 +870,7 @@ bool tox_self_get_name(const Tox *_Nonnull tox, uint8_t name[_Nullable], size_t 
  * the user status is set back to empty.
  */
 bool tox_self_set_status_message(
-    Tox *_Nonnull tox, const uint8_t status_message[_Nullable], size_t length, Tox_Err_Set_Info *_Nullable error);
+    Tox *_Nonnull tox, const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) status_message, size_t length, Tox_Err_Set_Info *_Nullable error);
 
 /**
  * @brief Return the length of the current status message as passed to
@@ -897,7 +909,7 @@ const char *_Nonnull tox_err_self_get_status_message_to_string(Tox_Err_Self_Get_
  *
  * @return true on success, false if the status message doesn't fit.
  */
-bool tox_self_get_status_message(const Tox *_Nonnull tox, uint8_t status_message[_Nullable], size_t status_message_size,
+bool tox_self_get_status_message(const Tox *_Nonnull tox, uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(status_message_size) status_message, size_t status_message_size,
                                  Tox_Err_Self_Get_Status_Message *_Nullable error);
 
 /**
@@ -999,7 +1011,7 @@ const char *_Nonnull tox_err_friend_add_to_string(Tox_Err_Friend_Add value);
  */
 Tox_Friend_Number tox_friend_add(
     Tox *_Nonnull tox, const Tox_Address _Nullable address,
-    const uint8_t message[_Nullable], size_t length,
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) message, size_t length,
     Tox_Err_Friend_Add *_Nullable error);
 
 /**
@@ -1129,7 +1141,7 @@ const char *_Nonnull tox_err_self_get_friend_list_to_string(Tox_Err_Self_Get_Fri
  *
  * @return true on success, false if they don't fit.
  */
-bool tox_self_get_friend_list(const Tox *_Nonnull tox, Tox_Friend_Number friend_list[_Nullable], size_t friend_list_count,
+bool tox_self_get_friend_list(const Tox *_Nonnull tox, Tox_Friend_Number *_Nullable TOX_API_COUNTED_BY_OR_NULL(friend_list_count) friend_list, size_t friend_list_count,
                               Tox_Err_Self_Get_Friend_List *_Nullable error);
 
 typedef enum Tox_Err_Friend_Get_Public_Key {
@@ -1241,7 +1253,7 @@ size_t tox_friend_get_name_size(
  * @return true on success.
  */
 bool tox_friend_get_name(
-    const Tox *_Nonnull tox, Tox_Friend_Number friend_number, uint8_t name[_Nullable], size_t name_size,
+    const Tox *_Nonnull tox, Tox_Friend_Number friend_number, uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(name_size) name, size_t name_size,
     Tox_Err_Friend_Query *_Nullable error);
 
 /**
@@ -1253,7 +1265,7 @@ bool tox_friend_get_name(
  */
 typedef void tox_friend_name_cb(
     Tox *_Nonnull tox, Tox_Friend_Number friend_number,
-    const uint8_t name[_Nullable], size_t length, void *_Nullable user_data);
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) name, size_t length, void *_Nullable user_data);
 
 /**
  * @brief Set the callback for the `friend_name` event.
@@ -1283,7 +1295,7 @@ size_t tox_friend_get_status_message_size(
  * @return true on success.
  */
 bool tox_friend_get_status_message(
-    const Tox *_Nonnull tox, Tox_Friend_Number friend_number, uint8_t status_message[_Nullable], size_t status_message_size,
+    const Tox *_Nonnull tox, Tox_Friend_Number friend_number, uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(status_message_size) status_message, size_t status_message_size,
     Tox_Err_Friend_Query *_Nullable error);
 
 /**
@@ -1297,7 +1309,7 @@ bool tox_friend_get_status_message(
  */
 typedef void tox_friend_status_message_cb(
     Tox *_Nonnull tox, Tox_Friend_Number friend_number,
-    const uint8_t message[_Nullable], size_t length, void *_Nullable user_data);
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) message, size_t length, void *_Nullable user_data);
 
 /**
  * @brief Set the callback for the `friend_status_message` event.
@@ -1516,7 +1528,7 @@ typedef uint32_t Tox_Friend_Message_Id;
  */
 Tox_Friend_Message_Id tox_friend_send_message(
     Tox *_Nonnull tox, Tox_Friend_Number friend_number, Tox_Message_Type type,
-    const uint8_t message[_Nullable], size_t length, Tox_Err_Friend_Send_Message *_Nullable error);
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) message, size_t length, Tox_Err_Friend_Send_Message *_Nullable error);
 
 /**
  * @param friend_number The friend number of the friend who received the
@@ -1550,7 +1562,7 @@ void tox_callback_friend_read_receipt(Tox *_Nonnull tox, tox_friend_read_receipt
  */
 typedef void tox_friend_request_cb(
     Tox *_Nonnull tox, const Tox_Public_Key _Nonnull public_key,
-    const uint8_t message[_Nullable], size_t length,
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) message, size_t length,
     void *_Nullable user_data);
 
 /**
@@ -1570,7 +1582,7 @@ void tox_callback_friend_request(Tox *_Nonnull tox, tox_friend_request_cb *_Null
  */
 typedef void tox_friend_message_cb(
     Tox *_Nonnull tox, Tox_Friend_Number friend_number, Tox_Message_Type type,
-    const uint8_t message[_Nullable], size_t length, void *_Nullable user_data);
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) message, size_t length, void *_Nullable user_data);
 
 /**
  * @brief Set the callback for the `friend_message` event.
@@ -1618,7 +1630,7 @@ typedef uint64_t Tox_File_Serial;
  *
  * @return true if hash was not NULL.
  */
-bool tox_hash(Tox_Hash _Nullable hash, const uint8_t data[_Nullable], size_t length);
+bool tox_hash(Tox_Hash _Nullable hash, const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) data, size_t length);
 
 /**
  * @brief A list of pre-defined file kinds.
@@ -2042,7 +2054,7 @@ const char *_Nonnull tox_err_file_send_to_string(Tox_Err_File_Send value);
  */
 Tox_File_Number tox_file_send(
     Tox *_Nonnull tox, Tox_Friend_Number friend_number, uint32_t kind, uint64_t file_size,
-    const Tox_File_Id _Nullable file_id, const uint8_t filename[_Nullable], size_t filename_length,
+    const Tox_File_Id _Nullable file_id, const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(filename_length) filename, size_t filename_length,
     Tox_Err_File_Send *_Nullable error);
 
 typedef enum Tox_Err_File_Send_Chunk {
@@ -2121,7 +2133,7 @@ const char *_Nonnull tox_err_file_send_chunk_to_string(Tox_Err_File_Send_Chunk v
  */
 bool tox_file_send_chunk(
     Tox *_Nonnull tox, Tox_Friend_Number friend_number, Tox_File_Number file_number, uint64_t position,
-    const uint8_t data[_Nullable], size_t length, Tox_Err_File_Send_Chunk *_Nullable error);
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) data, size_t length, Tox_Err_File_Send_Chunk *_Nullable error);
 
 /**
  * If the length parameter is 0, the file transfer is finished, and the client's
@@ -2184,7 +2196,7 @@ void tox_callback_file_chunk_request(Tox *_Nonnull tox, tox_file_chunk_request_c
  */
 typedef void tox_file_recv_cb(
     Tox *_Nonnull tox, Tox_Friend_Number friend_number, Tox_File_Number file_number, uint32_t kind, uint64_t file_size,
-    const uint8_t filename[_Nullable], size_t filename_length, void *_Nullable user_data);
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(filename_length) filename, size_t filename_length, void *_Nullable user_data);
 
 /**
  * @brief Set the callback for the `file_recv` event.
@@ -2213,7 +2225,7 @@ void tox_callback_file_recv(Tox *_Nonnull tox, tox_file_recv_cb *_Nullable callb
  */
 typedef void tox_file_recv_chunk_cb(
     Tox *_Nonnull tox, Tox_Friend_Number friend_number, Tox_File_Number file_number, uint64_t position,
-    const uint8_t data[_Nullable], size_t length, void *_Nullable user_data);
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) data, size_t length, void *_Nullable user_data);
 
 /**
  * @brief Set the callback for the `file_recv_chunk` event.
@@ -2267,7 +2279,7 @@ const char *_Nonnull tox_conference_type_to_string(Tox_Conference_Type value);
  */
 typedef void tox_conference_invite_cb(
     Tox *_Nonnull tox, Tox_Friend_Number friend_number, Tox_Conference_Type type,
-    const uint8_t cookie[_Nullable], size_t length, void *_Nullable user_data);
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) cookie, size_t length, void *_Nullable user_data);
 
 /**
  * @brief Set the callback for the `conference_invite` event.
@@ -2304,7 +2316,7 @@ void tox_callback_conference_connected(Tox *_Nonnull tox, tox_conference_connect
  */
 typedef void tox_conference_message_cb(
     Tox *_Nonnull tox, Tox_Conference_Number conference_number, Tox_Conference_Peer_Number peer_number,
-    Tox_Message_Type type, const uint8_t message[_Nullable], size_t length, void *_Nullable user_data);
+    Tox_Message_Type type, const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) message, size_t length, void *_Nullable user_data);
 
 /**
  * @brief Set the callback for the `conference_message` event.
@@ -2324,7 +2336,7 @@ void tox_callback_conference_message(Tox *_Nonnull tox, tox_conference_message_c
  */
 typedef void tox_conference_title_cb(
     Tox *_Nonnull tox, Tox_Conference_Number conference_number, Tox_Conference_Peer_Number peer_number,
-    const uint8_t title[_Nullable], size_t length, void *_Nullable user_data);
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) title, size_t length, void *_Nullable user_data);
 
 /**
  * @brief Set the callback for the `conference_title` event.
@@ -2347,7 +2359,7 @@ void tox_callback_conference_title(Tox *_Nonnull tox, tox_conference_title_cb *_
  */
 typedef void tox_conference_peer_name_cb(
     Tox *_Nonnull tox, Tox_Conference_Number conference_number, Tox_Conference_Peer_Number peer_number,
-    const uint8_t name[_Nullable], size_t length, void *_Nullable user_data);
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) name, size_t length, void *_Nullable user_data);
 
 /**
  * @brief Set the callback for the `conference_peer_name` event.
@@ -2491,7 +2503,7 @@ size_t tox_conference_peer_get_name_size(
  */
 bool tox_conference_peer_get_name(
     const Tox *_Nonnull tox, Tox_Conference_Number conference_number, Tox_Conference_Peer_Number peer_number,
-    uint8_t name[_Nullable], size_t name_size, Tox_Err_Conference_Peer_Query *_Nullable error);
+    uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(name_size) name, size_t name_size, Tox_Err_Conference_Peer_Query *_Nullable error);
 
 /**
  * @brief Copy the public key of peer_number who is in conference_number to
@@ -2544,7 +2556,7 @@ size_t tox_conference_offline_peer_get_name_size(
  */
 bool tox_conference_offline_peer_get_name(
     const Tox *_Nonnull tox, Tox_Conference_Number conference_number, Tox_Conference_Offline_Peer_Number offline_peer_number,
-    uint8_t name[_Nullable], size_t name_size, Tox_Err_Conference_Peer_Query *_Nullable error);
+    uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(name_size) name, size_t name_size, Tox_Err_Conference_Peer_Query *_Nullable error);
 
 /**
  * @brief Copy the public key of offline_peer_number who is in conference_number
@@ -2699,7 +2711,7 @@ const char *_Nonnull tox_err_conference_join_to_string(Tox_Err_Conference_Join v
  */
 Tox_Conference_Number tox_conference_join(
     Tox *_Nonnull tox, Tox_Friend_Number friend_number,
-    const uint8_t cookie[_Nullable], size_t length,
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) cookie, size_t length,
     Tox_Err_Conference_Join *_Nullable error);
 
 typedef enum Tox_Err_Conference_Send_Message {
@@ -2754,7 +2766,7 @@ const char *_Nonnull tox_err_conference_send_message_to_string(Tox_Err_Conferenc
  */
 bool tox_conference_send_message(
     Tox *_Nonnull tox, Tox_Conference_Number conference_number, Tox_Message_Type type,
-    const uint8_t message[_Nonnull], size_t length,
+    const uint8_t *_Nonnull TOX_API_COUNTED_BY(length) message, size_t length,
     Tox_Err_Conference_Send_Message *_Nullable error);
 
 typedef enum Tox_Err_Conference_Title {
@@ -2812,7 +2824,7 @@ size_t tox_conference_get_title_size(
  */
 bool tox_conference_get_title(
     const Tox *_Nonnull tox, Tox_Conference_Number conference_number,
-    uint8_t title[_Nullable], size_t title_size,
+    uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(title_size) title, size_t title_size,
     Tox_Err_Conference_Title *_Nullable error);
 
 /**
@@ -2825,7 +2837,7 @@ bool tox_conference_get_title(
  */
 bool tox_conference_set_title(
     Tox *_Nonnull tox, Tox_Conference_Number conference_number,
-    const uint8_t title[_Nonnull], size_t length,
+    const uint8_t *_Nonnull TOX_API_COUNTED_BY(length) title, size_t length,
     Tox_Err_Conference_Title *_Nullable error);
 
 /**
@@ -2868,7 +2880,7 @@ const char *_Nonnull tox_err_conference_get_chatlist_to_string(Tox_Err_Conferenc
  * The conference number of a loaded conference may differ from the conference
  * number it had when it was saved.
  */
-bool tox_conference_get_chatlist(const Tox *_Nonnull tox, Tox_Conference_Number chatlist[_Nullable], size_t chatlist_count,
+bool tox_conference_get_chatlist(const Tox *_Nonnull tox, Tox_Conference_Number *_Nullable TOX_API_COUNTED_BY_OR_NULL(chatlist_count) chatlist, size_t chatlist_count,
                                  Tox_Err_Conference_Get_Chatlist *_Nullable error);
 
 /**
@@ -2948,7 +2960,7 @@ typedef enum Tox_Err_Conference_By_Id {
 
 } Tox_Err_Conference_By_Id;
 
-const char *_Nonnull tox_err_conference_by_id_to_string(Tox_Err_Conference_By_Id value);
+const char *TOX_API_STATIC _Nonnull tox_err_conference_by_id_to_string(Tox_Err_Conference_By_Id value);
 
 /**
  * @brief Return the conference number associated with the specified id.
@@ -3036,7 +3048,7 @@ const char *_Nonnull tox_err_friend_custom_packet_to_string(Tox_Err_Friend_Custo
  */
 bool tox_friend_send_lossy_packet(
     Tox *_Nonnull tox, Tox_Friend_Number friend_number,
-    const uint8_t data[_Nullable], size_t length,
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) data, size_t length,
     Tox_Err_Friend_Custom_Packet *_Nullable error);
 
 /**
@@ -3057,7 +3069,7 @@ bool tox_friend_send_lossy_packet(
  */
 bool tox_friend_send_lossless_packet(
     Tox *_Nonnull tox, Tox_Friend_Number friend_number,
-    const uint8_t data[_Nullable], size_t length,
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) data, size_t length,
     Tox_Err_Friend_Custom_Packet *_Nullable error);
 
 /**
@@ -3070,7 +3082,7 @@ bool tox_friend_send_lossless_packet(
  */
 typedef void tox_friend_lossy_packet_cb(
     Tox *_Nonnull tox, Tox_Friend_Number friend_number,
-    const uint8_t data[_Nullable], size_t length,
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) data, size_t length,
     void *_Nullable user_data);
 
 /**
@@ -3087,7 +3099,7 @@ void tox_callback_friend_lossy_packet(Tox *_Nonnull tox, tox_friend_lossy_packet
  */
 typedef void tox_friend_lossless_packet_cb(
     Tox *_Nonnull tox, Tox_Friend_Number friend_number,
-    const uint8_t data[_Nullable], size_t length,
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) data, size_t length,
     void *_Nullable user_data);
 
 /**
@@ -3421,8 +3433,8 @@ const char *_Nonnull tox_err_group_new_to_string(Tox_Err_Group_New value);
  */
 Tox_Group_Number tox_group_new(
     Tox *_Nonnull tox, Tox_Group_Privacy_State privacy_state,
-    const uint8_t group_name[_Nullable], size_t group_name_length,
-    const uint8_t name[_Nullable], size_t name_length, Tox_Err_Group_New *_Nullable error);
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(group_name_length) group_name, size_t group_name_length,
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(name_length) name, size_t name_length, Tox_Err_Group_New *_Nullable error);
 
 typedef enum Tox_Err_Group_Join {
 
@@ -3491,8 +3503,8 @@ const char *_Nonnull tox_err_group_join_to_string(Tox_Err_Group_Join value);
  */
 Tox_Group_Number tox_group_join(
     Tox *_Nonnull tox, const Tox_Group_Chat_Id _Nullable chat_id,
-    const uint8_t name[_Nullable], size_t name_length,
-    const uint8_t password[_Nullable], size_t password_length,
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(name_length) name, size_t name_length,
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(password_length) password, size_t password_length,
     Tox_Err_Group_Join *_Nullable error);
 
 typedef enum Tox_Err_Group_Is_Connected {
@@ -3547,7 +3559,7 @@ const char *_Nonnull tox_err_group_disconnect_to_string(Tox_Err_Group_Disconnect
  *
  * @param group_number The group number of the designated group.
  */
-bool tox_group_disconnect(const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Err_Group_Disconnect *_Nullable error);
+bool tox_group_disconnect(Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Err_Group_Disconnect *_Nullable error);
 
 typedef enum Tox_Err_Group_Leave {
 
@@ -3592,7 +3604,7 @@ const char *_Nonnull tox_err_group_leave_to_string(Tox_Err_Group_Leave value);
  */
 bool tox_group_leave(
     Tox *_Nonnull tox, Tox_Group_Number group_number,
-    const uint8_t part_message[_Nullable], size_t length,
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) part_message, size_t length,
     Tox_Err_Group_Leave *_Nullable error);
 
 /*******************************************************************************
@@ -3674,7 +3686,7 @@ const char *_Nonnull tox_err_group_self_name_set_to_string(Tox_Err_Group_Self_Na
  */
 bool tox_group_self_set_name(
     Tox *_Nonnull tox, Tox_Group_Number group_number,
-    const uint8_t name[_Nullable], size_t length,
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) name, size_t length,
     Tox_Err_Group_Self_Name_Set *_Nullable error);
 
 /**
@@ -3699,7 +3711,7 @@ size_t tox_group_self_get_name_size(const Tox *_Nonnull tox, Tox_Group_Number gr
  */
 bool tox_group_self_get_name(
     const Tox *_Nonnull tox, Tox_Group_Number group_number,
-    uint8_t name[_Nullable], size_t name_size, Tox_Err_Group_Self_Query *_Nullable error);
+    uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(name_size) name, size_t name_size, Tox_Err_Group_Self_Query *_Nullable error);
 
 /**
  * Error codes for self status setting.
@@ -3835,7 +3847,7 @@ size_t tox_group_peer_get_name_size(const Tox *_Nonnull tox, Tox_Group_Number gr
  */
 bool tox_group_peer_get_name(
     const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_number,
-    uint8_t name[_Nullable], size_t name_size, Tox_Err_Group_Peer_Query *_Nullable error);
+    uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(name_size) name, size_t name_size, Tox_Err_Group_Peer_Query *_Nullable error);
 
 /**
  * Return the peer's user status (away/busy/...). If the ID or group number is
@@ -3907,7 +3919,7 @@ bool tox_group_peer_get_public_key(
  */
 typedef void tox_group_peer_name_cb(
     Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_id,
-    const uint8_t name[_Nullable], size_t name_length, void *_Nullable user_data);
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(name_length) name, size_t name_length, void *_Nullable user_data);
 
 /**
  * Set the callback for the `group_peer_name` event. Pass NULL to unset.
@@ -4018,7 +4030,7 @@ const char *_Nonnull tox_err_group_topic_set_to_string(Tox_Err_Group_Topic_Set v
  */
 bool tox_group_set_topic(
     Tox *_Nonnull tox, Tox_Group_Number group_number,
-    const uint8_t topic[_Nullable], size_t length,
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) topic, size_t length,
     Tox_Err_Group_Topic_Set *_Nullable error);
 
 /**
@@ -4041,7 +4053,7 @@ size_t tox_group_get_topic_size(const Tox *_Nonnull tox, Tox_Group_Number group_
  */
 bool tox_group_get_topic(
     const Tox *_Nonnull tox, Tox_Group_Number group_number,
-    uint8_t topic[_Nullable], size_t topic_size, Tox_Err_Group_State_Query *_Nullable error);
+    uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(topic_size) topic, size_t topic_size, Tox_Err_Group_State_Query *_Nullable error);
 
 /**
  * @param group_number The group number of the group the topic change is
@@ -4053,7 +4065,7 @@ bool tox_group_get_topic(
  */
 typedef void tox_group_topic_cb(
     Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_id,
-    const uint8_t topic[_Nullable], size_t topic_length,
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(topic_length) topic, size_t topic_length,
     void *_Nullable user_data);
 
 /**
@@ -4080,7 +4092,7 @@ size_t tox_group_get_name_size(const Tox *_Nonnull tox, Tox_Group_Number group_n
  */
 bool tox_group_get_name(
     const Tox *_Nonnull tox, Tox_Group_Number group_number,
-    uint8_t name[_Nullable], size_t name_size, Tox_Err_Group_State_Query *_Nullable error);
+    uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(name_size) name, size_t name_size, Tox_Err_Group_State_Query *_Nullable error);
 
 /**
  * Write the Chat ID designated by the given group number to a byte array.
@@ -4157,7 +4169,7 @@ const char *_Nonnull tox_err_group_get_group_list_to_string(Tox_Err_Group_Get_Gr
  *
  * @return true on success, false if they don't fit.
  */
-bool tox_group_get_group_list(const Tox *_Nonnull tox, Tox_Group_Number group_list[_Nullable], size_t group_list_count,
+bool tox_group_get_group_list(const Tox *_Nonnull tox, Tox_Group_Number *_Nullable TOX_API_COUNTED_BY_OR_NULL(group_list_count) group_list, size_t group_list_count,
                               Tox_Err_Group_Get_Group_List *_Nullable error);
 
 /**
@@ -4293,7 +4305,7 @@ size_t tox_group_get_password_size(const Tox *_Nonnull tox, Tox_Group_Number gro
  * @return true on success.
  */
 bool tox_group_get_password(
-    const Tox *_Nonnull tox, Tox_Group_Number group_number, uint8_t password[_Nullable], size_t password_size,
+    const Tox *_Nonnull tox, Tox_Group_Number group_number, uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(password_size) password, size_t password_size,
     Tox_Err_Group_State_Query *_Nullable error);
 
 /**
@@ -4304,7 +4316,7 @@ bool tox_group_get_password(
  */
 typedef void tox_group_password_cb(
     Tox *_Nonnull tox, Tox_Group_Number group_number,
-    const uint8_t password[_Nullable], size_t password_length,
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(password_length) password, size_t password_length,
     void *_Nullable user_data);
 
 /**
@@ -4387,8 +4399,8 @@ const char *_Nonnull tox_err_group_send_message_to_string(Tox_Err_Group_Send_Mes
  *   returned message ID value will be undefined.
  */
 Tox_Group_Message_Id tox_group_send_message(
-    const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Message_Type message_type,
-    const uint8_t message[_Nullable], size_t length,
+    Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Message_Type message_type,
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) message, size_t length,
     Tox_Err_Group_Send_Message *_Nullable error);
 
 typedef enum Tox_Err_Group_Send_Private_Message {
@@ -4464,8 +4476,8 @@ const char *_Nonnull tox_err_group_send_private_message_to_string(Tox_Err_Group_
  *   returned message ID value will be undefined.
  */
 Tox_Group_Message_Id tox_group_send_private_message(
-    const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_number, Tox_Message_Type message_type,
-    const uint8_t message[_Nullable], size_t length,
+    Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_number, Tox_Message_Type message_type,
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) message, size_t length,
     Tox_Err_Group_Send_Private_Message *_Nullable error);
 
 typedef enum Tox_Err_Group_Send_Custom_Packet {
@@ -4537,8 +4549,8 @@ const char *_Nonnull tox_err_group_send_custom_packet_to_string(Tox_Err_Group_Se
  * @return true on success.
  */
 bool tox_group_send_custom_packet(
-    const Tox *_Nonnull tox, Tox_Group_Number group_number, bool lossless,
-    const uint8_t data[_Nullable], size_t length,
+    Tox *_Nonnull tox, Tox_Group_Number group_number, bool lossless,
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) data, size_t length,
     Tox_Err_Group_Send_Custom_Packet *_Nullable error);
 
 typedef enum Tox_Err_Group_Send_Custom_Private_Packet {
@@ -4614,8 +4626,8 @@ const char *_Nonnull tox_err_group_send_custom_private_packet_to_string(Tox_Err_
  *
  * @return true on success.
  */
-bool tox_group_send_custom_private_packet(const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_number, bool lossless,
-        const uint8_t data[_Nullable], size_t length,
+bool tox_group_send_custom_private_packet(Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_number, bool lossless,
+        const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) data, size_t length,
         Tox_Err_Group_Send_Custom_Private_Packet *_Nullable error);
 
 /*******************************************************************************
@@ -4636,7 +4648,7 @@ bool tox_group_send_custom_private_packet(const Tox *_Nonnull tox, Tox_Group_Num
  */
 typedef void tox_group_message_cb(
     Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_id, Tox_Message_Type message_type,
-    const uint8_t message[_Nullable], size_t message_length, Tox_Group_Message_Id message_id, void *_Nullable user_data);
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(message_length) message, size_t message_length, Tox_Group_Message_Id message_id, void *_Nullable user_data);
 
 /**
  * Set the callback for the `group_message` event. Pass NULL to unset.
@@ -4657,7 +4669,7 @@ void tox_callback_group_message(Tox *_Nonnull tox, tox_group_message_cb *_Nullab
  */
 typedef void tox_group_private_message_cb(
     Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_id, Tox_Message_Type message_type,
-    const uint8_t message[_Nullable], size_t message_length, Tox_Group_Message_Id message_id, void *_Nullable user_data);
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(message_length) message, size_t message_length, Tox_Group_Message_Id message_id, void *_Nullable user_data);
 
 /**
  * Set the callback for the `group_private_message` event. Pass NULL to unset.
@@ -4674,7 +4686,7 @@ void tox_callback_group_private_message(Tox *_Nonnull tox, tox_group_private_mes
  */
 typedef void tox_group_custom_packet_cb(
     Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_id,
-    const uint8_t data[_Nullable], size_t data_length, void *_Nullable user_data);
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(data_length) data, size_t data_length, void *_Nullable user_data);
 
 /**
  * Set the callback for the `group_custom_packet` event. Pass NULL to unset.
@@ -4691,7 +4703,7 @@ void tox_callback_group_custom_packet(Tox *_Nonnull tox, tox_group_custom_packet
  */
 typedef void tox_group_custom_private_packet_cb(
     Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_id,
-    const uint8_t data[_Nullable], size_t data_length, void *_Nullable user_data);
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(data_length) data, size_t data_length, void *_Nullable user_data);
 
 /**
  * Set the callback for the `group_custom_private_packet` event. Pass NULL to
@@ -4758,7 +4770,7 @@ const char *_Nonnull tox_err_group_invite_friend_to_string(Tox_Err_Group_Invite_
  * @return true on success.
  */
 bool tox_group_invite_friend(
-    const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Friend_Number friend_number,
+    Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Friend_Number friend_number,
     Tox_Err_Group_Invite_Friend *_Nullable error);
 
 typedef enum Tox_Err_Group_Invite_Accept {
@@ -4834,9 +4846,9 @@ const char *_Nonnull tox_err_group_invite_accept_to_string(Tox_Err_Group_Invite_
  */
 Tox_Group_Number tox_group_invite_accept(
     Tox *_Nonnull tox, Tox_Friend_Number friend_number,
-    const uint8_t invite_data[_Nullable], size_t length,
-    const uint8_t name[_Nullable], size_t name_length,
-    const uint8_t password[_Nullable], size_t password_length,
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) invite_data, size_t length,
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(name_length) name, size_t name_length,
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(password_length) password, size_t password_length,
     Tox_Err_Group_Invite_Accept *_Nullable error);
 
 /**
@@ -4848,8 +4860,8 @@ Tox_Group_Number tox_group_invite_accept(
  */
 typedef void tox_group_invite_cb(
     Tox *_Nonnull tox, Tox_Friend_Number friend_number,
-    const uint8_t invite_data[_Nullable], size_t invite_data_length,
-    const uint8_t group_name[_Nullable], size_t group_name_length,
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(invite_data_length) invite_data, size_t invite_data_length,
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(group_name_length) group_name, size_t group_name_length,
     void *_Nullable user_data);
 
 /**
@@ -4930,8 +4942,8 @@ const char *_Nonnull tox_group_exit_type_to_string(Tox_Group_Exit_Type value);
  */
 typedef void tox_group_peer_exit_cb(
     Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_id, Tox_Group_Exit_Type exit_type,
-    const uint8_t name[_Nullable], size_t name_length,
-    const uint8_t part_message[_Nullable], size_t part_message_length, void *_Nullable user_data);
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(name_length) name, size_t name_length,
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(part_message_length) part_message, size_t part_message_length, void *_Nullable user_data);
 
 /**
  * Set the callback for the `group_peer_exit` event. Pass NULL to unset.
@@ -5058,7 +5070,7 @@ const char *_Nonnull tox_err_group_set_password_to_string(Tox_Err_Group_Set_Pass
  */
 bool tox_group_set_password(
     Tox *_Nonnull tox, Tox_Group_Number group_number,
-    const uint8_t password[_Nullable], size_t length,
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) password, size_t length,
     Tox_Err_Group_Set_Password *_Nullable error);
 
 typedef enum Tox_Err_Group_Set_Topic_Lock {
@@ -5459,7 +5471,7 @@ const char *_Nonnull tox_err_group_kick_peer_to_string(Tox_Err_Group_Kick_Peer v
  *
  * @return true on success.
  */
-bool tox_group_kick_peer(const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_number,
+bool tox_group_kick_peer(Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_number,
                          Tox_Err_Group_Kick_Peer *_Nullable error);
 
 /**
@@ -5530,6 +5542,7 @@ void tox_callback_group_moderation(Tox *_Nonnull tox, tox_group_moderation_cb *_
 extern "C" {
 #endif
 
+#ifndef __SAFE_C__
 /* The 0.2 forms of the getters that now take their buffer's size: see the start of this header. */
 void tox_get_savedata(const Tox *_Nonnull tox, uint8_t *_Nullable savedata);
 
@@ -5567,6 +5580,7 @@ void tox_group_get_group_list(const Tox *_Nonnull tox, Tox_Group_Number *_Nullab
 bool tox_group_get_password(const Tox *_Nonnull tox, Tox_Group_Number group_number, uint8_t *_Nullable password, Tox_Err_Group_State_Query *_Nullable error);
 
 bool tox_conference_get_id(const Tox *_Nonnull tox, Tox_Conference_Number conference_number, Tox_Conference_Id _Nullable id);
+#endif /* !__SAFE_C__ */
 
 /* A friend's name or status message no longer fails with NULL: NULL is a buffer of size 0. */
 #define TOX_ERR_FRIEND_QUERY_NULL TOX_ERR_FRIEND_QUERY_TOO_SMALL
@@ -5600,7 +5614,7 @@ typedef Tox_Err_Conference_By_Id Tox_Err_Conference_By_Uid;
 #define TOX_ERR_CONFERENCE_BY_UID_NOT_FOUND TOX_ERR_CONFERENCE_BY_ID_NOT_FOUND
 uint32_t tox_conference_uid_size(void);
 Tox_Conference_Number tox_conference_by_uid(const Tox *_Nonnull tox, const Tox_Conference_Uid _Nullable uid, Tox_Err_Conference_By_Uid *_Nullable error);
-const char *_Nonnull tox_err_conference_by_uid_to_string(Tox_Err_Conference_By_Uid value);
+const char *TOX_API_STATIC _Nonnull tox_err_conference_by_uid_to_string(Tox_Err_Conference_By_Uid value);
 bool tox_conference_get_uid(const Tox *_Nonnull tox, Tox_Conference_Number conference_number, Tox_Conference_Uid _Nullable uid);
 uint32_t tox_group_get_number_groups(const Tox *_Nonnull tox);
 bool tox_group_reconnect(Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Err_Group_Reconnect *_Nullable error);

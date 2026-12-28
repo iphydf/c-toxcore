@@ -5,6 +5,7 @@
 #include "events_alloc.h"
 
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../attributes.h"
@@ -12,6 +13,7 @@
 #include "../bin_unpack.h"
 #include "../ccompat.h"
 #include "../mem.h"
+#include "../os_memory.h"
 #include "../tox.h"
 #include "../tox_event.h"
 #include "../tox_event_struct.h"
@@ -68,11 +70,9 @@ Tox_Group_Topic_Lock tox_event_group_topic_lock_get_topic_lock(const Tox_Event_G
 
 static void tox_event_group_topic_lock_construct(Tox_Event_Group_Topic_Lock *_Nonnull group_topic_lock)
 {
-    *group_topic_lock = (Tox_Event_Group_Topic_Lock) {
-        0
-    };
+    (void)group_topic_lock;
 }
-static void tox_event_group_topic_lock_destruct(Tox_Event_Group_Topic_Lock *_Nonnull group_topic_lock, const Memory *_Nonnull mem)
+static void tox_event_group_topic_lock_destruct(Tox_Event_Group_Topic_Lock *TOX_EMPTIES _Nonnull group_topic_lock, const Memory *_Nonnull mem)
 {
     return;
 }
@@ -109,10 +109,10 @@ const Tox_Event_Group_Topic_Lock *tox_event_get_group_topic_lock(const Tox_Event
     return event->type == TOX_EVENT_TYPE_GROUP_TOPIC_LOCK ? event->data.group_topic_lock : nullptr;
 }
 
-Tox_Event_Group_Topic_Lock *tox_event_group_topic_lock_new(const Memory *mem)
+Tox_Event_Group_Topic_Lock *TOX_OWNED _Nullable tox_event_group_topic_lock_new(const Memory *mem)
 {
     Tox_Event_Group_Topic_Lock *const group_topic_lock =
-        (Tox_Event_Group_Topic_Lock *)mem_alloc(mem, sizeof(Tox_Event_Group_Topic_Lock));
+        (Tox_Event_Group_Topic_Lock *)calloc(1, sizeof(Tox_Event_Group_Topic_Lock));
 
     if (group_topic_lock == nullptr) {
         return nullptr;
@@ -122,48 +122,46 @@ Tox_Event_Group_Topic_Lock *tox_event_group_topic_lock_new(const Memory *mem)
     return group_topic_lock;
 }
 
-void tox_event_group_topic_lock_free(Tox_Event_Group_Topic_Lock *group_topic_lock, const Memory *mem)
+void tox_event_group_topic_lock_free(Tox_Event_Group_Topic_Lock *TOX_OWNED _Nullable group_topic_lock, const Memory *mem)
 {
+    (void)mem;
     if (group_topic_lock != nullptr) {
         tox_event_group_topic_lock_destruct(group_topic_lock, mem);
+        free(group_topic_lock);
     }
-    mem_delete(mem, group_topic_lock);
 }
 
-static void tox_events_add_group_topic_lock(Tox_Events_State *_Nonnull state, Tox_Event_Group_Topic_Lock *_Nonnull group_topic_lock)
+static void tox_events_add_group_topic_lock(Tox_Events_State *_Nonnull state, Tox_Event_Group_Topic_Lock *TOX_OWNED _Nonnull group_topic_lock)
 {
+    const Memory *mem = os_memory();
     if (state->events == nullptr) {
-        tox_event_group_topic_lock_free(group_topic_lock, state->mem);
+        tox_event_group_topic_lock_free(group_topic_lock, mem);
         return;
     }
 
-    Tox_Event event;
+    Tox_Event event = {0};
     event.type = TOX_EVENT_TYPE_GROUP_TOPIC_LOCK;
     event.data.group_topic_lock = group_topic_lock;
 
     if (!tox_events_add(state->events, &event)) {
-        tox_event_group_topic_lock_free(group_topic_lock, state->mem);
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
     }
 }
 
-bool tox_event_group_topic_lock_unpack(
-    Tox_Event_Group_Topic_Lock **event, Bin_Unpack *bu, const Memory *mem)
+Tox_Event_Group_Topic_Lock *TOX_OWNED _Nullable tox_event_group_topic_lock_unpack(Bin_Unpack *bu, const Memory *mem)
 {
-    assert(event != nullptr);
-    Tox_Event_Group_Topic_Lock *const unpacked = tox_event_group_topic_lock_new(mem);
+    Tox_Event_Group_Topic_Lock *TOX_SINGLE const unpacked = tox_event_group_topic_lock_new(mem);
 
     if (unpacked == nullptr) {
-        return false;
+        return nullptr;
     }
 
     if (!tox_event_group_topic_lock_unpack_into(unpacked, bu)) {
         tox_event_group_topic_lock_free(unpacked, mem);
-        return false;
+        return nullptr;
     }
 
-    *event = unpacked;
-    return true;
+    return unpacked;
 }
 
 /*****************************************************
@@ -178,7 +176,7 @@ void tox_events_handle_group_topic_lock(
     Tox_Group_Topic_Lock topic_lock,
     Tox_Events_State *state)
 {
-    Tox_Event_Group_Topic_Lock *group_topic_lock = tox_event_group_topic_lock_new(state->mem);
+    Tox_Event_Group_Topic_Lock *TOX_SINGLE group_topic_lock = tox_event_group_topic_lock_new(os_memory());
 
     if (group_topic_lock == nullptr) {
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;

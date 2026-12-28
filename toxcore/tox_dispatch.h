@@ -44,14 +44,14 @@ const char *_Nonnull tox_err_dispatch_new_to_string(Tox_Err_Dispatch_New value);
 /**
  * @brief Creates a new empty event dispatch table.
  */
-Tox_Dispatch *_Nullable tox_dispatch_new(Tox_Err_Dispatch_New *_Nullable error);
+Tox_Dispatch *TOX_OWNED _Nullable tox_dispatch_new(Tox_Err_Dispatch_New *_Nullable error);
 
 /**
  * @brief Deallocate an event dispatch table.
  *
  * This function behaves like `free()`, so NULL is an acceptable argument value.
  */
-void tox_dispatch_free(Tox_Dispatch *_Nullable dispatch);
+void tox_dispatch_free(Tox_Dispatch *TOX_OWNED _Nullable dispatch);
 
 /**
  * @brief Invoke registered callbacks for each of the events.

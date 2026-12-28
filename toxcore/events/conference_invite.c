@@ -5,6 +5,7 @@
 #include "events_alloc.h"
 
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../attributes.h"
@@ -12,6 +13,7 @@
 #include "../bin_unpack.h"
 #include "../ccompat.h"
 #include "../mem.h"
+#include "../os_memory.h"
 #include "../tox.h"
 #include "../tox_event.h"
 #include "../tox_event_struct.h"
@@ -30,7 +32,7 @@ struct Tox_Event_Conference_Invite {
     uint32_t friend_number;
     uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE];
     Tox_Conference_Type type;
-    uint8_t *_Nullable cookie;
+    uint8_t *TOX_OWNED _Nullable TOX_COUNTED_BY_OR_NULL(cookie_length) cookie;
     uint32_t cookie_length;
 };
 
@@ -43,6 +45,20 @@ uint32_t tox_event_conference_invite_get_friend_number(const Tox_Event_Conferenc
 {
     assert(conference_invite != nullptr);
     return conference_invite->friend_number;
+}
+
+static bool unpack_field_cookie(Tox_Event_Conference_Invite *_Nonnull event, Bin_Unpack *_Nonnull bu)
+{
+    Bin_Unpack_Bytes tmp = {nullptr, 0};
+    if (!bin_unpack_bin(bu, &tmp)) {
+        free(TOX_TAKE(tmp.data));
+        return false;
+    }
+    uint8_t *old = TOX_TAKE(event->cookie);
+    uint8_t *new_data = TOX_TAKE(tmp.data);
+    TOX_SET(event->cookie, event->cookie_length, new_data, tmp.length);
+    free(old);
+    return true;
 }
 
 static bool tox_event_conference_invite_set_friend_public_key(Tox_Event_Conference_Invite *_Nonnull conference_invite, const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE])
@@ -69,14 +85,12 @@ Tox_Conference_Type tox_event_conference_invite_get_type(const Tox_Event_Confere
 }
 
 static bool tox_event_conference_invite_set_cookie(Tox_Event_Conference_Invite *_Nonnull conference_invite,
-        const Memory *_Nonnull mem, const uint8_t *_Nullable cookie, uint32_t cookie_length)
+        const Memory *_Nonnull mem, const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(cookie_length) cookie, uint32_t cookie_length)
 {
     assert(conference_invite != nullptr);
-    if (conference_invite->cookie != nullptr) {
-        mem_delete(mem, conference_invite->cookie);
-        conference_invite->cookie = nullptr;
-        conference_invite->cookie_length = 0;
-    }
+    uint8_t *old_cookie = TOX_TAKE(conference_invite->cookie);
+    TOX_SET(conference_invite->cookie, conference_invite->cookie_length, nullptr, 0);
+    free(old_cookie);
 
     if (cookie == nullptr) {
         assert(cookie_length == 0);
@@ -84,8 +98,7 @@ static bool tox_event_conference_invite_set_cookie(Tox_Event_Conference_Invite *
     }
 
     if (cookie_length == 0) {
-        conference_invite->cookie = nullptr;
-        conference_invite->cookie_length = 0;
+        TOX_SET(conference_invite->cookie, conference_invite->cookie_length, nullptr, 0);
         return true;
     }
 
@@ -96,8 +109,7 @@ static bool tox_event_conference_invite_set_cookie(Tox_Event_Conference_Invite *
     }
 
     memcpy(cookie_copy, cookie, cookie_length);
-    conference_invite->cookie = cookie_copy;
-    conference_invite->cookie_length = cookie_length;
+    TOX_SET(conference_invite->cookie, conference_invite->cookie_length, cookie_copy, cookie_length);
     return true;
 }
 uint32_t tox_event_conference_invite_get_cookie_length(const Tox_Event_Conference_Invite *conference_invite)
@@ -113,13 +125,13 @@ const uint8_t *tox_event_conference_invite_get_cookie(const Tox_Event_Conference
 
 static void tox_event_conference_invite_construct(Tox_Event_Conference_Invite *_Nonnull conference_invite)
 {
-    *conference_invite = (Tox_Event_Conference_Invite) {
-        0
-    };
+    (void)conference_invite;
 }
-static void tox_event_conference_invite_destruct(Tox_Event_Conference_Invite *_Nonnull conference_invite, const Memory *_Nonnull mem)
+static void tox_event_conference_invite_destruct(Tox_Event_Conference_Invite *TOX_EMPTIES _Nonnull conference_invite, const Memory *_Nonnull mem)
 {
-    mem_delete(mem, conference_invite->cookie);
+    uint8_t *old_cookie = TOX_TAKE(conference_invite->cookie);
+    TOX_SET(conference_invite->cookie, conference_invite->cookie_length, nullptr, 0);
+    free(old_cookie);
 }
 
 bool tox_event_conference_invite_pack(
@@ -142,7 +154,7 @@ static bool tox_event_conference_invite_unpack_into(Tox_Event_Conference_Invite 
     return bin_unpack_u32(bu, &event->friend_number)
            && bin_unpack_bin_fixed(bu, event->friend_public_key, TOX_PUBLIC_KEY_SIZE)
            && tox_conference_type_unpack(&event->type, bu)
-           && bin_unpack_bin(bu, &event->cookie, &event->cookie_length);
+           && unpack_field_cookie(event, bu);
 }
 
 /*****************************************************
@@ -156,10 +168,10 @@ const Tox_Event_Conference_Invite *tox_event_get_conference_invite(const Tox_Eve
     return event->type == TOX_EVENT_TYPE_CONFERENCE_INVITE ? event->data.conference_invite : nullptr;
 }
 
-Tox_Event_Conference_Invite *tox_event_conference_invite_new(const Memory *mem)
+Tox_Event_Conference_Invite *TOX_OWNED _Nullable tox_event_conference_invite_new(const Memory *mem)
 {
     Tox_Event_Conference_Invite *const conference_invite =
-        (Tox_Event_Conference_Invite *)mem_alloc(mem, sizeof(Tox_Event_Conference_Invite));
+        (Tox_Event_Conference_Invite *)calloc(1, sizeof(Tox_Event_Conference_Invite));
 
     if (conference_invite == nullptr) {
         return nullptr;
@@ -169,48 +181,46 @@ Tox_Event_Conference_Invite *tox_event_conference_invite_new(const Memory *mem)
     return conference_invite;
 }
 
-void tox_event_conference_invite_free(Tox_Event_Conference_Invite *conference_invite, const Memory *mem)
+void tox_event_conference_invite_free(Tox_Event_Conference_Invite *TOX_OWNED _Nullable conference_invite, const Memory *mem)
 {
+    (void)mem;
     if (conference_invite != nullptr) {
         tox_event_conference_invite_destruct(conference_invite, mem);
+        free(conference_invite);
     }
-    mem_delete(mem, conference_invite);
 }
 
-static void tox_events_add_conference_invite(Tox_Events_State *_Nonnull state, Tox_Event_Conference_Invite *_Nonnull conference_invite)
+static void tox_events_add_conference_invite(Tox_Events_State *_Nonnull state, Tox_Event_Conference_Invite *TOX_OWNED _Nonnull conference_invite)
 {
+    const Memory *mem = os_memory();
     if (state->events == nullptr) {
-        tox_event_conference_invite_free(conference_invite, state->mem);
+        tox_event_conference_invite_free(conference_invite, mem);
         return;
     }
 
-    Tox_Event event;
+    Tox_Event event = {0};
     event.type = TOX_EVENT_TYPE_CONFERENCE_INVITE;
     event.data.conference_invite = conference_invite;
 
     if (!tox_events_add(state->events, &event)) {
-        tox_event_conference_invite_free(conference_invite, state->mem);
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
     }
 }
 
-bool tox_event_conference_invite_unpack(
-    Tox_Event_Conference_Invite **event, Bin_Unpack *bu, const Memory *mem)
+Tox_Event_Conference_Invite *TOX_OWNED _Nullable tox_event_conference_invite_unpack(Bin_Unpack *bu, const Memory *mem)
 {
-    assert(event != nullptr);
-    Tox_Event_Conference_Invite *const unpacked = tox_event_conference_invite_new(mem);
+    Tox_Event_Conference_Invite *TOX_SINGLE const unpacked = tox_event_conference_invite_new(mem);
 
     if (unpacked == nullptr) {
-        return false;
+        return nullptr;
     }
 
     if (!tox_event_conference_invite_unpack_into(unpacked, bu)) {
         tox_event_conference_invite_free(unpacked, mem);
-        return false;
+        return nullptr;
     }
 
-    *event = unpacked;
-    return true;
+    return unpacked;
 }
 
 /*****************************************************
@@ -223,10 +233,10 @@ void tox_events_handle_conference_invite(
     uint32_t friend_number,
     const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE],
     Tox_Conference_Type type,
-    const uint8_t *cookie, size_t length,
+    const uint8_t *TOX_COUNTED_BY_OR_NULL(length) cookie, size_t length,
     Tox_Events_State *state)
 {
-    Tox_Event_Conference_Invite *conference_invite = tox_event_conference_invite_new(state->mem);
+    Tox_Event_Conference_Invite *TOX_SINGLE conference_invite = tox_event_conference_invite_new(os_memory());
 
     if (conference_invite == nullptr) {
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
@@ -236,8 +246,8 @@ void tox_events_handle_conference_invite(
     tox_event_conference_invite_set_friend_number(conference_invite, friend_number);
     tox_event_conference_invite_set_friend_public_key(conference_invite, friend_public_key);
     tox_event_conference_invite_set_type(conference_invite, type);
-    if (!tox_event_conference_invite_set_cookie(conference_invite, state->mem, cookie, length)) {
-        tox_event_conference_invite_free(conference_invite, state->mem);
+    if (!tox_event_conference_invite_set_cookie(conference_invite, os_memory(), cookie, length)) {
+        tox_event_conference_invite_free(conference_invite, os_memory());
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
         return;
     }

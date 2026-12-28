@@ -4,12 +4,12 @@
  */
 
 /**
- * Implementation of the client part of docs/Prevent_Tracking.txt (The part that
- * uses the onion stuff to connect to the friend)
+ * Implementation of the client part of docs/Prevent_Tracking.txt
  */
 #include "onion_client.h"
 
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "DHT.h"
@@ -33,32 +33,27 @@
 #include "timed_auth.h"
 #include "util.h"
 
-/** @brief defines for the array size and timeout for onion announce packets. */
-#define ANNOUNCE_ARRAY_SIZE 1024
-#define ANNOUNCE_TIMEOUT 10
+#define ANNOUNCE_ARRAY_SIZE 1024U
+#define ANNOUNCE_TIMEOUT 10U
+#define ANNOUNCE_FRIEND_REQUEST_INTERVAL 4U
 
-/** @brief The time between two requests when we search for friends, in milliseconds.
- *
- * With many friends, home routers drop most of the requests if we send them all
- * at once. This makes about 1 Mbit/s.
- */
-#define ANNOUNCE_FRIEND_REQUEST_INTERVAL 4
+static int pk_bs_cmp(const uint8_t *_Nonnull TOX_COUNTED_BY(size) a,
+                     const uint8_t *_Nonnull TOX_COUNTED_BY(size) b, size_t size)
+{
+    return memcmp(a, b, size);
+}
 
 typedef struct Onion_Node {
     uint8_t     public_key[CRYPTO_PUBLIC_KEY_SIZE];
     IP_Port     ip_port;
     uint8_t     ping_id[ONION_PING_ID_SIZE];
     uint8_t     data_public_key[CRYPTO_PUBLIC_KEY_SIZE];
-    uint8_t     is_stored;  // Tribool.
+    uint8_t     is_stored;
 
     uint64_t    added_time;
-
     uint64_t    timestamp;
-
     uint64_t    last_pinged;
-
     uint8_t     pings_since_last_response;
-
     uint32_t    path_used;
 } Onion_Node;
 
@@ -67,7 +62,6 @@ typedef struct Onion_Client_Paths {
     uint64_t last_path_success[NUMBER_ONION_PATHS];
     uint64_t last_path_used[NUMBER_ONION_PATHS];
     uint64_t path_creation_time[NUMBER_ONION_PATHS];
-    /* number of times used without success. */
     unsigned int last_path_used_times[NUMBER_ONION_PATHS];
 } Onion_Client_Paths;
 
@@ -94,54 +88,48 @@ struct Onion_Friend {
 
     uint64_t last_noreplay;
 
-    uint64_t last_populated;  // the last time we had a fully populated client nodes list
-    uint64_t time_last_pinged; // the last time we pinged this friend with any node
+    uint64_t last_populated;
+    uint64_t time_last_pinged;
 
     uint32_t run_count;
-    uint32_t pings;  // how many sucessful pings we've made for this friend
+    uint32_t pings;
 
     Last_Pinged last_pinged[MAX_STORED_PINGED_NODES];
     uint8_t last_pinged_index;
 
-    recv_tcp_relay_cb *_Nullable tcp_relay_node_callback;
-    void *_Nullable tcp_relay_node_callback_object;
+    bool has_tcp_relay_handler;
     int32_t tcp_relay_node_callback_number;
 
-    onion_dht_pk_cb *_Nullable dht_pk_callback;
-    void *_Nullable dht_pk_callback_object;
+    bool has_dht_pk_handler;
     int32_t dht_pk_callback_number;
 
     uint8_t  gc_data[GCA_PUBLIC_ANNOUNCE_MAX_SIZE];
     uint8_t  gc_public_key[ENC_PUBLIC_KEY_SIZE];
     uint16_t gc_data_length;
-    bool     gc_data_is_new;  // whether we still have to send `gc_data` to the nodes
+    bool     gc_data_is_new;
     bool     is_groupchat;
 };
 
-static const Onion_Friend empty_onion_friend = {false};
+static const Onion_Friend empty_onion_friend = {0};
 
-typedef struct Onion_Data_Handler {
-    oniondata_handler_cb *_Nullable function;
-    void *_Nullable object;
-} Onion_Data_Handler;
+static void onion_friend_wipe(Onion_Friend *_Nonnull f)
+{
+    crypto_memzero(f->temp_secret_key, sizeof(f->temp_secret_key));
+    *f = empty_onion_friend;
+}
 
 struct Onion_Client {
-    const Mono_Time *_Nonnull mono_time;
-    const Logger *_Nonnull logger;
-    const Random *_Nonnull rng;
-    const Memory *_Nonnull mem;
+    const Random *TOX_STATIC _Nonnull rng;
+    const Memory *TOX_STATIC _Nonnull mem;
 
-    DHT     *_Nonnull dht;
-    Net_Crypto *_Nonnull c;
-    Networking_Core *_Nonnull net;
-    Onion_Friend    *_Nullable friends;
-    uint32_t       friends_capacity;
-    uint32_t       num_friends;
+    Onion_Friend *TOX_OWNED _Nullable TOX_COUNTED_BY_OR_NULL(friends_capacity) friends;
+    uint32_t friends_capacity;
+    uint32_t num_friends;
 
-    uint32_t       friends_left;       // how many friends we still search for in this round
-    uint64_t       next_request_time;  // in milliseconds
+    uint32_t friends_left;
+    uint64_t next_request_time;
 
-    BS_List        friends_lookup;
+    BS_List friends_lookup;
 
     Onion_Node clients_announce_list[MAX_ONION_CLIENTS_ANNOUNCE];
     uint64_t last_announce;
@@ -165,60 +153,116 @@ struct Onion_Client {
     Node_format path_nodes_bs[MAX_PATH_NODES];
     uint16_t path_nodes_index_bs;
 
-    Ping_Array *_Nonnull announce_ping_array;
+    Ping_Array *TOX_OWNED _Nullable announce_ping_array;
     uint8_t last_pinged_index;
-    Onion_Data_Handler onion_data_handlers[256];
 
     uint64_t last_packet_recv;
-    uint64_t last_time_alone;  // when we last weren't connected to any node or relay
-    uint64_t last_populated;  // the last time we had a fully populated path nodes list
+    uint64_t last_time_alone;
+    uint64_t last_populated;
 
     unsigned int onion_connected;
     bool udp_connected;
-    bool only_lan;  // whether we can only reach nodes in our own network
+    bool only_lan;
 
-    onion_group_announce_cb *_Nullable group_announce_response;
-    void *_Nullable group_announce_response_user_data;
+    Onion_Client_Event *TOX_OWNED _Nullable TOX_COUNTED_BY_OR_NULL(events_cap) events;
+    uint32_t events_cap;
+    uint32_t events_head;
+    uint32_t events_count;
 };
+
+static bool onion_push_event(Onion_Client *_Nonnull onion_c, const Onion_Client_Event *_Nonnull ev)
+{
+    if (onion_c->events_count == onion_c->events_cap) {
+        const uint32_t new_cap = onion_c->events_cap == 0 ? 16U : onion_c->events_cap * 2U;
+        if (new_cap < onion_c->events_cap) {
+            return false;
+        }
+        Onion_Client_Event *new_buf = (Onion_Client_Event *)calloc(new_cap, sizeof(Onion_Client_Event));
+        if (new_buf == nullptr) {
+            return false;
+        }
+        if (onion_c->events != nullptr && onion_c->events_cap > 0) {
+            for (uint32_t i = 0; i < onion_c->events_count; ++i) {
+                new_buf[i] = onion_c->events[(onion_c->events_head + i) % onion_c->events_cap];
+            }
+        }
+        Onion_Client_Event *old = TOX_TAKE(onion_c->events);
+        TOX_SET(onion_c->events, onion_c->events_cap, new_buf, new_cap);
+        free(old);
+        onion_c->events_head = 0;
+    }
+
+    if (onion_c->events == nullptr || onion_c->events_cap == 0) {
+        return false;
+    }
+
+    const uint32_t tail = (onion_c->events_head + onion_c->events_count) % onion_c->events_cap;
+    onion_c->events[tail] = *ev;
+    ++onion_c->events_count;
+    return true;
+}
+
+bool onion_client_poll_event(Onion_Client *onion_c, Onion_Client_Event *out_event)
+{
+    if (onion_c->events_count == 0 || onion_c->events == nullptr || onion_c->events_cap == 0) {
+        out_event->type = ONION_EVENT_NONE;
+        return false;
+    }
+
+    const uint32_t idx = onion_c->events_head % onion_c->events_cap;
+    *out_event = onion_c->events[idx];
+    onion_c->events_head = (idx + 1U) % onion_c->events_cap;
+    --onion_c->events_count;
+    return true;
+}
 
 uint32_t onion_get_friend_count(const Onion_Client *const onion_c)
 {
     return onion_c->num_friends;
 }
 
-Onion_Friend *onion_get_friend(const Onion_Client *const onion_c, uint32_t friend_num)
+Onion_Friend *onion_get_friend(Onion_Client *const onion_c, uint32_t friend_num)
 {
-    if (friend_num >= onion_c->num_friends) {
+    if (onion_c->friends == nullptr || friend_num >= onion_c->num_friends || friend_num >= onion_c->friends_capacity) {
         return nullptr;
     }
 
     return &onion_c->friends[friend_num];
 }
 
-const uint8_t *onion_friend_get_gc_public_key(const Onion_Friend *const onion_friend)
+const uint8_t *TOX_COUNTED_BY(ENC_PUBLIC_KEY_SIZE) onion_friend_get_gc_public_key(const Onion_Friend *const onion_friend)
 {
     return onion_friend->gc_public_key;
 }
 
-const uint8_t *onion_friend_get_gc_public_key_num(const Onion_Client *const onion_c, uint32_t num)
+const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(ENC_PUBLIC_KEY_SIZE) onion_friend_get_gc_public_key_num(
+    const Onion_Client *const onion_c, uint32_t num)
 {
+    if (onion_c->friends == nullptr || num >= onion_c->num_friends || num >= onion_c->friends_capacity) {
+        return nullptr;
+    }
+
     return onion_c->friends[num].gc_public_key;
 }
 
-void onion_friend_set_gc_public_key(Onion_Friend *const onion_friend, const uint8_t *public_key)
+void onion_friend_set_gc_public_key(Onion_Friend *const onion_friend,
+                                    const uint8_t public_key[ENC_PUBLIC_KEY_SIZE])
 {
     memcpy(onion_friend->gc_public_key, public_key, ENC_PUBLIC_KEY_SIZE);
 }
 
-void onion_friend_set_gc_data(Onion_Friend *const onion_friend, const uint8_t *gc_data, uint16_t gc_data_length)
+void onion_friend_set_gc_data(Onion_Friend *const onion_friend,
+                              const uint8_t *TOX_COUNTED_BY_OR_NULL(gc_data_length) gc_data,
+                              uint16_t gc_data_length)
 {
-    if (gc_data_length > 0 && gc_data != nullptr) {
-        assert(gc_data_length <= GCA_PUBLIC_ANNOUNCE_MAX_SIZE);
+    if (gc_data_length > 0 && gc_data != nullptr && gc_data_length <= GCA_PUBLIC_ANNOUNCE_MAX_SIZE) {
         memcpy(onion_friend->gc_data, gc_data, gc_data_length);
+        onion_friend->gc_data_length = gc_data_length;
+    } else {
+        onion_friend->gc_data_length = 0;
     }
 
-    onion_friend->gc_data_length = gc_data_length;
-    onion_friend->gc_data_is_new = gc_data_length > 0;
+    onion_friend->gc_data_is_new = onion_friend->gc_data_length > 0;
     onion_friend->is_groupchat = true;
 }
 
@@ -227,12 +271,8 @@ bool onion_friend_is_groupchat(const Onion_Friend *const onion_friend)
     return onion_friend->is_groupchat;
 }
 
-/** @brief Return the key that we look for in the DHT.
- *
- * All members of a group look for its chat ID. Otherwise they ask different nodes, and don't find
- * each other.
- */
-static const uint8_t *_Nonnull onion_friend_search_key(const Onion_Friend *_Nonnull onion_friend)
+static const uint8_t *_Nonnull TOX_COUNTED_BY(CRYPTO_PUBLIC_KEY_SIZE) onion_friend_search_key(
+    const Onion_Friend *_Nonnull onion_friend)
 {
     if (onion_friend->is_groupchat) {
         return onion_friend->gc_public_key;
@@ -241,60 +281,49 @@ static const uint8_t *_Nonnull onion_friend_search_key(const Onion_Friend *_Nonn
     return onion_friend->real_public_key;
 }
 
-/** @brief Add a node to the path_nodes bootstrap array.
- *
- * If a node with the given public key was already in the bootstrap array, this function has no
- * effect and returns successfully. There is currently no way to update the IP/port for a bootstrap
- * node, so if it changes, the Onion_Client must be recreated.
- *
- * @param onion_c The onion client object.
- * @param ip_port IP/port for the bootstrap node.
- * @param public_key DHT public key for the bootstrap node.
- *
- * @retval false on failure
- * @retval true on success
- */
-bool onion_add_bs_path_node(Onion_Client *onion_c, const IP_Port *ip_port, const uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE])
+bool onion_add_bs_path_node(Onion_Client *onion_c, const IP_Port *ip_port,
+                            const uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE])
 {
     if (ip_port->ip.type != IP_TYPE_V4 && ip_port->ip.type != IP_TYPE_V6) {
         return false;
     }
 
-    for (unsigned int i = 0; i < MAX_PATH_NODES; ++i) {
+    for (uint32_t i = 0; i < MAX_PATH_NODES; ++i) {
         if (pk_equal(public_key, onion_c->path_nodes_bs[i].public_key)) {
             return true;
         }
     }
 
-    onion_c->path_nodes_bs[onion_c->path_nodes_index_bs % MAX_PATH_NODES].ip_port = *ip_port;
-    onion_c->path_nodes_bs[onion_c->path_nodes_index_bs % MAX_PATH_NODES].transport = TRANSPORT_UDP;
-    memcpy(onion_c->path_nodes_bs[onion_c->path_nodes_index_bs % MAX_PATH_NODES].public_key, public_key,
-           CRYPTO_PUBLIC_KEY_SIZE);
+    const uint32_t slot = onion_c->path_nodes_index_bs % MAX_PATH_NODES;
+    onion_c->path_nodes_bs[slot].ip_port = *ip_port;
+    onion_c->path_nodes_bs[slot].transport = TRANSPORT_UDP;
+    memcpy(onion_c->path_nodes_bs[slot].public_key, public_key, CRYPTO_PUBLIC_KEY_SIZE);
 
     const uint16_t last = onion_c->path_nodes_index_bs;
     ++onion_c->path_nodes_index_bs;
 
     if (onion_c->path_nodes_index_bs < last) {
-        onion_c->path_nodes_index_bs = MAX_PATH_NODES + 1;
+        onion_c->path_nodes_index_bs = (uint16_t)(MAX_PATH_NODES + 1U);
     }
 
     return true;
 }
 
-/** @brief Check whether we can only reach nodes in our own network.
- *
- * Some networks block UDP. Then we need a TCP relay outside.
- */
-static bool onion_only_lan(const Onion_Client *_Nonnull onion_c)
+static bool onion_only_lan(const Logger *_Nonnull log, const DHT *_Nonnull dht, const Net_Crypto *_Nonnull c)
 {
-    if (dht_non_lan_connected(onion_c->dht)) {
+    if (dht_non_lan_connected(dht)) {
         return false;
     }
 
-    Node_format relays[NUM_ONION_TCP_CONNECTIONS];
-    const uint32_t num_relays = tcp_copy_connected_relays(nc_get_tcp_c(onion_c->c), relays, NUM_ONION_TCP_CONNECTIONS);
+    const TCP_Connections *tcp_c = nc_get_tcp_c_const(c);
+    if (tcp_c == nullptr) {
+        return true;
+    }
 
-    for (uint32_t i = 0; i < num_relays; ++i) {
+    Node_format relays[NUM_ONION_TCP_CONNECTIONS] = {0};
+    const uint32_t num_relays = tcp_copy_connected_relays(tcp_c, log, relays, NUM_ONION_TCP_CONNECTIONS);
+
+    for (uint32_t i = 0; i < num_relays && i < NUM_ONION_TCP_CONNECTIONS; ++i) {
         if (!ip_is_lan(&relays[i].ip_port.ip)) {
             return false;
         }
@@ -303,13 +332,11 @@ static bool onion_only_lan(const Onion_Client *_Nonnull onion_c)
     return true;
 }
 
-/** @brief Check whether our paths start with UDP instead of TCP. */
-static bool onion_uses_udp(const Onion_Client *_Nonnull onion_c)
+static bool onion_uses_udp(const Onion_Client *_Nonnull onion_c, const DHT *_Nonnull dht)
 {
-    return dht_isconnected(onion_c->dht) && (onion_c->only_lan || dht_non_lan_connected(onion_c->dht));
+    return dht_isconnected(dht) && (onion_c->only_lan || dht_non_lan_connected(dht));
 }
 
-/** @brief Forget the path nodes in our own network. Nobody outside can reach them. */
 static void remove_lan_path_nodes(Onion_Client *_Nonnull onion_c)
 {
     const uint16_t num_nodes = min_u16(onion_c->path_nodes_index, MAX_PATH_NODES);
@@ -329,18 +356,13 @@ static void remove_lan_path_nodes(Onion_Client *_Nonnull onion_c)
     onion_c->path_nodes_index = num_kept;
 }
 
-/** @brief Add a node to the path_nodes array.
- *
- * return -1 on failure
- * return 0 on success
- */
-static int onion_add_path_node(Onion_Client *_Nonnull onion_c, const IP_Port *_Nonnull ip_port, const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE])
+static int onion_add_path_node(Onion_Client *_Nonnull onion_c, const IP_Port *_Nonnull ip_port,
+                               const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE])
 {
     if (ip_port->ip.type != IP_TYPE_V4 && ip_port->ip.type != IP_TYPE_V6) {
         return -1;
     }
 
-    // Nobody outside can reach them.
     if (ip_is_lan(&ip_port->ip) && !onion_c->only_lan) {
         return -1;
     }
@@ -354,33 +376,29 @@ static int onion_add_path_node(Onion_Client *_Nonnull onion_c, const IP_Port *_N
     }
 
     for (uint16_t i = 0; i < num_nodes; ++i) {
-        // Nodes have a new key after a restart.
         if (ipport_equal(ip_port, &onion_c->path_nodes[i].ip_port)) {
             memcpy(onion_c->path_nodes[i].public_key, public_key, CRYPTO_PUBLIC_KEY_SIZE);
             return 0;
         }
     }
 
-    onion_c->path_nodes[onion_c->path_nodes_index % MAX_PATH_NODES].ip_port = *ip_port;
-    onion_c->path_nodes[onion_c->path_nodes_index % MAX_PATH_NODES].transport = TRANSPORT_UDP;
-    memcpy(onion_c->path_nodes[onion_c->path_nodes_index % MAX_PATH_NODES].public_key, public_key,
-           CRYPTO_PUBLIC_KEY_SIZE);
+    const uint32_t slot = onion_c->path_nodes_index % MAX_PATH_NODES;
+    onion_c->path_nodes[slot].ip_port = *ip_port;
+    onion_c->path_nodes[slot].transport = TRANSPORT_UDP;
+    memcpy(onion_c->path_nodes[slot].public_key, public_key, CRYPTO_PUBLIC_KEY_SIZE);
 
     const uint16_t last = onion_c->path_nodes_index;
     ++onion_c->path_nodes_index;
 
     if (onion_c->path_nodes_index < last) {
-        onion_c->path_nodes_index = MAX_PATH_NODES + 1;
+        onion_c->path_nodes_index = (uint16_t)(MAX_PATH_NODES + 1U);
     }
 
     return 0;
 }
 
-/** @brief Put up to max_num nodes in nodes.
- *
- * return the number of nodes.
- */
-uint16_t onion_backup_nodes(const Onion_Client *onion_c, Node_format *nodes, uint16_t max_num)
+uint16_t onion_backup_nodes(const Onion_Client *onion_c,
+                            Node_format *TOX_COUNTED_BY(max_num) nodes, uint16_t max_num)
 {
     if (max_num == 0) {
         return 0;
@@ -390,7 +408,7 @@ uint16_t onion_backup_nodes(const Onion_Client *onion_c, Node_format *nodes, uin
     uint16_t i = 0;
 
     while (i < max_num && i < num_nodes) {
-        nodes[i] = onion_c->path_nodes[(onion_c->path_nodes_index - (1 + i)) % num_nodes];
+        nodes[i] = onion_c->path_nodes[(onion_c->path_nodes_index - (1U + i)) % num_nodes];
         ++i;
     }
 
@@ -413,23 +431,23 @@ uint16_t onion_backup_nodes(const Onion_Client *onion_c, Node_format *nodes, uin
     return i;
 }
 
-/** @brief Find bootstrap nodes that are online, apart from the TCP relay at the start of the path.
- *
- * We don't know this about most of them. But if we're connected to the relay of a node, it's online.
- *
- * @return the number of nodes, at most ONION_PATH_LENGTH.
- */
-static uint16_t online_bootstrap_nodes(const Onion_Client *_Nonnull onion_c, TCP_Connections_Number first_relay, Node_format nodes[_Nonnull ONION_PATH_LENGTH])
+static uint16_t online_bootstrap_nodes(const Onion_Client *_Nonnull onion_c, const Logger *_Nonnull log,
+                                       const Net_Crypto *_Nonnull c, TCP_Connections_Number first_relay,
+                                       Node_format nodes[_Nonnull ONION_PATH_LENGTH])
 {
-    const TCP_Connections *tcp_c = nc_get_tcp_c(onion_c->c);
+    const TCP_Connections *tcp_c = nc_get_tcp_c_const(c);
+    if (tcp_c == nullptr) {
+        return 0;
+    }
+
     const uint8_t *first_public_key = tcp_connections_relay_public_key(tcp_c, first_relay);
     const uint16_t num_nodes_bs = min_u16(onion_c->path_nodes_index_bs, MAX_PATH_NODES);
 
-    Node_format relays[ONION_PATH_LENGTH];
-    const uint32_t num_relays = tcp_copy_connected_relays(tcp_c, relays, ONION_PATH_LENGTH);
+    Node_format relays[ONION_PATH_LENGTH] = {0};
+    const uint32_t num_relays = tcp_copy_connected_relays(tcp_c, log, relays, ONION_PATH_LENGTH);
     uint16_t num_nodes = 0;
 
-    for (uint32_t i = 0; i < num_relays; ++i) {
+    for (uint32_t i = 0; i < num_relays && i < ONION_PATH_LENGTH && num_nodes < ONION_PATH_LENGTH; ++i) {
         if (first_public_key == nullptr || pk_equal(relays[i].public_key, first_public_key)) {
             continue;
         }
@@ -446,27 +464,22 @@ static uint16_t online_bootstrap_nodes(const Onion_Client *_Nonnull onion_c, TCP
     return num_nodes;
 }
 
-/** @brief Check whether we haven't got any answers for a while.
- *
- * Maybe we only know a single node that is online. Then we need every path that works.
- */
-static bool onion_gets_no_answers(const Onion_Client *_Nonnull onion_c)
+static bool onion_gets_no_answers(const Onion_Client *_Nonnull onion_c, const Mono_Time *_Nonnull mono_time)
 {
-    return mono_time_is_timeout(onion_c->mono_time, onion_c->last_time_alone, ONION_OFFLINE_TIMEOUT)
-           && mono_time_is_timeout(onion_c->mono_time, onion_c->last_packet_recv, ONION_OFFLINE_TIMEOUT);
+    return mono_time_is_timeout(mono_time, onion_c->last_time_alone, ONION_OFFLINE_TIMEOUT)
+           && mono_time_is_timeout(mono_time, onion_c->last_packet_recv, ONION_OFFLINE_TIMEOUT);
 }
 
-/** @brief Choose random nodes from a list.
- *
- * All of them are different, unless the list is very short or none of our paths work. Some of its
- * nodes may be offline, and we don't want one of them in every path.
- *
- * @param relay_public_key The TCP relay at the start of the path. We don't choose it again.
- */
-static void choose_nodes(const Onion_Client *_Nonnull onion_c, const Node_format list[_Nonnull MAX_PATH_NODES], uint16_t list_size, const uint8_t relay_public_key[_Nullable CRYPTO_PUBLIC_KEY_SIZE], Node_format *_Nonnull nodes, uint16_t num)
+static void choose_nodes(const Onion_Client *_Nonnull onion_c, const Mono_Time *_Nonnull mono_time,
+                         const Node_format list[_Nonnull MAX_PATH_NODES], uint16_t list_size,
+                         const uint8_t relay_public_key[_Nullable CRYPTO_PUBLIC_KEY_SIZE],
+                         Node_format *_Nonnull TOX_COUNTED_BY(num) nodes, uint16_t num)
 {
-    assert(0 < list_size && list_size <= MAX_PATH_NODES);
-    Node_format unused[MAX_PATH_NODES];
+    if (list_size == 0 || list_size > MAX_PATH_NODES) {
+        return;
+    }
+
+    Node_format unused[MAX_PATH_NODES] = {0};
     uint16_t num_unused = 0;
 
     for (uint16_t i = 0; i < list_size; ++i) {
@@ -476,7 +489,7 @@ static void choose_nodes(const Onion_Client *_Nonnull onion_c, const Node_format
         }
     }
 
-    if (num_unused < 2 * num || onion_gets_no_answers(onion_c)) {
+    if (num_unused < 2U * num || onion_gets_no_answers(onion_c, mono_time)) {
         for (uint16_t i = 0; i < num; ++i) {
             nodes[i] = list[random_range_u32(onion_c->rng, list_size)];
         }
@@ -485,53 +498,48 @@ static void choose_nodes(const Onion_Client *_Nonnull onion_c, const Node_format
     }
 
     for (uint16_t i = 0; i < num; ++i) {
-        const uint32_t j = i + random_range_u32(onion_c->rng, num_unused - i);
+        const uint32_t j = i + random_range_u32(onion_c->rng, (uint32_t)(num_unused - i));
         nodes[i] = unused[j];
         unused[j] = unused[i];
     }
 }
 
-/** @brief Check whether the onion paths get answers.
- *
- * Friend searches need this, but not an announcement of our own, so they can
- * start before we are online.
- */
-static bool onion_paths_work(const Onion_Client *_Nonnull onion_c)
+static bool onion_paths_work(const Onion_Client *_Nonnull onion_c, const Mono_Time *_Nonnull mono_time)
 {
     return onion_c->path_nodes_index != 0
-           && !mono_time_is_timeout(onion_c->mono_time, onion_c->last_packet_recv, ONION_OFFLINE_TIMEOUT);
+           && !mono_time_is_timeout(mono_time, onion_c->last_packet_recv, ONION_OFFLINE_TIMEOUT);
 }
 
-/** @brief Choose between the known path nodes and the bootstrap nodes.
- *
- * Use the bootstrap nodes if there are fewer than min_known path nodes. If the
- * paths don't work, all nodes in either list could be dead, so pick one of the
- * lists at random and try again with the next call.
- */
-static const Node_format *_Nonnull choose_path_nodes(const Onion_Client *_Nonnull onion_c, uint16_t min_known, uint16_t *_Nonnull num_nodes)
+static const Node_format *_Nonnull TOX_COUNTED_BY(MAX_PATH_NODES) choose_path_nodes(
+    const Onion_Client *_Nonnull onion_c, const Mono_Time *_Nonnull mono_time,
+    uint16_t min_known, uint16_t *_Nonnull num_nodes, bool *_Nullable out_is_bs)
 {
     const uint16_t num_known = min_u16(onion_c->path_nodes_index, MAX_PATH_NODES);
     const uint16_t num_bs = min_u16(onion_c->path_nodes_index_bs, MAX_PATH_NODES);
-    const bool prefer_bs = onion_paths_work(onion_c)
+    const bool prefer_bs = onion_paths_work(onion_c, mono_time)
                            ? num_known < min_known
                            : random_range_u32(onion_c->rng, 2) == 0;
 
     if (num_known == 0 || (prefer_bs && num_bs != 0)) {
         *num_nodes = num_bs;
+        if (out_is_bs != nullptr) {
+            *out_is_bs = true;
+        }
         return onion_c->path_nodes_bs;
     }
 
     *num_nodes = num_known;
+    if (out_is_bs != nullptr) {
+        *out_is_bs = false;
+    }
     return onion_c->path_nodes;
 }
 
-/** @brief Put up to max_num random nodes in nodes, and how to reach the first one in first_hop.
- *
- * If the first and the last one were the same, it would know our IP address and our public key.
- *
- * return the number of nodes.
- */
-static uint16_t random_nodes_path_onion(const Onion_Client *_Nonnull onion_c, Node_format *_Nonnull nodes, Destination *_Nonnull first_hop, uint16_t max_num)
+static uint16_t random_nodes_path_onion(const Onion_Client *_Nonnull onion_c, const Logger *_Nonnull log,
+                                        const Mono_Time *_Nonnull mono_time, const DHT *_Nonnull dht,
+                                        const Net_Crypto *_Nonnull c,
+                                        Node_format *_Nonnull TOX_COUNTED_BY(max_num) nodes,
+                                        Destination *_Nonnull first_hop, uint16_t max_num)
 {
     if (max_num == 0) {
         return 0;
@@ -539,59 +547,57 @@ static uint16_t random_nodes_path_onion(const Onion_Client *_Nonnull onion_c, No
 
     const uint16_t num_nodes = min_u16(onion_c->path_nodes_index, MAX_PATH_NODES);
 
-    if (onion_uses_udp(onion_c)) {
+    if (onion_uses_udp(onion_c, dht)) {
         if (num_nodes == 0) {
             return 0;
         }
 
-        choose_nodes(onion_c, onion_c->path_nodes, num_nodes, nullptr, nodes, max_num);
-
+        choose_nodes(onion_c, mono_time, onion_c->path_nodes, num_nodes, nullptr, nodes, max_num);
         *first_hop = destination_udp(&nodes[0].ip_port);
     } else {
-        TCP_Connections_Number random_tcp;
+        TCP_Connections_Number random_tcp = {0};
 
-        if (!get_random_tcp_con_number(onion_c->c, &random_tcp)) {
+        if (!get_random_tcp_con_number(c, &random_tcp)) {
             return 0;
         }
 
         *first_hop = tcp_connections_number_to_destination(random_tcp);
         nodes[0] = empty_node_format;
         nodes[0].transport = TRANSPORT_TCP;
-        const uint8_t *relay_public_key = tcp_connections_relay_public_key(nc_get_tcp_c(onion_c->c), random_tcp);
+        const TCP_Connections *tcp_c = nc_get_tcp_c_const(c);
+        const uint8_t *relay_public_key = tcp_c != nullptr ? tcp_connections_relay_public_key(tcp_c, random_tcp) : nullptr;
 
         if (relay_public_key != nullptr) {
             memcpy(nodes[0].public_key, relay_public_key, CRYPTO_PUBLIC_KEY_SIZE);
         }
 
-        uint16_t num_path_nodes;
-        const Node_format *path_nodes = choose_path_nodes(onion_c, 2, &num_path_nodes);
+        uint16_t num_path_nodes = 0;
+        bool is_bs = false;
+        const Node_format *path_nodes = choose_path_nodes(onion_c, mono_time, 2, &num_path_nodes, &is_bs);
 
         if (num_path_nodes == 0) {
             return 0;
         }
 
-        Node_format online[ONION_PATH_LENGTH];
-        const uint16_t num_online = path_nodes == onion_c->path_nodes_bs ? online_bootstrap_nodes(onion_c, random_tcp, online) : 0;
+        Node_format online[ONION_PATH_LENGTH] = {0};
+        const uint16_t num_online = is_bs ? online_bootstrap_nodes(onion_c, log, c, random_tcp, online) : 0;
 
         if (num_online > 0) {
-            for (unsigned int i = 1; i < max_num; ++i) {
+            for (uint16_t i = 1; i < max_num; ++i) {
                 nodes[i] = online[i % num_online];
             }
-        } else {
-            choose_nodes(onion_c, path_nodes, num_path_nodes, relay_public_key, &nodes[1], max_num - 1);
+        } else if (max_num > 1) {
+            choose_nodes(onion_c, mono_time, path_nodes, num_path_nodes, relay_public_key, &nodes[1], (uint16_t)(max_num - 1U));
         }
     }
 
     return max_num;
 }
 
-/**
- * return -1 if nodes are suitable for creating a new path.
- * return path number of already existing similar path if one already exists.
- */
-static int is_path_used(const Mono_Time *_Nonnull mono_time, const Onion_Client_Paths *_Nonnull onion_paths, const Node_format nodes[_Nonnull ONION_PATH_LENGTH])
+static int is_path_used(const Mono_Time *_Nonnull mono_time, const Onion_Client_Paths *_Nonnull onion_paths,
+                        const Node_format nodes[_Nonnull ONION_PATH_LENGTH])
 {
-    for (unsigned int i = 0; i < NUMBER_ONION_PATHS; ++i) {
+    for (uint32_t i = 0; i < NUMBER_ONION_PATHS; ++i) {
         if (mono_time_is_timeout(mono_time, onion_paths->last_path_success[i], ONION_PATH_TIMEOUT)) {
             continue;
         }
@@ -600,19 +606,21 @@ static int is_path_used(const Mono_Time *_Nonnull mono_time, const Onion_Client_
             continue;
         }
 
-        // TODO(irungentoo): do we really have to check it with the last node?
-        const Destination *first_hop = &onion_paths->paths[i].dest1;
+        const Destination first_hop = onion_paths->paths[i].dest1;
 
-        if (first_hop->type == DESTINATION_TYPE_UDP && ipport_equal(&first_hop->value.udp, &nodes[ONION_PATH_LENGTH - 1].ip_port)) {
-            return i;
+        if (first_hop.type == DESTINATION_TYPE_UDP) {
+            const IP_Port udp_ipp = first_hop.value.udp;
+            if (ipport_equal(&udp_ipp, &nodes[ONION_PATH_LENGTH - 1].ip_port)) {
+                return (int)i;
+            }
         }
     }
 
     return -1;
 }
 
-/** is path timed out */
-static bool path_timed_out(const Mono_Time *_Nonnull mono_time, const Onion_Client_Paths *_Nonnull onion_paths, uint32_t pathnum)
+static bool path_timed_out(const Mono_Time *_Nonnull mono_time, const Onion_Client_Paths *_Nonnull onion_paths,
+                           uint32_t pathnum)
 {
     pathnum = pathnum % NUMBER_ONION_PATHS;
 
@@ -624,7 +632,6 @@ static bool path_timed_out(const Mono_Time *_Nonnull mono_time, const Onion_Clie
            || mono_time_is_timeout(mono_time, onion_paths->path_creation_time[pathnum], ONION_PATH_MAX_LIFETIME);
 }
 
-/** should node be considered to have timed out */
 static bool onion_node_timed_out(const Onion_Node *_Nonnull node, const Mono_Time *_Nonnull mono_time)
 {
     return node->timestamp == 0
@@ -632,40 +639,38 @@ static bool onion_node_timed_out(const Onion_Node *_Nonnull node, const Mono_Tim
                && mono_time_is_timeout(mono_time, node->last_pinged, ONION_NODE_TIMEOUT));
 }
 
-/** @brief Create a new path if the old one with this number timed out.
- *
- * @return the number of the path. This can be another one.
- * @retval -1 on failure.
- */
-static int renew_path(const Onion_Client *_Nonnull onion_c, Onion_Client_Paths *_Nonnull onion_paths, uint32_t pathnum)
+static int renew_path(const Onion_Client *_Nonnull onion_c, const Logger *_Nonnull log,
+                      const Mono_Time *_Nonnull mono_time, const DHT *_Nonnull dht,
+                      const Net_Crypto *_Nonnull c, Onion_Client_Paths *_Nonnull onion_paths,
+                      uint32_t pathnum)
 {
-    if (!path_timed_out(onion_c->mono_time, onion_paths, pathnum)) {
-        return pathnum;
+    pathnum = pathnum % NUMBER_ONION_PATHS;
+
+    if (!path_timed_out(mono_time, onion_paths, pathnum)) {
+        return (int)pathnum;
     }
 
-    Node_format nodes[ONION_PATH_LENGTH];
-    Destination first_hop;
+    Node_format nodes[ONION_PATH_LENGTH] = {0};
+    Destination first_hop = {0};
 
-    if (random_nodes_path_onion(onion_c, nodes, &first_hop, ONION_PATH_LENGTH) != ONION_PATH_LENGTH) {
+    if (random_nodes_path_onion(onion_c, log, mono_time, dht, c, nodes, &first_hop, ONION_PATH_LENGTH) != ONION_PATH_LENGTH) {
         return -1;
     }
 
-    const int n = is_path_used(onion_c->mono_time, onion_paths, nodes);
+    const int n = is_path_used(mono_time, onion_paths, nodes);
 
-    if (n != -1) {
-        assert(0 <= n && n < NUMBER_ONION_PATHS);
+    if (n >= 0 && (uint32_t)n < NUMBER_ONION_PATHS) {
         return n;
     }
 
-    if (create_onion_path(onion_c->rng, onion_c->dht, &onion_paths->paths[pathnum], nodes) == -1) {
+    if (create_onion_path(onion_c->rng, dht, &onion_paths->paths[pathnum], nodes) == -1) {
         return -1;
     }
 
     onion_paths->paths[pathnum].dest1 = first_hop;
-
-    onion_paths->path_creation_time[pathnum] = mono_time_get(onion_c->mono_time);
+    onion_paths->path_creation_time[pathnum] = mono_time_get(mono_time);
     onion_paths->last_path_success[pathnum] = onion_paths->path_creation_time[pathnum];
-    onion_paths->last_path_used_times[pathnum] = ONION_PATH_MAX_NO_RESPONSE_USES / 2;
+    onion_paths->last_path_used_times[pathnum] = ONION_PATH_MAX_NO_RESPONSE_USES / 2U;
 
     uint32_t path_num = random_u32(onion_c->rng);
     path_num /= NUMBER_ONION_PATHS;
@@ -673,22 +678,14 @@ static int renew_path(const Onion_Client *_Nonnull onion_c, Onion_Client_Paths *
     path_num += pathnum;
 
     onion_paths->paths[pathnum].path_num = path_num;
-    return pathnum;
+    return (int)pathnum;
 }
 
-/** @brief Create a new path or use an old suitable one (if pathnum is valid)
- * or a random one from onion_paths.
- *
- * The path doesn't start at the destination. This node would know our IP address, and also who we
- * are or whom we look for.
- *
- * return -1 on failure
- * return 0 on success
- *
- * TODO(irungentoo): Make this function better, it currently probably is
- * vulnerable to some attacks that could deanonimize us.
- */
-static int random_path(const Onion_Client *_Nonnull onion_c, Onion_Client_Paths *_Nonnull onion_paths, uint32_t pathnum, const uint8_t dest_public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE], Onion_Path *_Nonnull path)
+static int random_path(Onion_Client *_Nonnull onion_c, const Logger *_Nonnull log,
+                       const Mono_Time *_Nonnull mono_time, const DHT *_Nonnull dht,
+                       const Net_Crypto *_Nonnull c, bool use_self_paths, uint32_t pathnum,
+                       const uint8_t dest_public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE],
+                       Onion_Path *_Nonnull path)
 {
     if (pathnum == UINT32_MAX) {
         pathnum = random_range_u32(onion_c->rng, NUMBER_ONION_PATHS);
@@ -696,72 +693,95 @@ static int random_path(const Onion_Client *_Nonnull onion_c, Onion_Client_Paths 
         pathnum = pathnum % NUMBER_ONION_PATHS;
     }
 
-    // If we only know a few nodes, some of them may be offline or behind a firewall. Then we need
-    // every path that works.
-    const bool knows_enough = onion_uses_udp(onion_c)
-                              ? onion_c->path_nodes_index >= 2 * ONION_PATH_LENGTH
-                              : onion_c->path_nodes_index + onion_c->path_nodes_index_bs > 2 * (ONION_PATH_LENGTH - 1);
-    const bool avoid_dest = knows_enough && !onion_gets_no_answers(onion_c);
-    int n = renew_path(onion_c, onion_paths, pathnum);
+    const bool knows_enough = onion_uses_udp(onion_c, dht)
+                              ? onion_c->path_nodes_index >= 2U * ONION_PATH_LENGTH
+                              : (uint32_t)onion_c->path_nodes_index + onion_c->path_nodes_index_bs > 2U * (ONION_PATH_LENGTH - 1U);
+    const bool avoid_dest = knows_enough && !onion_gets_no_answers(onion_c, mono_time);
+
+    Onion_Client_Paths paths_copy = use_self_paths ? onion_c->onion_paths_self : onion_c->onion_paths_friends;
+    int n = renew_path(onion_c, log, mono_time, dht, c, &paths_copy, pathnum);
 
     for (uint32_t i = 1; i < NUMBER_ONION_PATHS; ++i) {
-        if (!avoid_dest || n == -1 || !pk_equal(onion_paths->paths[n].node_public_key1, dest_public_key)) {
+        if (!avoid_dest || n < 0 || (uint32_t)n >= NUMBER_ONION_PATHS
+                || !pk_equal(paths_copy.paths[n].node_public_key1, dest_public_key)) {
             break;
         }
 
-        n = renew_path(onion_c, onion_paths, (pathnum + i) % NUMBER_ONION_PATHS);
+        n = renew_path(onion_c, log, mono_time, dht, c, &paths_copy, (pathnum + i) % NUMBER_ONION_PATHS);
     }
 
-    if (n == -1) {
+    if (n < 0 || (uint32_t)n >= NUMBER_ONION_PATHS) {
+        if (use_self_paths) {
+            onion_c->onion_paths_self = paths_copy;
+        } else {
+            onion_c->onion_paths_friends = paths_copy;
+        }
         return -1;
     }
 
-    pathnum = n;
+    pathnum = (uint32_t)n;
 
-    // This happens if there's only one TCP relay. All paths start there.
-    if (avoid_dest && pk_equal(onion_paths->paths[pathnum].node_public_key1, dest_public_key)) {
+    if (avoid_dest && pk_equal(paths_copy.paths[pathnum].node_public_key1, dest_public_key)) {
+        if (use_self_paths) {
+            onion_c->onion_paths_self = paths_copy;
+        } else {
+            onion_c->onion_paths_friends = paths_copy;
+        }
         return -1;
     }
 
-    if (onion_paths->last_path_used_times[pathnum] < ONION_PATH_MAX_NO_RESPONSE_USES) {
-        onion_paths->last_path_used[pathnum] = mono_time_get(onion_c->mono_time);
+    if (paths_copy.last_path_used_times[pathnum] < ONION_PATH_MAX_NO_RESPONSE_USES) {
+        paths_copy.last_path_used[pathnum] = mono_time_get(mono_time);
     }
 
-    ++onion_paths->last_path_used_times[pathnum];
-    *path = onion_paths->paths[pathnum];
+    ++paths_copy.last_path_used_times[pathnum];
+    *path = paths_copy.paths[pathnum];
+
+    if (use_self_paths) {
+        onion_c->onion_paths_self = paths_copy;
+    } else {
+        onion_c->onion_paths_friends = paths_copy;
+    }
     return 0;
 }
 
-/** Set path timeouts, return the path number. */
-static uint32_t set_path_timeouts(Onion_Client *_Nonnull onion_c, uint32_t num, uint32_t path_num)
+static uint32_t set_path_timeouts(Onion_Client *_Nonnull onion_c, const Mono_Time *_Nonnull mono_time,
+                                  const DHT *_Nonnull dht, uint32_t num, uint32_t path_num)
 {
     if (num > onion_c->num_friends) {
         return UINT32_MAX;
     }
 
-    Onion_Client_Paths *onion_paths;
+    const uint32_t slot = path_num % NUMBER_ONION_PATHS;
+    const bool use_self = (num == 0);
+    Onion_Path matched_path = {0};
+    bool matched = false;
 
-    if (num == 0) {
-        onion_paths = &onion_c->onion_paths_self;
+    if (use_self) {
+        if (onion_c->onion_paths_self.paths[slot].path_num == path_num) {
+            onion_c->onion_paths_self.last_path_success[slot] = mono_time_get(mono_time);
+            onion_c->onion_paths_self.last_path_used_times[slot] = 0;
+            matched_path = onion_c->onion_paths_self.paths[slot];
+            matched = true;
+        }
     } else {
-        onion_paths = &onion_c->onion_paths_friends;
+        if (onion_c->onion_paths_friends.paths[slot].path_num == path_num) {
+            onion_c->onion_paths_friends.last_path_success[slot] = mono_time_get(mono_time);
+            onion_c->onion_paths_friends.last_path_used_times[slot] = 0;
+            matched_path = onion_c->onion_paths_friends.paths[slot];
+            matched = true;
+        }
     }
 
-    if (onion_paths->paths[path_num % NUMBER_ONION_PATHS].path_num == path_num) {
-        onion_paths->last_path_success[path_num % NUMBER_ONION_PATHS] = mono_time_get(onion_c->mono_time);
-        onion_paths->last_path_used_times[path_num % NUMBER_ONION_PATHS] = 0;
-
-        if (!onion_paths_work(onion_c) && !onion_uses_udp(onion_c)) {
-            // We knew these nodes before the outage and they may all be dead.
-            // Any that still work will be added again. With UDP, the DHT knows
-            // which ones are online.
+    if (matched) {
+        if (!onion_paths_work(onion_c, mono_time) && !onion_uses_udp(onion_c, dht)) {
             onion_c->path_nodes_index = 0;
         }
 
-        Node_format nodes[ONION_PATH_LENGTH];
+        Node_format nodes[ONION_PATH_LENGTH] = {0};
 
-        if (onion_path_to_nodes(nodes, ONION_PATH_LENGTH, &onion_paths->paths[path_num % NUMBER_ONION_PATHS]) == 0) {
-            for (unsigned int i = 0; i < ONION_PATH_LENGTH; ++i) {
+        if (onion_path_to_nodes(nodes, ONION_PATH_LENGTH, &matched_path) == 0) {
+            for (uint32_t i = 0; i < ONION_PATH_LENGTH; ++i) {
                 onion_add_path_node(onion_c, &nodes[i].ip_port, nodes[i].public_key);
             }
         }
@@ -772,22 +792,21 @@ static uint32_t set_path_timeouts(Onion_Client *_Nonnull onion_c, uint32_t num, 
     return UINT32_MAX;
 }
 
-/** @brief Function to send onion packet via TCP and UDP.
- *
- * return -1 on failure.
- * return 0 on success.
- */
-static int send_onion_packet_tcp_udp(const Onion_Client *_Nonnull onion_c, const Onion_Path *_Nonnull path, const IP_Port *_Nonnull dest, const uint8_t *_Nonnull data, uint16_t length)
+static int send_onion_packet_tcp_udp(const Onion_Client *_Nonnull onion_c, const Logger *_Nonnull log,
+                                     Net_Crypto *_Nonnull c, Networking_Core *_Nonnull net,
+                                     const Onion_Path *_Nonnull path, const IP_Port *_Nonnull dest,
+                                     const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length)
 {
     if (path->dest1.type == DESTINATION_TYPE_UDP) {
-        uint8_t packet[ONION_MAX_PACKET_SIZE];
+        const IP_Port udp_dest = path->dest1.value.udp;
+        uint8_t packet[ONION_MAX_PACKET_SIZE] = {0};
         const int len = create_onion_packet(onion_c->mem, onion_c->rng, packet, sizeof(packet), path, dest, data, length);
 
-        if (len == -1) {
+        if (len <= 0 || (uint32_t)len > sizeof(packet)) {
             return -1;
         }
 
-        if (sendpacket(onion_c->net, &path->dest1.value.udp, packet, len) != len) {
+        if (sendpacket(net, log, &udp_dest, packet, (uint16_t)len) != len) {
             return -1;
         }
 
@@ -795,74 +814,64 @@ static int send_onion_packet_tcp_udp(const Onion_Client *_Nonnull onion_c, const
     }
 
     if (path->dest1.type == DESTINATION_TYPE_TCP_SERVER) {
-        uint8_t packet[ONION_MAX_PACKET_SIZE];
+        const TCP_Connections_Number tcp_srv = path->dest1.value.tcp_server;
+        uint8_t packet[ONION_MAX_PACKET_SIZE] = {0};
         const int len = create_onion_packet_tcp(onion_c->mem, onion_c->rng, packet, sizeof(packet), path, dest, data, length);
 
-        if (len == -1) {
+        if (len <= 0 || (uint32_t)len > sizeof(packet)) {
             return -1;
         }
 
-        return send_tcp_onion_request(onion_c->c, path->dest1.value.tcp_server, packet, len);
+        return send_tcp_onion_request(c, log, tcp_srv, packet, (uint16_t)len);
     }
 
     return -1;
 }
 
-/** @brief Creates a sendback for use in an announce request.
- *
- * num is 0 if we used our secret public key for the announce
- * num is 1 + friendnum if we use a temporary one.
- *
- * Public key is the key we will be sending it to.
- * ip_port is the ip_port of the node we will be sending
- * it to.
- *
- * sendback must be at least ONION_ANNOUNCE_SENDBACK_DATA_LENGTH big
- *
- * return -1 on failure
- * return 0 on success
- *
- */
-static int new_sendback(Onion_Client *_Nonnull onion_c, uint32_t num, const uint8_t *_Nonnull public_key, const IP_Port *_Nonnull ip_port, uint32_t path_num, uint64_t *_Nonnull sendback)
+static int new_sendback(Onion_Client *_Nonnull onion_c, const Logger *_Nonnull log,
+                        const Mono_Time *_Nonnull mono_time, uint32_t num,
+                        const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE],
+                        const IP_Port *_Nonnull ip_port, uint32_t path_num,
+                        uint64_t *_Nonnull sendback)
 {
-    uint8_t data[sizeof(uint32_t) + CRYPTO_PUBLIC_KEY_SIZE + SIZE_IPPORT + sizeof(uint32_t)];
-    memcpy(data, &num, sizeof(uint32_t));
-    memcpy(&data[sizeof(uint32_t)], public_key, CRYPTO_PUBLIC_KEY_SIZE);
-    const int packed_len = pack_ip_port(onion_c->logger, &data[sizeof(uint32_t) + CRYPTO_PUBLIC_KEY_SIZE], SIZE_IPPORT, ip_port);
-    if (packed_len < 0) {
-        LOGGER_ERROR(onion_c->logger, "failed to pack IP/port");
+    if (onion_c->announce_ping_array == nullptr) {
         return -1;
     }
-    assert(packed_len <= SIZE_IPPORT);
-    memzero(&data[sizeof(uint32_t) + CRYPTO_PUBLIC_KEY_SIZE + packed_len], SIZE_IPPORT - packed_len);
+
+    uint8_t data[sizeof(uint32_t) + CRYPTO_PUBLIC_KEY_SIZE + SIZE_IPPORT + sizeof(uint32_t)] = {0};
+    memcpy(data, &num, sizeof(uint32_t));
+    memcpy(&data[sizeof(uint32_t)], public_key, CRYPTO_PUBLIC_KEY_SIZE);
+    const int packed_len = pack_ip_port(log, &data[sizeof(uint32_t) + CRYPTO_PUBLIC_KEY_SIZE], SIZE_IPPORT, ip_port);
+    if (packed_len < 0 || (uint32_t)packed_len > SIZE_IPPORT) {
+        LOGGER_ERROR(log, "failed to pack IP/port");
+        return -1;
+    }
+    memzero(&data[sizeof(uint32_t) + CRYPTO_PUBLIC_KEY_SIZE + (uint32_t)packed_len], SIZE_IPPORT - (uint32_t)packed_len);
     memcpy(&data[sizeof(uint32_t) + CRYPTO_PUBLIC_KEY_SIZE + SIZE_IPPORT], &path_num, sizeof(uint32_t));
-    *sendback = ping_array_add(onion_c->announce_ping_array, onion_c->mono_time, onion_c->rng, data, sizeof(data));
+    *sendback = ping_array_add(onion_c->announce_ping_array, mono_time, onion_c->rng, data, sizeof(data));
 
     if (*sendback == 0) {
-        LOGGER_TRACE(onion_c->logger, "generating sendback in announce ping array failed");
+        LOGGER_TRACE(log, "generating sendback in announce ping array failed");
         return -1;
     }
 
     return 0;
 }
 
-/** @brief Checks if the sendback is valid and returns the public key contained in it in ret_pubkey and the
- * ip contained in it in ret_ip_port
- *
- * sendback is the sendback ONION_ANNOUNCE_SENDBACK_DATA_LENGTH big
- * ret_pubkey must be at least CRYPTO_PUBLIC_KEY_SIZE big
- * ret_ip_port must be at least 1 big
- *
- * return UINT32_MAX on failure
- * return num (see new_sendback(...)) on success
- */
-static uint32_t check_sendback(Onion_Client *_Nonnull onion_c, const uint8_t *_Nonnull sendback, uint8_t *_Nonnull ret_pubkey, IP_Port *_Nonnull ret_ip_port, uint32_t *_Nonnull path_num)
+static uint32_t check_sendback(Onion_Client *_Nonnull onion_c, const Mono_Time *_Nonnull mono_time,
+                               const uint8_t sendback[_Nonnull ONION_ANNOUNCE_SENDBACK_DATA_LENGTH],
+                               uint8_t ret_pubkey[_Nonnull CRYPTO_PUBLIC_KEY_SIZE],
+                               IP_Port *_Nonnull ret_ip_port, uint32_t *_Nonnull path_num)
 {
-    uint64_t sback;
-    memcpy(&sback, sendback, sizeof(uint64_t));
-    uint8_t data[sizeof(uint32_t) + CRYPTO_PUBLIC_KEY_SIZE + SIZE_IPPORT + sizeof(uint32_t)];
+    if (onion_c->announce_ping_array == nullptr) {
+        return UINT32_MAX;
+    }
 
-    if (ping_array_check(onion_c->announce_ping_array, onion_c->mono_time, data, sizeof(data), sback) != sizeof(data)) {
+    uint64_t sback = 0;
+    memcpy(&sback, sendback, sizeof(uint64_t));
+    uint8_t data[sizeof(uint32_t) + CRYPTO_PUBLIC_KEY_SIZE + SIZE_IPPORT + sizeof(uint32_t)] = {0};
+
+    if (ping_array_check(onion_c->announce_ping_array, mono_time, data, sizeof(data), sback) != (int)sizeof(data)) {
         return UINT32_MAX;
     }
 
@@ -870,73 +879,73 @@ static uint32_t check_sendback(Onion_Client *_Nonnull onion_c, const uint8_t *_N
     unpack_ip_port(ret_ip_port, data + sizeof(uint32_t) + CRYPTO_PUBLIC_KEY_SIZE, SIZE_IPPORT);
     memcpy(path_num, data + sizeof(uint32_t) + CRYPTO_PUBLIC_KEY_SIZE + SIZE_IPPORT, sizeof(uint32_t));
 
-    uint32_t num;
+    uint32_t num = 0;
     memcpy(&num, data, sizeof(uint32_t));
     return num;
 }
 
-static int client_send_announce_request(Onion_Client *_Nonnull onion_c, uint32_t num, const IP_Port *_Nonnull dest,
-                                        const uint8_t dest_pubkey[_Nonnull CRYPTO_PUBLIC_KEY_SIZE], const uint8_t ping_id[_Nullable ONION_PING_ID_SIZE], uint32_t pathnum)
+static int client_send_announce_request(Onion_Client *_Nonnull onion_c, const Logger *_Nonnull log,
+                                        const Mono_Time *_Nonnull mono_time, const DHT *_Nonnull dht,
+                                        Net_Crypto *_Nonnull c, Networking_Core *_Nonnull net,
+                                        uint32_t num, const IP_Port *_Nonnull dest,
+                                        const uint8_t dest_pubkey[_Nonnull CRYPTO_PUBLIC_KEY_SIZE],
+                                        const uint8_t ping_id[_Nullable ONION_PING_ID_SIZE],
+                                        uint32_t pathnum)
 {
     if (num > onion_c->num_friends) {
-        LOGGER_TRACE(onion_c->logger, "not sending announce to out of bounds friend %u (num friends: %u)", num, onion_c->num_friends);
+        LOGGER_TRACE(log, "not sending announce to out of bounds friend %u (num friends: %u)", num, onion_c->num_friends);
         return -1;
     }
 
-    uint64_t sendback;
-    Onion_Path path;
+    uint64_t sendback = 0;
+    Onion_Path path = {0};
 
-    if (num == 0) {
-        if (random_path(onion_c, &onion_c->onion_paths_self, pathnum, dest_pubkey, &path) == -1) {
-            LOGGER_TRACE(onion_c->logger, "cannot find path to self");
-            return -1;
-        }
-    } else {
-        if (random_path(onion_c, &onion_c->onion_paths_friends, pathnum, dest_pubkey, &path) == -1) {
-            LOGGER_TRACE(onion_c->logger, "cannot find path to friend");
-            return -1;
-        }
+    if (random_path(onion_c, log, mono_time, dht, c, num == 0, pathnum, dest_pubkey, &path) == -1) {
+        LOGGER_TRACE(log, "cannot find path for announce");
+        return -1;
     }
 
-    if (new_sendback(onion_c, num, dest_pubkey, dest, path.path_num, &sendback) == -1) {
+    if (new_sendback(onion_c, log, mono_time, num, dest_pubkey, dest, path.path_num, &sendback) == -1) {
         return -1;
     }
 
     uint8_t zero_ping_id[ONION_PING_ID_SIZE] = {0};
-
-    if (ping_id == nullptr) {
-        ping_id = zero_ping_id;
+    uint8_t ping_copy[ONION_PING_ID_SIZE] = {0};
+    if (ping_id != nullptr) {
+        memcpy(ping_copy, ping_id, ONION_PING_ID_SIZE);
     }
 
-    uint8_t request[ONION_ANNOUNCE_REQUEST_MAX_SIZE];
-    int len;
+    uint8_t request[ONION_ANNOUNCE_REQUEST_MAX_SIZE] = {0};
+    int len = -1;
 
     if (num == 0) {
         len = create_announce_request(
-                  onion_c->mem, onion_c->rng, request, sizeof(request), dest_pubkey, nc_get_self_public_key(onion_c->c),
-                  nc_get_self_secret_key(onion_c->c), ping_id, nc_get_self_public_key(onion_c->c),
+                  onion_c->mem, onion_c->rng, request, sizeof(request), dest_pubkey, nc_get_self_public_key(c),
+                  nc_get_self_secret_key(c), ping_copy, nc_get_self_public_key(c),
                   onion_c->temp_public_key, sendback);
     } else {
-        Onion_Friend *onion_friend = &onion_c->friends[num - 1];
+        if (onion_c->friends == nullptr || (num - 1U) >= onion_c->friends_capacity) {
+            return -1;
+        }
+        Onion_Friend *onion_friend = &onion_c->friends[num - 1U];
 
-        if (onion_friend->gc_data_length == 0) { // contact is a friend
+        if (onion_friend->gc_data_length == 0) {
             len = create_announce_request(
                       onion_c->mem, onion_c->rng, request, sizeof(request), dest_pubkey, onion_friend->temp_public_key,
-                      onion_friend->temp_secret_key, ping_id, onion_friend_search_key(onion_friend),
+                      onion_friend->temp_secret_key, ping_copy, onion_friend_search_key(onion_friend),
                       zero_ping_id, sendback);
-        } else { // contact is a gc
+        } else if (onion_friend->gc_data_length <= GCA_PUBLIC_ANNOUNCE_MAX_SIZE) {
             onion_friend->is_groupchat = true;
-
             len = create_gca_announce_request(
                       onion_c->mem, onion_c->rng, request, sizeof(request), dest_pubkey, onion_friend->temp_public_key,
-                      onion_friend->temp_secret_key, ping_id, onion_friend_search_key(onion_friend),
+                      onion_friend->temp_secret_key, ping_copy, onion_friend_search_key(onion_friend),
                       zero_ping_id, sendback, onion_friend->gc_data,
                       onion_friend->gc_data_length);
         }
     }
 
-    if (len == -1) {
-        LOGGER_TRACE(onion_c->logger, "failed to create announce request");
+    if (len <= 0 || (uint32_t)len > sizeof(request)) {
+        LOGGER_TRACE(log, "failed to create announce request");
         return -1;
     }
 
@@ -944,211 +953,171 @@ static int client_send_announce_request(Onion_Client *_Nonnull onion_c, uint32_t
         onion_c->next_request_time += ANNOUNCE_FRIEND_REQUEST_INTERVAL;
     }
 
-    Ip_Ntoa ip_str;
-    LOGGER_TRACE(onion_c->logger, "sending onion packet to %s:%d (%02x, %d bytes)",
-                 net_ip_ntoa(&dest->ip, &ip_str), net_ntohs(dest->port), request[0], len);
-    return send_onion_packet_tcp_udp(onion_c, &path, dest, request, len);
+    char ip_str[IP_NTOA_LEN] = {0};
+    net_ip_ntoa(&dest->ip, ip_str, nullptr);
+    const uint16_t port = net_ntohs(dest->port);
+    LOGGER_TRACE(log, "sending onion packet to %s:%u (%02x, %d bytes)",
+                 ip_str, (unsigned int)port, (unsigned int)request[0], len);
+    return send_onion_packet_tcp_udp(onion_c, log, c, net, &path, dest, request, (uint16_t)len);
 }
 
-typedef struct Onion_Node_Cmp {
-    const Memory *_Nonnull mem;
+typedef struct TOX_VIEW Onion_Node_Cmp {
     const Mono_Time *_Nonnull mono_time;
-    const uint8_t *_Nonnull comp_public_key;
+    const uint8_t *_Nonnull TOX_COUNTED_BY(CRYPTO_PUBLIC_KEY_SIZE) comp_public_key;
 } Onion_Node_Cmp;
 
-static int onion_node_cmp(const Onion_Node_Cmp *_Nonnull cmp, const Onion_Node *_Nonnull entry1, const Onion_Node *_Nonnull entry2)
+static bool onion_node_less(const Onion_Node_Cmp *_Nonnull cmp,
+                            const Onion_Node *_Nonnull entry1,
+                            const Onion_Node *_Nonnull entry2)
 {
     const bool t1 = onion_node_timed_out(entry1, cmp->mono_time);
     const bool t2 = onion_node_timed_out(entry2, cmp->mono_time);
 
     if (t1 && t2) {
-        return 0;
+        return false;
     }
 
     if (t1) {
-        return -1;
+        return true;
     }
 
     if (t2) {
-        return 1;
+        return false;
     }
 
-    const int closest = id_closest(cmp->comp_public_key, entry1->public_key, entry2->public_key);
-
-    if (closest == 1) {
-        return 1;
-    }
-
-    if (closest == 2) {
-        return -1;
-    }
-
-    return 0;
+    return id_closest(cmp->comp_public_key, entry1->public_key, entry2->public_key) == 2;
 }
 
-static bool onion_node_less_handler(const void *_Nonnull object, const void *_Nonnull a, const void *_Nonnull b)
-{
-    const Onion_Node_Cmp *cmp = (const Onion_Node_Cmp *)object;
-    const Onion_Node *entry1 = (const Onion_Node *)a;
-    const Onion_Node *entry2 = (const Onion_Node *)b;
+TOX_DEFINE_MERGE_SORT(onion_node, Onion_Node, Onion_Node_Cmp, onion_node_less)
 
-    return onion_node_cmp(cmp, entry1, entry2) < 0;
-}
-
-static const void *_Nonnull onion_node_get_handler(const void *_Nonnull arr, uint32_t index)
-{
-    const Onion_Node *entries = (const Onion_Node *)arr;
-    return &entries[index];
-}
-
-static void onion_node_set_handler(void *_Nonnull arr, uint32_t index, const void *_Nonnull val)
-{
-    Onion_Node *entries = (Onion_Node *)arr;
-    const Onion_Node *entry = (const Onion_Node *)val;
-    entries[index] = *entry;
-}
-
-static void *_Nonnull onion_node_subarr_handler(void *_Nonnull arr, uint32_t index, uint32_t count)
-{
-    Onion_Node *entries = (Onion_Node *)arr;
-    return &entries[index];
-}
-
-static void *_Nullable onion_node_alloc_handler(const void *_Nonnull object, uint32_t count)
-{
-    const Onion_Node_Cmp *cmp = (const Onion_Node_Cmp *)object;
-    Onion_Node *tmp = (Onion_Node *)mem_valloc(cmp->mem, count, sizeof(Onion_Node));
-
-    if (tmp == nullptr) {
-        return nullptr;
-    }
-
-    return tmp;
-}
-
-static void onion_node_delete_handler(const void *_Nonnull object, void *_Nonnull arr, uint32_t count)
-{
-    const Onion_Node_Cmp *cmp = (const Onion_Node_Cmp *)object;
-    mem_delete(cmp->mem, arr);
-}
-
-static const Sort_Funcs onion_node_cmp_funcs = {
-    onion_node_less_handler,
-    onion_node_get_handler,
-    onion_node_set_handler,
-    onion_node_subarr_handler,
-    onion_node_alloc_handler,
-    onion_node_delete_handler,
-};
-
-static void sort_onion_node_list(const Memory *_Nonnull mem, const Mono_Time *_Nonnull mono_time, Onion_Node *_Nonnull list, unsigned int length,
+static void sort_onion_node_list(const Mono_Time *_Nonnull mono_time,
+                                 Onion_Node *_Nonnull TOX_COUNTED_BY(length) list, uint32_t length,
                                  const uint8_t comp_public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE])
 {
-    // Pass comp_public_key to sort with each Onion_Node entry, so the
-    // comparison function can use it as the base of comparison.
     const Onion_Node_Cmp cmp = {
-        mem,
         mono_time,
         comp_public_key,
     };
 
-    merge_sort(list, length, &cmp, &onion_node_cmp_funcs);
+    onion_node_merge_sort(list, length, &cmp);
 }
 
-static int client_add_to_list(Onion_Client *_Nonnull onion_c, uint32_t num, const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE], const IP_Port *_Nonnull ip_port, uint8_t is_stored,
+static Onion_Node onion_get_node(const Onion_Client *_Nonnull onion_c, uint32_t num, uint32_t idx)
+{
+    const Onion_Node empty = {0};
+    if (num == 0) {
+        return idx < MAX_ONION_CLIENTS_ANNOUNCE ? onion_c->clients_announce_list[idx] : empty;
+    }
+    if (onion_c->friends == nullptr || (num - 1U) >= onion_c->friends_capacity || idx >= MAX_ONION_CLIENTS) {
+        return empty;
+    }
+    return onion_c->friends[num - 1U].clients_list[idx];
+}
+
+static int client_add_to_list(Onion_Client *_Nonnull onion_c, const Logger *_Nonnull log,
+                              const Mono_Time *_Nonnull mono_time, const DHT *_Nonnull dht,
+                              Net_Crypto *_Nonnull c, Networking_Core *_Nonnull net,
+                              uint32_t num, const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE],
+                              const IP_Port *_Nonnull ip_port, uint8_t is_stored,
                               const uint8_t pingid_or_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE], uint32_t path_used)
 {
     if (num > onion_c->num_friends) {
         return -1;
     }
 
-    Onion_Node *node_list = nullptr;
-    const uint8_t *reference_id = nullptr;
-    unsigned int list_length;
+    uint8_t reference_id[CRYPTO_PUBLIC_KEY_SIZE] = {0};
+    uint32_t list_length = 0;
 
     if (num == 0) {
-        node_list = onion_c->clients_announce_list;
-        reference_id = nc_get_self_public_key(onion_c->c);
+        memcpy(reference_id, nc_get_self_public_key(c), CRYPTO_PUBLIC_KEY_SIZE);
         list_length = MAX_ONION_CLIENTS_ANNOUNCE;
 
         if (is_stored == 1 && !pk_equal(pingid_or_key, onion_c->temp_public_key)) {
             is_stored = 0;
         }
+        sort_onion_node_list(mono_time, onion_c->clients_announce_list, list_length, reference_id);
     } else {
-        if (is_stored >= 2) {
+        if (is_stored >= 2 || onion_c->friends == nullptr || (num - 1U) >= onion_c->friends_capacity) {
             return -1;
         }
-
-        node_list = onion_c->friends[num - 1].clients_list;
-        reference_id = onion_friend_search_key(&onion_c->friends[num - 1]);
+        memcpy(reference_id, onion_friend_search_key(&onion_c->friends[num - 1U]), CRYPTO_PUBLIC_KEY_SIZE);
         list_length = MAX_ONION_CLIENTS;
+        sort_onion_node_list(mono_time, onion_c->friends[num - 1U].clients_list, list_length, reference_id);
     }
 
-    sort_onion_node_list(onion_c->mem, onion_c->mono_time, node_list, list_length, reference_id);
-
+    const Onion_Node first = onion_get_node(onion_c, num, 0);
     int index = -1;
     bool stored = false;
 
-    if (onion_node_timed_out(&node_list[0], onion_c->mono_time)
-            || id_closest(reference_id, node_list[0].public_key, public_key) == 2) {
+    if (onion_node_timed_out(&first, mono_time)
+            || id_closest(reference_id, first.public_key, public_key) == 2) {
         index = 0;
     }
 
-    for (unsigned int i = 0; i < list_length; ++i) {
-        if (pk_equal(node_list[i].public_key, public_key)) {
-            index = i;
+    for (uint32_t i = 0; i < list_length; ++i) {
+        const Onion_Node cur = onion_get_node(onion_c, num, i);
+        if (pk_equal(cur.public_key, public_key)) {
+            index = (int)i;
             stored = true;
             break;
         }
     }
 
-    if (index == -1) {
+    if (index < 0 || (uint32_t)index >= list_length) {
         return 0;
     }
 
-    memcpy(node_list[index].public_key, public_key, CRYPTO_PUBLIC_KEY_SIZE);
-    node_list[index].ip_port = *ip_port;
+    const uint32_t idx = (uint32_t)index;
+    Onion_Node entry = onion_get_node(onion_c, num, idx);
 
-    // Anyone can run nodes close to our public key, so we only use these for paths if we have no others.
-    if (!onion_uses_udp(onion_c)) {
+    memcpy(entry.public_key, public_key, CRYPTO_PUBLIC_KEY_SIZE);
+    entry.ip_port = *ip_port;
+
+    if (!onion_uses_udp(onion_c, dht)) {
         onion_add_path_node(onion_c, ip_port, public_key);
     }
 
     if (is_stored == 1) {
-        memcpy(node_list[index].data_public_key, pingid_or_key, CRYPTO_PUBLIC_KEY_SIZE);
+        memcpy(entry.data_public_key, pingid_or_key, CRYPTO_PUBLIC_KEY_SIZE);
     } else {
-        memcpy(node_list[index].ping_id, pingid_or_key, ONION_PING_ID_SIZE);
+        memcpy(entry.ping_id, pingid_or_key, ONION_PING_ID_SIZE);
     }
 
-    node_list[index].is_stored = is_stored;
-    node_list[index].timestamp = mono_time_get(onion_c->mono_time);
-    node_list[index].pings_since_last_response = 0;
+    entry.is_stored = is_stored;
+    entry.timestamp = mono_time_get(mono_time);
+    entry.pings_since_last_response = 0;
 
     if (!stored) {
-        node_list[index].last_pinged = 0;
-        node_list[index].added_time = mono_time_get(onion_c->mono_time);
+        entry.last_pinged = 0;
+        entry.added_time = mono_time_get(mono_time);
     }
 
-    node_list[index].path_used = path_used;
+    entry.path_used = path_used;
 
-    // Send the first ping ID from a new node back at once. It then stores us
-    // in one round trip. Later ones wait for the interval, or a node that never
-    // stores us could keep us sending.
+    if (num == 0) {
+        onion_c->clients_announce_list[idx] = entry;
+    } else if (onion_c->friends != nullptr && (num - 1U) < onion_c->friends_capacity) {
+        onion_c->friends[num - 1U].clients_list[idx] = entry;
+    }
+
     if (num == 0 && !stored && is_stored == 0
-            && client_send_announce_request(onion_c, 0, &node_list[index].ip_port, node_list[index].public_key,
-                                            node_list[index].ping_id, path_used) == 0) {
-        node_list[index].last_pinged = mono_time_get(onion_c->mono_time);
-        ++node_list[index].pings_since_last_response;
-        onion_c->last_announce = mono_time_get(onion_c->mono_time);
+            && client_send_announce_request(onion_c, log, mono_time, dht, c, net, 0,
+                                            &entry.ip_port, entry.public_key,
+                                            entry.ping_id, path_used) == 0) {
+        onion_c->clients_announce_list[idx].last_pinged = mono_time_get(mono_time);
+        ++onion_c->clients_announce_list[idx].pings_since_last_response;
+        onion_c->last_announce = mono_time_get(mono_time);
     }
 
     return 0;
 }
 
-static bool good_to_ping(const Mono_Time *_Nonnull mono_time, Last_Pinged last_pinged[_Nonnull MAX_STORED_PINGED_NODES], uint8_t *_Nonnull last_pinged_index,
+static bool good_to_ping(const Mono_Time *_Nonnull mono_time,
+                         Last_Pinged last_pinged[_Nonnull MAX_STORED_PINGED_NODES],
+                         uint8_t *_Nonnull last_pinged_index,
                          const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE])
 {
-    for (unsigned int i = 0; i < MAX_STORED_PINGED_NODES; ++i) {
+    for (uint32_t i = 0; i < MAX_STORED_PINGED_NODES; ++i) {
         if (!mono_time_is_timeout(mono_time, last_pinged[i].timestamp, MIN_NODE_PING_TIME)) {
             if (pk_equal(last_pinged[i].public_key, public_key)) {
                 return false;
@@ -1156,13 +1125,19 @@ static bool good_to_ping(const Mono_Time *_Nonnull mono_time, Last_Pinged last_p
         }
     }
 
-    memcpy(last_pinged[*last_pinged_index % MAX_STORED_PINGED_NODES].public_key, public_key, CRYPTO_PUBLIC_KEY_SIZE);
-    last_pinged[*last_pinged_index % MAX_STORED_PINGED_NODES].timestamp = mono_time_get(mono_time);
+    const uint32_t slot = *last_pinged_index % MAX_STORED_PINGED_NODES;
+    memcpy(last_pinged[slot].public_key, public_key, CRYPTO_PUBLIC_KEY_SIZE);
+    last_pinged[slot].timestamp = mono_time_get(mono_time);
     ++*last_pinged_index;
     return true;
 }
 
-static int client_ping_nodes(Onion_Client *_Nonnull onion_c, uint32_t num, const Node_format *_Nonnull nodes, uint16_t num_nodes, const IP_Port *_Nonnull source)
+static int client_ping_nodes(Onion_Client *_Nonnull onion_c, const Logger *_Nonnull log,
+                             const Mono_Time *_Nonnull mono_time, const DHT *_Nonnull dht,
+                             Net_Crypto *_Nonnull c, Networking_Core *_Nonnull net,
+                             uint32_t num,
+                             const Node_format *_Nonnull TOX_COUNTED_BY(num_nodes) nodes, uint16_t num_nodes,
+                             const IP_Port *_Nonnull source)
 {
     if (num > onion_c->num_friends) {
         return -1;
@@ -1172,55 +1147,59 @@ static int client_ping_nodes(Onion_Client *_Nonnull onion_c, uint32_t num, const
         return 0;
     }
 
-    const Onion_Node *node_list = nullptr;
-    const uint8_t *reference_id = nullptr;
-    unsigned int list_length;
-
-    Last_Pinged *last_pinged = nullptr;
-    uint8_t *last_pinged_index = nullptr;
+    uint8_t reference_id[CRYPTO_PUBLIC_KEY_SIZE] = {0};
+    uint32_t list_length = 0;
 
     if (num == 0) {
-        node_list = onion_c->clients_announce_list;
-        reference_id = nc_get_self_public_key(onion_c->c);
+        memcpy(reference_id, nc_get_self_public_key(c), CRYPTO_PUBLIC_KEY_SIZE);
         list_length = MAX_ONION_CLIENTS_ANNOUNCE;
-        last_pinged = onion_c->last_pinged;
-        last_pinged_index = &onion_c->last_pinged_index;
     } else {
-        node_list = onion_c->friends[num - 1].clients_list;
-        reference_id = onion_friend_search_key(&onion_c->friends[num - 1]);
+        if (onion_c->friends == nullptr || (num - 1U) >= onion_c->friends_capacity) {
+            return -1;
+        }
+        memcpy(reference_id, onion_friend_search_key(&onion_c->friends[num - 1U]), CRYPTO_PUBLIC_KEY_SIZE);
         list_length = MAX_ONION_CLIENTS;
-        last_pinged = onion_c->friends[num - 1].last_pinged;
-        last_pinged_index = &onion_c->friends[num - 1].last_pinged_index;
     }
 
     const bool lan_ips_accepted = ip_is_lan(&source->ip);
 
     for (uint32_t i = 0; i < num_nodes; ++i) {
-        if (!lan_ips_accepted) {
-            if (ip_is_lan(&nodes[i].ip_port.ip)) {
-                continue;
-            }
+        if (!lan_ips_accepted && ip_is_lan(&nodes[i].ip_port.ip)) {
+            continue;
         }
 
-        if (onion_node_timed_out(&node_list[0], onion_c->mono_time)
-                || id_closest(reference_id, node_list[0].public_key, nodes[i].public_key) == 2
-                || onion_node_timed_out(&node_list[1], onion_c->mono_time)
-                || id_closest(reference_id, node_list[1].public_key, nodes[i].public_key) == 2) {
-            uint32_t j;
+        const Onion_Node n0 = onion_get_node(onion_c, num, 0);
+        const Onion_Node n1 = onion_get_node(onion_c, num, 1);
 
-            /* check if node is already in list. */
-            for (j = 0; j < list_length; ++j) {
-                if (pk_equal(node_list[j].public_key, nodes[i].public_key)) {
+        if (onion_node_timed_out(&n0, mono_time)
+                || id_closest(reference_id, n0.public_key, nodes[i].public_key) == 2
+                || onion_node_timed_out(&n1, mono_time)
+                || id_closest(reference_id, n1.public_key, nodes[i].public_key) == 2) {
+            uint32_t j = 0;
+            for (; j < list_length; ++j) {
+                const Onion_Node cur = onion_get_node(onion_c, num, j);
+                if (pk_equal(cur.public_key, nodes[i].public_key)) {
                     break;
                 }
             }
 
-            if (!net_socket_family_compatible(onion_c->net, &nodes[i].ip_port, false)) {
+            if (!net_socket_family_compatible(net, log, &nodes[i].ip_port, false)) {
                 continue;
             }
 
-            if (j == list_length && good_to_ping(onion_c->mono_time, last_pinged, last_pinged_index, nodes[i].public_key)) {
-                client_send_announce_request(onion_c, num, &nodes[i].ip_port, nodes[i].public_key, nullptr, UINT32_MAX);
+            bool ok_to_ping = false;
+            if (j == list_length) {
+                if (num == 0) {
+                    ok_to_ping = good_to_ping(mono_time, onion_c->last_pinged, &onion_c->last_pinged_index, nodes[i].public_key);
+                } else if (onion_c->friends != nullptr && (num - 1U) < onion_c->friends_capacity) {
+                    Onion_Friend *f = &onion_c->friends[num - 1U];
+                    ok_to_ping = good_to_ping(mono_time, f->last_pinged, &f->last_pinged_index, nodes[i].public_key);
+                }
+            }
+
+            if (ok_to_ping) {
+                client_send_announce_request(onion_c, log, mono_time, dht, c, net, num,
+                                             &nodes[i].ip_port, nodes[i].public_key, nullptr, UINT32_MAX);
             }
         }
     }
@@ -1228,74 +1207,66 @@ static int client_ping_nodes(Onion_Client *_Nonnull onion_c, uint32_t num, const
     return 0;
 }
 
-static bool handle_group_announce_response(Onion_Client *_Nonnull onion_c, uint32_t num, const uint8_t *_Nonnull plain, size_t plain_size)
+int onion_client_handle_announce_response(
+    Onion_Client *onion_c, const Logger *log, const Mono_Time *mono_time,
+    const DHT *dht, Net_Crypto *c, Networking_Core *net,
+    const IP_Port *source, const uint8_t *TOX_COUNTED_BY(length) packet, uint16_t length)
 {
-    if (onion_c->group_announce_response == nullptr) {
-        return true;
-    }
-
-    return onion_c->group_announce_response(onion_c, num, plain, plain_size, onion_c->group_announce_response_user_data);
-}
-
-static int handle_announce_response(void *_Nonnull object, const IP_Port *_Nonnull source, const uint8_t *_Nonnull packet, uint16_t length,
-                                    void *_Nullable userdata)
-{
-    Onion_Client *onion_c = (Onion_Client *)object;
     if (length < ONION_ANNOUNCE_RESPONSE_MIN_SIZE || length > GCA_ANNOUNCE_RESPONSE_MAX_SIZE) {
-        LOGGER_TRACE(onion_c->logger, "invalid announce response length: %u (min: %u, max: %u)",
+        LOGGER_TRACE(log, "invalid announce response length: %u (min: %u, max: %u)",
                      length, (unsigned int)ONION_ANNOUNCE_RESPONSE_MIN_SIZE, (unsigned int)GCA_ANNOUNCE_RESPONSE_MAX_SIZE);
         return 1;
     }
 
     uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE] = {0};
-    IP_Port ip_port = {{IP_TYPE_UNSPEC}};
+    IP_Port ip_port = {0};
     uint32_t path_num = 0;
-    const uint32_t num = check_sendback(onion_c, packet + 1, public_key, &ip_port, &path_num);
+    const uint32_t num = check_sendback(onion_c, mono_time, packet + 1, public_key, &ip_port, &path_num);
 
     if (num > onion_c->num_friends) {
         return 1;
     }
 
-    uint8_t plain[1 + ONION_PING_ID_SIZE + GCA_ANNOUNCE_RESPONSE_MAX_SIZE - ONION_ANNOUNCE_RESPONSE_MIN_SIZE];
-    const uint32_t plain_size = 1 + ONION_PING_ID_SIZE + length - ONION_ANNOUNCE_RESPONSE_MIN_SIZE;
-    int len;
-    const uint16_t nonce_start = 1 + ONION_ANNOUNCE_SENDBACK_DATA_LENGTH;
+    uint8_t plain[1U + ONION_PING_ID_SIZE + GCA_ANNOUNCE_RESPONSE_MAX_SIZE - ONION_ANNOUNCE_RESPONSE_MIN_SIZE] = {0};
+    const uint32_t plain_size = 1U + ONION_PING_ID_SIZE + (uint32_t)(length - ONION_ANNOUNCE_RESPONSE_MIN_SIZE);
+    int len = -1;
+    const uint16_t nonce_start = 1U + ONION_ANNOUNCE_SENDBACK_DATA_LENGTH;
     const uint16_t ciphertext_start = nonce_start + CRYPTO_NONCE_SIZE;
-    const uint16_t ciphertext_size = length - ciphertext_start;
+    const uint16_t ciphertext_size = (uint16_t)(length - ciphertext_start);
 
     if (num == 0) {
-        len = decrypt_data(onion_c->mem, public_key, nc_get_self_secret_key(onion_c->c),
+        len = decrypt_data(onion_c->mem, public_key, nc_get_self_secret_key(c),
                            &packet[nonce_start], &packet[ciphertext_start], ciphertext_size, plain);
     } else {
-        if (!onion_c->friends[num - 1].is_valid) {
-            LOGGER_TRACE(onion_c->logger, "friend number %lu is invalid", (unsigned long)(num - 1));
+        if (onion_c->friends == nullptr || (num - 1U) >= onion_c->friends_capacity || !onion_c->friends[num - 1U].is_valid) {
+            LOGGER_TRACE(log, "friend number %lu is invalid", (unsigned long)(num - 1U));
             return 1;
         }
 
-        len = decrypt_data(onion_c->mem, public_key, onion_c->friends[num - 1].temp_secret_key,
+        len = decrypt_data(onion_c->mem, public_key, onion_c->friends[num - 1U].temp_secret_key,
                            &packet[nonce_start], &packet[ciphertext_start], ciphertext_size, plain);
     }
 
     if (len < 0) {
-        // This happens a lot, so don't log it.
         return 1;
     }
 
     if ((uint32_t)len != plain_size) {
-        LOGGER_WARNING(onion_c->logger, "decrypted size (%lu) is not the expected plain text size (%lu)", (unsigned long)len, (unsigned long)plain_size);
+        LOGGER_WARNING(log, "decrypted size (%lu) is not the expected plain text size (%lu)",
+                       (unsigned long)len, (unsigned long)plain_size);
         return 1;
     }
 
-    const uint32_t path_used = set_path_timeouts(onion_c, num, path_num);
+    const uint32_t path_used = set_path_timeouts(onion_c, mono_time, dht, num, path_num);
 
-    if (client_add_to_list(onion_c, num, public_key, &ip_port, plain[0], plain + 1, path_used) == -1) {
-        LOGGER_WARNING(onion_c->logger, "failed to add client to list");
+    if (client_add_to_list(onion_c, log, mono_time, dht, c, net, num, public_key, &ip_port, plain[0], plain + 1, path_used) == -1) {
+        LOGGER_WARNING(log, "failed to add client to list");
         return 1;
     }
 
     uint16_t len_nodes = 0;
 
-    if (plain_size <= 1 + ONION_PING_ID_SIZE) {
+    if (plain_size <= 1U + ONION_PING_ID_SIZE) {
         return 1;
     }
 
@@ -1306,186 +1277,146 @@ static int handle_announce_response(void *_Nonnull object, const IP_Port *_Nonnu
             return 1;
         }
 
-        Node_format nodes[MAX_SENT_NODES];
+        Node_format nodes[MAX_SENT_NODES] = {0};
         const int num_nodes = unpack_nodes(nodes, nodes_count, &len_nodes, plain + 2 + ONION_PING_ID_SIZE,
-                                           plain_size - 2 - ONION_PING_ID_SIZE, false);
+                                           (uint16_t)(plain_size - 2U - ONION_PING_ID_SIZE), false);
 
         if (num_nodes < 0) {
-            LOGGER_WARNING(onion_c->logger, "no nodes to unpack in onion response");
+            LOGGER_WARNING(log, "no nodes to unpack in onion response");
             return 1;
         }
 
-        if (client_ping_nodes(onion_c, num, nodes, num_nodes, source) == -1) {
-            LOGGER_WARNING(onion_c->logger, "pinging %d nodes failed", num_nodes);
+        if (client_ping_nodes(onion_c, log, mono_time, dht, c, net, num, nodes, (uint16_t)num_nodes, source) == -1) {
+            LOGGER_WARNING(log, "pinging %d nodes failed", num_nodes);
             return 1;
         }
     }
 
-    if (len_nodes + 1 < length - ONION_ANNOUNCE_RESPONSE_MIN_SIZE) {
-        const uint16_t offset = 2 + ONION_PING_ID_SIZE + len_nodes;
+    if ((uint32_t)len_nodes + 1U < (uint32_t)(length - ONION_ANNOUNCE_RESPONSE_MIN_SIZE)) {
+        const uint16_t offset = (uint16_t)(2U + ONION_PING_ID_SIZE + len_nodes);
 
         if (plain_size < offset) {
             return 1;
         }
 
-        if (!handle_group_announce_response(onion_c, num, plain + offset, plain_size - offset)) {
-            return 1;
+        const uint32_t gca_len = plain_size - offset;
+        Onion_Client_Event ev = {0};
+        if (gca_len <= sizeof(ev.data)) {
+            ev.type = ONION_EVENT_GROUP_ANNOUNCE;
+            ev.sendback_num = num;
+            ev.length = (uint16_t)gca_len;
+            memcpy(ev.data, plain + offset, gca_len);
+            onion_push_event(onion_c, &ev);
         }
     }
 
-    // TODO(irungentoo): LAN vs non LAN ips?, if we are connected only to LAN, are we offline?
-    onion_c->last_packet_recv = mono_time_get(onion_c->mono_time);
-    LOGGER_TRACE(onion_c->logger, "onion has received a packet at %llu",
-                 (unsigned long long)onion_c->last_packet_recv);
+    onion_c->last_packet_recv = mono_time_get(mono_time);
+    LOGGER_TRACE(log, "onion has received a packet at %llu", (unsigned long long)onion_c->last_packet_recv);
 
     return 0;
 }
 
-/* TODO(jfreegman): DEPRECATE */
-static int handle_announce_response_old(void *_Nonnull object, const IP_Port *_Nonnull source, const uint8_t *_Nonnull packet, uint16_t length,
-                                        void *_Nullable userdata)
+int onion_client_handle_announce_response_old(
+    Onion_Client *onion_c, const Logger *log, const Mono_Time *mono_time,
+    const DHT *dht, Net_Crypto *c, Networking_Core *net,
+    const IP_Port *source, const uint8_t *TOX_COUNTED_BY(length) packet, uint16_t length)
 {
-    Onion_Client *onion_c = (Onion_Client *)object;
     if (length < ONION_ANNOUNCE_RESPONSE_MIN_SIZE || length > ONION_ANNOUNCE_RESPONSE_MAX_SIZE) {
-        LOGGER_TRACE(onion_c->logger, "invalid announce response length: %u (min: %u, max: %u)",
+        LOGGER_TRACE(log, "invalid announce response length: %u (min: %u, max: %u)",
                      length, (unsigned int)ONION_ANNOUNCE_RESPONSE_MIN_SIZE, (unsigned int)ONION_ANNOUNCE_RESPONSE_MAX_SIZE);
         return 1;
     }
 
-    const uint16_t len_nodes = length - ONION_ANNOUNCE_RESPONSE_MIN_SIZE;
+    const uint16_t len_nodes = (uint16_t)(length - ONION_ANNOUNCE_RESPONSE_MIN_SIZE);
 
     uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE] = {0};
-    IP_Port ip_port = {{IP_TYPE_UNSPEC}};
+    IP_Port ip_port = {0};
     uint32_t path_num = 0;
-    const uint32_t num = check_sendback(onion_c, packet + 1, public_key, &ip_port, &path_num);
+    const uint32_t num = check_sendback(onion_c, mono_time, packet + 1, public_key, &ip_port, &path_num);
 
     if (num > onion_c->num_friends) {
         return 1;
     }
 
-    const uint16_t plain_size = 1 + ONION_PING_ID_SIZE + len_nodes;
-    VLA(uint8_t, plain, plain_size);
-    int len;
-    const uint16_t nonce_start = 1 + ONION_ANNOUNCE_SENDBACK_DATA_LENGTH;
+    const uint16_t plain_size = (uint16_t)(1U + ONION_PING_ID_SIZE + len_nodes);
+    uint8_t plain[1U + ONION_PING_ID_SIZE + ONION_ANNOUNCE_RESPONSE_MAX_SIZE - ONION_ANNOUNCE_RESPONSE_MIN_SIZE] = {0};
+    int len = -1;
+    const uint16_t nonce_start = 1U + ONION_ANNOUNCE_SENDBACK_DATA_LENGTH;
     const uint16_t ciphertext_start = nonce_start + CRYPTO_NONCE_SIZE;
-    const uint16_t ciphertext_size = length - ciphertext_start;
+    const uint16_t ciphertext_size = (uint16_t)(length - ciphertext_start);
 
     if (num == 0) {
-        len = decrypt_data(onion_c->mem, public_key, nc_get_self_secret_key(onion_c->c),
+        len = decrypt_data(onion_c->mem, public_key, nc_get_self_secret_key(c),
                            &packet[nonce_start], &packet[ciphertext_start], ciphertext_size, plain);
     } else {
-        if (!onion_c->friends[num - 1].is_valid) {
-            LOGGER_TRACE(onion_c->logger, "friend number %lu is invalid", (unsigned long)(num - 1));
+        if (onion_c->friends == nullptr || (num - 1U) >= onion_c->friends_capacity || !onion_c->friends[num - 1U].is_valid) {
+            LOGGER_TRACE(log, "friend number %lu is invalid", (unsigned long)(num - 1U));
             return 1;
         }
 
-        len = decrypt_data(onion_c->mem, public_key, onion_c->friends[num - 1].temp_secret_key,
+        len = decrypt_data(onion_c->mem, public_key, onion_c->friends[num - 1U].temp_secret_key,
                            &packet[nonce_start], &packet[ciphertext_start], ciphertext_size, plain);
     }
 
     if (len < 0) {
-        // This happens a lot, so don't log it.
         return 1;
     }
 
     if ((uint32_t)len != plain_size) {
-        LOGGER_WARNING(onion_c->logger, "decrypted size (%lu) is not the expected plain text size (%u)", (unsigned long)len, plain_size);
+        LOGGER_WARNING(log, "decrypted size (%lu) is not the expected plain text size (%u)",
+                       (unsigned long)len, (unsigned int)plain_size);
         return 1;
     }
 
-    const uint32_t path_used = set_path_timeouts(onion_c, num, path_num);
+    const uint32_t path_used = set_path_timeouts(onion_c, mono_time, dht, num, path_num);
 
-    if (client_add_to_list(onion_c, num, public_key, &ip_port, plain[0], plain + 1, path_used) == -1) {
-        LOGGER_WARNING(onion_c->logger, "failed to add client to list");
+    if (client_add_to_list(onion_c, log, mono_time, dht, c, net, num, public_key, &ip_port, plain[0], plain + 1, path_used) == -1) {
+        LOGGER_WARNING(log, "failed to add client to list");
         return 1;
     }
 
     if (len_nodes != 0) {
-        Node_format nodes[MAX_SENT_NODES];
+        Node_format nodes[MAX_SENT_NODES] = {0};
         const int num_nodes = unpack_nodes(nodes, MAX_SENT_NODES, nullptr, plain + 1 + ONION_PING_ID_SIZE, len_nodes, false);
 
         if (num_nodes <= 0) {
-            LOGGER_WARNING(onion_c->logger, "no nodes to unpack in onion response");
+            LOGGER_WARNING(log, "no nodes to unpack in onion response");
             return 1;
         }
 
-        if (client_ping_nodes(onion_c, num, nodes, num_nodes, source) == -1) {
-            LOGGER_WARNING(onion_c->logger, "pinging %d nodes failed", num_nodes);
+        if (client_ping_nodes(onion_c, log, mono_time, dht, c, net, num, nodes, (uint16_t)num_nodes, source) == -1) {
+            LOGGER_WARNING(log, "pinging %d nodes failed", num_nodes);
             return 1;
         }
     }
 
-    // TODO(irungentoo): LAN vs non LAN ips?, if we are connected only to LAN, are we offline?
-    onion_c->last_packet_recv = mono_time_get(onion_c->mono_time);
-    LOGGER_TRACE(onion_c->logger, "onion has received a packet at %llu",
-                 (unsigned long long)onion_c->last_packet_recv);
+    onion_c->last_packet_recv = mono_time_get(mono_time);
+    LOGGER_TRACE(log, "onion has received a packet at %llu", (unsigned long long)onion_c->last_packet_recv);
 
     return 0;
 }
 
 #define DATA_IN_RESPONSE_MIN_SIZE ONION_DATA_IN_RESPONSE_MIN_SIZE
+#define DHTPK_DATA_MIN_LENGTH (1U + sizeof(uint64_t) + CRYPTO_PUBLIC_KEY_SIZE)
+#define DHTPK_DATA_MAX_LENGTH (DHTPK_DATA_MIN_LENGTH + sizeof(Node_format) * MAX_SENT_NODES)
 
-static int handle_data_response(void *_Nonnull object, const IP_Port *_Nonnull source, const uint8_t *_Nonnull packet, uint16_t length, void *_Nullable userdata)
+static int handle_dhtpk_announce(Onion_Client *_Nonnull onion_c, const Logger *_Nonnull log,
+                                 const Mono_Time *_Nonnull mono_time, DHT *_Nonnull dht,
+                                 Networking_Core *_Nonnull net,
+                                 const uint8_t source_pubkey[_Nonnull CRYPTO_PUBLIC_KEY_SIZE],
+                                 const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length)
 {
-    Onion_Client *onion_c = (Onion_Client *)object;
-
-    if (length <= (ONION_DATA_RESPONSE_MIN_SIZE + DATA_IN_RESPONSE_MIN_SIZE)) {
-        return 1;
-    }
-
-    if (length > MAX_DATA_REQUEST_SIZE) {
-        return 1;
-    }
-
-    const uint16_t temp_plain_size = length - ONION_DATA_RESPONSE_MIN_SIZE;
-    VLA(uint8_t, temp_plain, temp_plain_size);
-    int len = decrypt_data(onion_c->mem, packet + 1 + CRYPTO_NONCE_SIZE, onion_c->temp_secret_key, packet + 1,
-                           packet + 1 + CRYPTO_NONCE_SIZE + CRYPTO_PUBLIC_KEY_SIZE,
-                           length - (1 + CRYPTO_NONCE_SIZE + CRYPTO_PUBLIC_KEY_SIZE), temp_plain);
-
-    if (len < 0 || (uint32_t)len != temp_plain_size) {
-        return 1;
-    }
-
-    const uint16_t plain_size = temp_plain_size - DATA_IN_RESPONSE_MIN_SIZE;
-    VLA(uint8_t, plain, plain_size);
-    len = decrypt_data(onion_c->mem, temp_plain, nc_get_self_secret_key(onion_c->c),
-                       packet + 1, temp_plain + CRYPTO_PUBLIC_KEY_SIZE,
-                       temp_plain_size - CRYPTO_PUBLIC_KEY_SIZE, plain);
-
-    if (len < 0 || (uint32_t)len != plain_size) {
-        return 1;
-    }
-
-    if (onion_c->onion_data_handlers[plain[0]].function == nullptr) {
-        return 1;
-    }
-
-    return onion_c->onion_data_handlers[plain[0]].function(onion_c->onion_data_handlers[plain[0]].object, temp_plain, plain,
-            plain_size, userdata);
-}
-
-#define DHTPK_DATA_MIN_LENGTH (1 + sizeof(uint64_t) + CRYPTO_PUBLIC_KEY_SIZE)
-#define DHTPK_DATA_MAX_LENGTH (DHTPK_DATA_MIN_LENGTH + sizeof(Node_format)*MAX_SENT_NODES)
-static int handle_dhtpk_announce(void *_Nonnull object, const uint8_t *_Nonnull source_pubkey, const uint8_t *_Nonnull data, uint16_t length,
-                                 void *_Nullable userdata)
-{
-    Onion_Client *onion_c = (Onion_Client *)object;
-    if (length < DHTPK_DATA_MIN_LENGTH) {
-        return 1;
-    }
-
-    if (length > DHTPK_DATA_MAX_LENGTH) {
+    if (length < DHTPK_DATA_MIN_LENGTH || length > DHTPK_DATA_MAX_LENGTH) {
         return 1;
     }
 
     const int friend_num = onion_friend_num(onion_c, source_pubkey);
 
-    if (friend_num == -1) {
+    if (friend_num < 0 || onion_c->friends == nullptr || (uint32_t)friend_num >= onion_c->friends_capacity) {
         return 1;
     }
 
-    uint64_t no_replay;
+    uint64_t no_replay = 0;
     net_unpack_u64(data + 1, &no_replay);
 
     if (no_replay <= onion_c->friends[friend_num].last_noreplay) {
@@ -1494,38 +1425,49 @@ static int handle_dhtpk_announce(void *_Nonnull object, const uint8_t *_Nonnull 
 
     onion_c->friends[friend_num].last_noreplay = no_replay;
 
-    if (onion_c->friends[friend_num].dht_pk_callback != nullptr) {
-        onion_c->friends[friend_num].dht_pk_callback(onion_c->friends[friend_num].dht_pk_callback_object,
-                onion_c->friends[friend_num].dht_pk_callback_number, data + 1 + sizeof(uint64_t), userdata);
+    if (onion_c->friends[friend_num].has_dht_pk_handler) {
+        Onion_Client_Event ev = {0};
+        ev.type = ONION_EVENT_DHT_PK;
+        ev.number = onion_c->friends[friend_num].dht_pk_callback_number;
+        memcpy(ev.public_key, data + 1 + sizeof(uint64_t), CRYPTO_PUBLIC_KEY_SIZE);
+        onion_push_event(onion_c, &ev);
     }
 
     onion_set_friend_dht_pubkey(onion_c, friend_num, data + 1 + sizeof(uint64_t));
 
-    const uint16_t len_nodes = length - DHTPK_DATA_MIN_LENGTH;
+    const uint16_t len_nodes = (uint16_t)(length - DHTPK_DATA_MIN_LENGTH);
 
     if (len_nodes != 0) {
-        Node_format nodes[MAX_SENT_NODES];
-        const int num_nodes = unpack_nodes(nodes, MAX_SENT_NODES, nullptr, data + 1 + sizeof(uint64_t) + CRYPTO_PUBLIC_KEY_SIZE,
+        Node_format nodes[MAX_SENT_NODES] = {0};
+        const int num_nodes = unpack_nodes(nodes, MAX_SENT_NODES, nullptr,
+                                           data + 1 + sizeof(uint64_t) + CRYPTO_PUBLIC_KEY_SIZE,
                                            len_nodes, true);
 
         if (num_nodes <= 0) {
             return 1;
         }
 
-        for (int i = 0; i < num_nodes; ++i) {
+        uint8_t friend_dht_pk[CRYPTO_PUBLIC_KEY_SIZE] = {0};
+        memcpy(friend_dht_pk, onion_c->friends[friend_num].dht_public_key, CRYPTO_PUBLIC_KEY_SIZE);
+        const bool has_tcp = onion_c->friends[friend_num].has_tcp_relay_handler;
+        const int32_t tcp_number = onion_c->friends[friend_num].tcp_relay_node_callback_number;
+
+        for (int i = 0; i < num_nodes && i < (int)MAX_SENT_NODES; ++i) {
             switch (nodes[i].transport) {
                 case TRANSPORT_UDP: {
-                    dht_send_nodes_request(onion_c->dht, &nodes[i].ip_port, nodes[i].public_key, onion_c->friends[friend_num].dht_public_key);
+                    dht_send_nodes_request(dht, log, mono_time, net, &nodes[i].ip_port, nodes[i].public_key, friend_dht_pk);
                     break;
                 }
 
                 case TRANSPORT_TCP: {
-                    if (onion_c->friends[friend_num].tcp_relay_node_callback != nullptr) {
-                        void *obj = onion_c->friends[friend_num].tcp_relay_node_callback_object;
-                        const int32_t number = onion_c->friends[friend_num].tcp_relay_node_callback_number;
-                        onion_c->friends[friend_num].tcp_relay_node_callback(obj, number, &nodes[i].ip_port, nodes[i].public_key);
+                    if (has_tcp) {
+                        Onion_Client_Event ev = {0};
+                        ev.type = ONION_EVENT_TCP_RELAY;
+                        ev.number = tcp_number;
+                        ev.ip_port = nodes[i].ip_port;
+                        memcpy(ev.public_key, nodes[i].public_key, CRYPTO_PUBLIC_KEY_SIZE);
+                        onion_push_event(onion_c, &ev);
                     }
-
                     break;
                 }
             }
@@ -1535,130 +1477,174 @@ static int handle_dhtpk_announce(void *_Nonnull object, const uint8_t *_Nonnull 
     return 0;
 }
 
-static int handle_tcp_onion(void *_Nonnull object, const uint8_t *_Nonnull data, uint16_t length, void *_Nullable userdata)
+int onion_client_handle_data_response(
+    Onion_Client *onion_c, const Logger *log, const Mono_Time *mono_time,
+    DHT *dht, const Net_Crypto *c, Networking_Core *net,
+    const IP_Port *source, const uint8_t *TOX_COUNTED_BY(length) packet, uint16_t length)
+{
+    (void)source;
+
+    if (length <= (ONION_DATA_RESPONSE_MIN_SIZE + DATA_IN_RESPONSE_MIN_SIZE)) {
+        return 1;
+    }
+
+    if (length > MAX_DATA_REQUEST_SIZE) {
+        return 1;
+    }
+
+    const uint16_t temp_plain_size = (uint16_t)(length - ONION_DATA_RESPONSE_MIN_SIZE);
+    uint8_t temp_plain[MAX_DATA_REQUEST_SIZE] = {0};
+    int len = decrypt_data(onion_c->mem, packet + 1 + CRYPTO_NONCE_SIZE, onion_c->temp_secret_key, packet + 1,
+                           packet + 1 + CRYPTO_NONCE_SIZE + CRYPTO_PUBLIC_KEY_SIZE,
+                           length - (1U + CRYPTO_NONCE_SIZE + CRYPTO_PUBLIC_KEY_SIZE), temp_plain);
+
+    if (len < 0 || (uint32_t)len != temp_plain_size) {
+        return 1;
+    }
+
+    const uint16_t plain_size = (uint16_t)(temp_plain_size - DATA_IN_RESPONSE_MIN_SIZE);
+    uint8_t plain[ONION_CLIENT_MAX_DATA_SIZE] = {0};
+    if (plain_size > sizeof(plain)) {
+        return 1;
+    }
+
+    len = decrypt_data(onion_c->mem, temp_plain, nc_get_self_secret_key(c),
+                       packet + 1, temp_plain + CRYPTO_PUBLIC_KEY_SIZE,
+                       temp_plain_size - CRYPTO_PUBLIC_KEY_SIZE, plain);
+
+    if (len < 0 || (uint32_t)len != plain_size || plain_size == 0) {
+        return 1;
+    }
+
+    if (plain[0] == ONION_DATA_DHTPK) {
+        return handle_dhtpk_announce(onion_c, log, mono_time, dht, net, temp_plain, plain, plain_size);
+    }
+
+    Onion_Client_Event ev = {0};
+    ev.type = ONION_EVENT_DATA;
+    memcpy(ev.public_key, temp_plain, CRYPTO_PUBLIC_KEY_SIZE);
+    ev.length = plain_size;
+    memcpy(ev.data, plain, plain_size);
+    return onion_push_event(onion_c, &ev) ? 0 : 1;
+}
+
+int onion_client_handle_tcp_onion(
+    Onion_Client *onion_c, const Logger *log, const Mono_Time *mono_time,
+    DHT *dht, Net_Crypto *c, Networking_Core *net,
+    const uint8_t *TOX_COUNTED_BY(length) data, uint16_t length)
 {
     if (length == 0) {
         return 1;
     }
 
-    // It came through TCP, so there's no UDP address it came from.
-    const IP_Port ip_port = {{IP_TYPE_UNSPEC}};
+    const IP_Port ip_port = {0};
 
     if (data[0] == NET_PACKET_ANNOUNCE_RESPONSE) {
-        return handle_announce_response(object, &ip_port, data, length, userdata);
+        return onion_client_handle_announce_response(onion_c, log, mono_time, dht, c, net, &ip_port, data, length);
     }
 
     if (data[0] == NET_PACKET_ANNOUNCE_RESPONSE_OLD) {
-        return handle_announce_response_old(object, &ip_port, data, length, userdata);
+        return onion_client_handle_announce_response_old(onion_c, log, mono_time, dht, c, net, &ip_port, data, length);
     }
 
     if (data[0] == NET_PACKET_ONION_DATA_RESPONSE) {
-        return handle_data_response(object, &ip_port, data, length, userdata);
+        return onion_client_handle_data_response(onion_c, log, mono_time, dht, c, net, &ip_port, data, length);
     }
 
     return 1;
 }
 
-/** @brief Send data of length length to friendnum.
- * Maximum length of data is ONION_CLIENT_MAX_DATA_SIZE.
- * This data will be received by the friend using the Onion_Data_Handlers callbacks.
- *
- * Even if this function succeeds, the friend might not receive any data.
- *
- * return the number of packets sent on success
- * return -1 on failure.
- */
-int send_onion_data(Onion_Client *onion_c, int friend_num, const uint8_t *data, uint16_t length)
+int send_onion_data(Onion_Client *onion_c, const Logger *log, const Mono_Time *mono_time,
+                    const DHT *dht, Net_Crypto *c, Networking_Core *net,
+                    int friend_num, const uint8_t *TOX_COUNTED_BY(length) data, uint16_t length)
 {
-    if (friend_num < 0 || (uint32_t)friend_num >= onion_c->num_friends) {
+    if (friend_num < 0 || onion_c->friends == nullptr
+            || (uint32_t)friend_num >= onion_c->num_friends
+            || (uint32_t)friend_num >= onion_c->friends_capacity) {
         return -1;
     }
 
-    if (length + DATA_IN_RESPONSE_MIN_SIZE > MAX_DATA_REQUEST_SIZE) {
+    if ((uint32_t)length + DATA_IN_RESPONSE_MIN_SIZE > MAX_DATA_REQUEST_SIZE || length == 0) {
         return -1;
     }
 
-    if (length == 0) {
-        return -1;
-    }
-
-    // Any node can get these packets. They contain our public key, but group members are anonymous.
     if (onion_c->friends[friend_num].is_groupchat) {
         return -1;
     }
 
-    unsigned int good_nodes[MAX_ONION_CLIENTS];
-    unsigned int num_good = 0;
-    unsigned int num_nodes = 0;
-    const Onion_Node *node_list = onion_c->friends[friend_num].clients_list;
+    uint32_t good_nodes[MAX_ONION_CLIENTS] = {0};
+    uint32_t num_good = 0;
+    uint32_t num_nodes = 0;
 
-    for (unsigned int i = 0; i < MAX_ONION_CLIENTS; ++i) {
-        if (onion_node_timed_out(&node_list[i], onion_c->mono_time)) {
+    for (uint32_t i = 0; i < MAX_ONION_CLIENTS; ++i) {
+        if (onion_node_timed_out(&onion_c->friends[friend_num].clients_list[i], mono_time)) {
             continue;
         }
 
         ++num_nodes;
 
-        if (node_list[i].is_stored != 0) {
+        if (onion_c->friends[friend_num].clients_list[i].is_stored != 0) {
             good_nodes[num_good] = i;
             ++num_good;
         }
     }
 
-    if (num_good < (num_nodes - 1) / 4 + 1) {
+    if (num_nodes == 0 || num_good < (num_nodes - 1U) / 4U + 1U) {
         return -1;
     }
 
-    uint8_t nonce[CRYPTO_NONCE_SIZE];
+    uint8_t nonce[CRYPTO_NONCE_SIZE] = {0};
     random_nonce(onion_c->rng, nonce);
 
-    const uint16_t packet_size = DATA_IN_RESPONSE_MIN_SIZE + length;
-    VLA(uint8_t, packet, packet_size);
-    memcpy(packet, nc_get_self_public_key(onion_c->c), CRYPTO_PUBLIC_KEY_SIZE);
+    const uint16_t packet_size = (uint16_t)(DATA_IN_RESPONSE_MIN_SIZE + length);
+    uint8_t packet[MAX_DATA_REQUEST_SIZE] = {0};
+    memcpy(packet, nc_get_self_public_key(c), CRYPTO_PUBLIC_KEY_SIZE);
     int len = encrypt_data(onion_c->mem, onion_c->friends[friend_num].real_public_key,
-                           nc_get_self_secret_key(onion_c->c), nonce, data,
+                           nc_get_self_secret_key(c), nonce, data,
                            length, packet + CRYPTO_PUBLIC_KEY_SIZE);
 
     if (len < 0 || (uint32_t)len + CRYPTO_PUBLIC_KEY_SIZE != packet_size) {
         return -1;
     }
 
+    uint8_t friend_real_pk[CRYPTO_PUBLIC_KEY_SIZE] = {0};
+    memcpy(friend_real_pk, onion_c->friends[friend_num].real_public_key, CRYPTO_PUBLIC_KEY_SIZE);
+
     unsigned int good = 0;
 
-    for (unsigned int i = 0; i < num_good; ++i) {
-        Onion_Path path;
+    for (uint32_t i = 0; i < num_good; ++i) {
+        const Onion_Node node = onion_c->friends[friend_num].clients_list[good_nodes[i]];
+        Onion_Path path = {0};
 
-        if (random_path(onion_c, &onion_c->onion_paths_friends, UINT32_MAX, node_list[good_nodes[i]].public_key, &path) == -1) {
+        if (random_path(onion_c, log, mono_time, dht, c, false, UINT32_MAX, node.public_key, &path) == -1) {
             continue;
         }
 
-        uint8_t o_packet[ONION_MAX_PACKET_SIZE];
+        uint8_t o_packet[ONION_MAX_PACKET_SIZE] = {0};
         len = create_data_request(
-                  onion_c->mem, onion_c->rng, o_packet, sizeof(o_packet), onion_c->friends[friend_num].real_public_key,
-                  node_list[good_nodes[i]].data_public_key, nonce, packet, packet_size);
+                  onion_c->mem, onion_c->rng, o_packet, sizeof(o_packet), friend_real_pk,
+                  node.data_public_key, nonce, packet, packet_size);
 
-        if (len == -1) {
+        if (len <= 0 || (uint32_t)len > sizeof(o_packet)) {
             continue;
         }
 
-        if (send_onion_packet_tcp_udp(onion_c, &path, &node_list[good_nodes[i]].ip_port, o_packet, len) == 0) {
+        if (send_onion_packet_tcp_udp(onion_c, log, c, net, &path, &node.ip_port, o_packet, (uint16_t)len) == 0) {
             ++good;
         }
     }
 
-    return good;
+    return (int)good;
 }
 
-/** @brief Try to send the dht public key via the DHT instead of onion
- *
- * Even if this function succeeds, the friend might not receive any data.
- *
- * return the number of packets sent on success
- * return -1 on failure.
- */
-static int send_dht_dhtpk(const Onion_Client *_Nonnull onion_c, int friend_num, const uint8_t *_Nonnull data, uint16_t length)
+static int send_dht_dhtpk(const Onion_Client *_Nonnull onion_c, const Logger *_Nonnull log,
+                          const Mono_Time *_Nonnull mono_time, const DHT *_Nonnull dht,
+                          const Net_Crypto *_Nonnull c, Networking_Core *_Nonnull net,
+                          int friend_num, const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length)
 {
-    if (friend_num < 0 || (uint32_t)friend_num >= onion_c->num_friends) {
+    if (friend_num < 0 || onion_c->friends == nullptr
+            || (uint32_t)friend_num >= onion_c->num_friends
+            || (uint32_t)friend_num >= onion_c->friends_capacity) {
         return -1;
     }
 
@@ -1666,44 +1652,45 @@ static int send_dht_dhtpk(const Onion_Client *_Nonnull onion_c, int friend_num, 
         return -1;
     }
 
-    if (DATA_IN_RESPONSE_MIN_SIZE + CRYPTO_NONCE_SIZE + length > MAX_CRYPTO_REQUEST_SIZE) {
+    if ((uint32_t)DATA_IN_RESPONSE_MIN_SIZE + CRYPTO_NONCE_SIZE + length > MAX_CRYPTO_REQUEST_SIZE) {
         return -1;
     }
 
-    uint8_t nonce[CRYPTO_NONCE_SIZE];
+    uint8_t nonce[CRYPTO_NONCE_SIZE] = {0};
     random_nonce(onion_c->rng, nonce);
 
-    const uint16_t temp_size = DATA_IN_RESPONSE_MIN_SIZE + CRYPTO_NONCE_SIZE + length;
-    VLA(uint8_t, temp, temp_size);
-    memcpy(temp, nc_get_self_public_key(onion_c->c), CRYPTO_PUBLIC_KEY_SIZE);
+    const uint16_t temp_size = (uint16_t)(DATA_IN_RESPONSE_MIN_SIZE + CRYPTO_NONCE_SIZE + length);
+    uint8_t temp[MAX_CRYPTO_REQUEST_SIZE] = {0};
+    memcpy(temp, nc_get_self_public_key(c), CRYPTO_PUBLIC_KEY_SIZE);
     memcpy(temp + CRYPTO_PUBLIC_KEY_SIZE, nonce, CRYPTO_NONCE_SIZE);
     int len = encrypt_data(onion_c->mem, onion_c->friends[friend_num].real_public_key,
-                           nc_get_self_secret_key(onion_c->c), nonce, data,
+                           nc_get_self_secret_key(c), nonce, data,
                            length, temp + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_NONCE_SIZE);
 
     if (len < 0 || (uint32_t)len + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_NONCE_SIZE != temp_size) {
         return -1;
     }
 
-    uint8_t packet_data[MAX_CRYPTO_REQUEST_SIZE];
+    uint8_t packet_data[MAX_CRYPTO_REQUEST_SIZE] = {0};
     len = create_request(
-              onion_c->mem, onion_c->rng, dht_get_self_public_key(onion_c->dht), dht_get_self_secret_key(onion_c->dht), packet_data,
-              onion_c->friends[friend_num].dht_public_key, temp, temp_size, CRYPTO_PACKET_DHTPK);
+              onion_c->mem, onion_c->rng, dht_get_self_public_key(dht), dht_get_self_secret_key(dht),
+              packet_data, onion_c->friends[friend_num].dht_public_key, temp, temp_size, CRYPTO_PACKET_DHTPK);
 
-    if (len < 0) {
+    if (len <= 0 || (uint32_t)len > sizeof(packet_data)) {
         return -1;
     }
 
-    assert(len <= UINT16_MAX);
     const Net_Packet packet = {packet_data, (uint16_t)len};
-
-    return route_to_friend(onion_c->dht, onion_c->friends[friend_num].dht_public_key, &packet);
+    return (int)route_to_friend(dht, log, mono_time, net, onion_c->friends[friend_num].dht_public_key, &packet);
 }
 
-static int handle_dht_dhtpk(void *_Nonnull object, const IP_Port *_Nonnull source, const uint8_t source_pubkey[_Nonnull CRYPTO_PUBLIC_KEY_SIZE], const uint8_t packet[_Nonnull], uint16_t length,
-                            void *_Nonnull userdata)
+int onion_client_handle_dht_dhtpk(
+    Onion_Client *onion_c, const Logger *log, const Mono_Time *mono_time,
+    DHT *dht, const Net_Crypto *c, Networking_Core *net,
+    const IP_Port *source, const uint8_t source_pubkey[CRYPTO_PUBLIC_KEY_SIZE],
+    const uint8_t *TOX_COUNTED_BY(length) packet, uint16_t length)
 {
-    Onion_Client *onion_c = (Onion_Client *)object;
+    (void)source;
 
     if (length < DHTPK_DATA_MIN_LENGTH + DATA_IN_RESPONSE_MIN_SIZE + CRYPTO_NONCE_SIZE) {
         return 1;
@@ -1713,13 +1700,13 @@ static int handle_dht_dhtpk(void *_Nonnull object, const IP_Port *_Nonnull sourc
         return 1;
     }
 
-    uint8_t plain[DHTPK_DATA_MAX_LENGTH];
-    const int len = decrypt_data(onion_c->mem, packet, nc_get_self_secret_key(onion_c->c),
+    uint8_t plain[DHTPK_DATA_MAX_LENGTH] = {0};
+    const int len = decrypt_data(onion_c->mem, packet, nc_get_self_secret_key(c),
                                  packet + CRYPTO_PUBLIC_KEY_SIZE,
                                  packet + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_NONCE_SIZE,
                                  length - (CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_NONCE_SIZE), plain);
 
-    if (len != length - (DATA_IN_RESPONSE_MIN_SIZE + CRYPTO_NONCE_SIZE)) {
+    if (len < 0 || (uint32_t)len != (uint32_t)(length - (DATA_IN_RESPONSE_MIN_SIZE + CRYPTO_NONCE_SIZE))) {
         return 1;
     }
 
@@ -1727,40 +1714,39 @@ static int handle_dht_dhtpk(void *_Nonnull object, const IP_Port *_Nonnull sourc
         return 1;
     }
 
-    return handle_dhtpk_announce(onion_c, packet, plain, len, userdata);
+    return handle_dhtpk_announce(onion_c, log, mono_time, dht, net, packet, plain, (uint16_t)len);
 }
 
-/** @brief Send the packets to tell our friends what our DHT public key is.
- *
- * if onion_dht_both is 0, use only the onion to send the packet.
- * if it is 1, use only the dht.
- * if it is something else, use both.
- *
- * return the number of packets sent on success
- * return -1 on failure.
- */
-static int send_dhtpk_announce(Onion_Client *_Nonnull onion_c, uint32_t friend_num, uint8_t onion_dht_both)
+static int send_dhtpk_announce(Onion_Client *_Nonnull onion_c, const Logger *_Nonnull log,
+                               const Mono_Time *_Nonnull mono_time, const DHT *_Nonnull dht,
+                               Net_Crypto *_Nonnull c, Networking_Core *_Nonnull net,
+                               uint32_t friend_num, uint8_t onion_dht_both)
 {
     if (friend_num >= onion_c->num_friends) {
         return -1;
     }
 
-    uint8_t data[DHTPK_DATA_MAX_LENGTH];
+    uint8_t data[DHTPK_DATA_MAX_LENGTH] = {0};
     data[0] = ONION_DATA_DHTPK;
-    const uint64_t no_replay = mono_time_get(onion_c->mono_time);
+    const uint64_t no_replay = mono_time_get(mono_time);
     net_pack_u64(data + 1, no_replay);
-    memcpy(data + 1 + sizeof(uint64_t), dht_get_self_public_key(onion_c->dht), CRYPTO_PUBLIC_KEY_SIZE);
-    Node_format nodes[MAX_SENT_NODES];
-    const uint16_t num_relays = copy_connected_tcp_relays(onion_c->c, nodes, MAX_SENT_NODES / 2);
-    uint16_t num_nodes = closelist_nodes(onion_c->dht, &nodes[num_relays], MAX_SENT_NODES - num_relays);
+    memcpy(data + 1 + sizeof(uint64_t), dht_get_self_public_key(dht), CRYPTO_PUBLIC_KEY_SIZE);
+
+    Node_format nodes[MAX_SENT_NODES] = {0};
+    const uint16_t num_relays = (uint16_t)copy_connected_tcp_relays(c, log, nodes, MAX_SENT_NODES / 2U);
+    uint16_t num_nodes = 0;
+    if (num_relays < MAX_SENT_NODES) {
+        num_nodes = closelist_nodes(dht, &nodes[num_relays], (uint16_t)(MAX_SENT_NODES - num_relays));
+    }
     num_nodes += num_relays;
     int nodes_len = 0;
 
-    if (num_nodes != 0) {
-        nodes_len = pack_nodes(onion_c->logger, data + DHTPK_DATA_MIN_LENGTH, DHTPK_DATA_MAX_LENGTH - DHTPK_DATA_MIN_LENGTH,
+    if (num_nodes != 0 && num_nodes <= MAX_SENT_NODES) {
+        nodes_len = pack_nodes(log, data + DHTPK_DATA_MIN_LENGTH,
+                               (uint16_t)(DHTPK_DATA_MAX_LENGTH - DHTPK_DATA_MIN_LENGTH),
                                nodes, num_nodes);
 
-        if (nodes_len <= 0) {
+        if (nodes_len <= 0 || (uint32_t)nodes_len > DHTPK_DATA_MAX_LENGTH - DHTPK_DATA_MIN_LENGTH) {
             return -1;
         }
     }
@@ -1769,11 +1755,13 @@ static int send_dhtpk_announce(Onion_Client *_Nonnull onion_c, uint32_t friend_n
     int num2 = -1;
 
     if (onion_dht_both != 1) {
-        num1 = send_onion_data(onion_c, friend_num, data, DHTPK_DATA_MIN_LENGTH + nodes_len);
+        num1 = send_onion_data(onion_c, log, mono_time, dht, c, net, (int)friend_num,
+                               data, (uint16_t)(DHTPK_DATA_MIN_LENGTH + (uint32_t)nodes_len));
     }
 
     if (onion_dht_both != 0) {
-        num2 = send_dht_dhtpk(onion_c, friend_num, data, DHTPK_DATA_MIN_LENGTH + nodes_len);
+        num2 = send_dht_dhtpk(onion_c, log, mono_time, dht, c, net, (int)friend_num,
+                              data, (uint16_t)(DHTPK_DATA_MIN_LENGTH + (uint32_t)nodes_len));
     }
 
     if (num1 == -1) {
@@ -1787,50 +1775,43 @@ static int send_dhtpk_announce(Onion_Client *_Nonnull onion_c, uint32_t friend_n
     return num1 + num2;
 }
 
-/** @brief Get the friend_num of a friend.
- *
- * return -1 on failure.
- * return friend number on success.
- */
-int onion_friend_num(const Onion_Client *onion_c, const uint8_t *public_key)
+int onion_friend_num(const Onion_Client *onion_c, const uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE])
 {
-    return bs_list_find(&onion_c->friends_lookup, public_key);
+    return bs_list_find(&onion_c->friends_lookup, public_key, CRYPTO_PUBLIC_KEY_SIZE);
 }
 
-/** @brief Set the size of the friend list to num.
- *
- * @retval -1 if mem_vrealloc fails.
- * @retval 0 if it succeeds.
- */
 static int realloc_onion_friends(Onion_Client *_Nonnull onion_c, uint32_t num)
 {
     if (num <= onion_c->friends_capacity) {
         return 0;
     }
 
-    // Geometric growth: Double the capacity or set to num if starting.
-    uint32_t new_capacity = onion_c->friends_capacity == 0 ? num : onion_c->friends_capacity * 2;
+    uint32_t new_capacity = onion_c->friends_capacity == 0 ? num : onion_c->friends_capacity * 2U;
     if (new_capacity < num) {
         new_capacity = num;
     }
 
-    Onion_Friend *newonion_friends = (Onion_Friend *)mem_vrealloc(onion_c->mem, onion_c->friends, new_capacity, sizeof(Onion_Friend));
+    Onion_Friend *new_friends = (Onion_Friend *)calloc(new_capacity, sizeof(Onion_Friend));
 
-    if (newonion_friends == nullptr) {
+    if (new_friends == nullptr) {
         return -1;
     }
 
-    onion_c->friends = newonion_friends;
-    onion_c->friends_capacity = new_capacity;
+    if (onion_c->friends != nullptr) {
+        const uint32_t copy_n = min_u32(onion_c->num_friends, onion_c->friends_capacity);
+        for (uint32_t i = 0; i < copy_n; ++i) {
+            new_friends[i] = onion_c->friends[i];
+            onion_friend_wipe(&onion_c->friends[i]);
+        }
+    }
+
+    Onion_Friend *old = TOX_TAKE(onion_c->friends);
+    TOX_SET(onion_c->friends, onion_c->friends_capacity, new_friends, new_capacity);
+    free(old);
     return 0;
 }
 
-/** @brief Add a friend who we want to connect to.
- *
- * return -1 on failure.
- * return the friend number on success or if the friend was already added.
- */
-int onion_addfriend(Onion_Client *onion_c, const uint8_t *public_key)
+int onion_addfriend(Onion_Client *onion_c, const Logger *log, const uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE])
 {
     const int num = onion_friend_num(onion_c, public_key);
 
@@ -1840,28 +1821,34 @@ int onion_addfriend(Onion_Client *onion_c, const uint8_t *public_key)
 
     uint32_t index = UINT32_MAX;
 
-    for (uint32_t i = 0; i < onion_c->num_friends; ++i) {
-        if (!onion_c->friends[i].is_valid) {
-            index = i;
-            break;
+    if (onion_c->friends != nullptr) {
+        const uint32_t limit = min_u32(onion_c->num_friends, onion_c->friends_capacity);
+        for (uint32_t i = 0; i < limit; ++i) {
+            if (!onion_c->friends[i].is_valid) {
+                index = i;
+                break;
+            }
         }
     }
 
     if (index == UINT32_MAX) {
-        if (onion_c->num_friends >= INT32_MAX) {
+        if (onion_c->num_friends >= (uint32_t)INT32_MAX) {
             return -1;
         }
 
-        if (realloc_onion_friends(onion_c, onion_c->num_friends + 1) == -1) {
+        if (realloc_onion_friends(onion_c, onion_c->num_friends + 1U) == -1) {
             return -1;
         }
 
         index = onion_c->num_friends;
-        onion_c->friends[onion_c->num_friends] = empty_onion_friend;
+        if (onion_c->friends == nullptr || index >= onion_c->friends_capacity) {
+            return -1;
+        }
+        onion_c->friends[index] = empty_onion_friend;
     }
 
-    if (!bs_list_add(&onion_c->friends_lookup, public_key, CRYPTO_PUBLIC_KEY_SIZE, index)) {
-        LOGGER_ERROR(onion_c->logger, "Failed to add friend to lookup list (index: %u)", index);
+    if (!bs_list_add(&onion_c->friends_lookup, public_key, CRYPTO_PUBLIC_KEY_SIZE, (int)index)) {
+        LOGGER_ERROR(log, "Failed to add friend to lookup list (index: %u)", index);
         return -1;
     }
 
@@ -1869,101 +1856,76 @@ int onion_addfriend(Onion_Client *onion_c, const uint8_t *public_key)
         ++onion_c->num_friends;
     }
 
+    if (onion_c->friends == nullptr || index >= onion_c->friends_capacity) {
+        return -1;
+    }
+
     onion_c->friends[index].is_valid = true;
     memcpy(onion_c->friends[index].real_public_key, public_key, CRYPTO_PUBLIC_KEY_SIZE);
     crypto_new_keypair(onion_c->rng, onion_c->friends[index].temp_public_key,
                        onion_c->friends[index].temp_secret_key);
 
-    return index;
+    return (int)index;
 }
 
-/** @brief Delete a friend.
- *
- * return -1 on failure.
- * return the deleted friend number on success.
- */
-int onion_delfriend(Onion_Client *onion_c, int friend_num)
+int onion_delfriend(Onion_Client *onion_c, const Logger *log, int friend_num)
 {
-    if (friend_num < 0 || (uint32_t)friend_num >= onion_c->num_friends) {
+    if (friend_num < 0 || onion_c->friends == nullptr
+            || (uint32_t)friend_num >= onion_c->num_friends
+            || (uint32_t)friend_num >= onion_c->friends_capacity) {
         return -1;
     }
 
-#if 0
-
-    if (onion_c->friends[friend_num].know_dht_public_key) {
-        dht_delfriend(onion_c->dht, onion_c->friends[friend_num].dht_public_key, 0);
+    if (!bs_list_remove(&onion_c->friends_lookup, onion_c->friends[friend_num].real_public_key,
+                        CRYPTO_PUBLIC_KEY_SIZE, friend_num)) {
+        LOGGER_ERROR(log, "Failed to remove friend from lookup list (index: %d)", friend_num);
     }
 
-#endif /* 0 */
+    onion_friend_wipe(&onion_c->friends[friend_num]);
+    uint32_t i = min_u32(onion_c->num_friends, onion_c->friends_capacity);
 
-    if (!bs_list_remove(&onion_c->friends_lookup, onion_c->friends[friend_num].real_public_key, friend_num)) {
-        LOGGER_ERROR(onion_c->logger, "Failed to remove friend from lookup list (index: %d)", friend_num);
-    }
-
-    crypto_memzero(&onion_c->friends[friend_num], sizeof(Onion_Friend));
-    uint32_t i;
-
-    for (i = onion_c->num_friends; i != 0; --i) {
-        if (onion_c->friends[i - 1].is_valid) {
+    for (; i != 0; --i) {
+        if (onion_c->friends[i - 1U].is_valid) {
             break;
         }
     }
 
     onion_c->num_friends = i;
-
     return friend_num;
 }
 
-/** @brief Set the function for this friend that will be callbacked with object and number
- * when that friend gives us one of the TCP relays they are connected to.
- *
- * object and number will be passed as argument to this function.
- *
- * return -1 on failure.
- * return 0 on success.
- */
-int recv_tcp_relay_handler(Onion_Client *onion_c, int friend_num,
-                           recv_tcp_relay_cb *callback, void *object, int32_t number)
+int onion_set_tcp_relay_number(Onion_Client *onion_c, int friend_num, int32_t number)
 {
-    if (friend_num < 0 || (uint32_t)friend_num >= onion_c->num_friends) {
+    if (friend_num < 0 || onion_c->friends == nullptr
+            || (uint32_t)friend_num >= onion_c->num_friends
+            || (uint32_t)friend_num >= onion_c->friends_capacity) {
         return -1;
     }
 
-    onion_c->friends[friend_num].tcp_relay_node_callback = callback;
-    onion_c->friends[friend_num].tcp_relay_node_callback_object = object;
+    onion_c->friends[friend_num].has_tcp_relay_handler = true;
     onion_c->friends[friend_num].tcp_relay_node_callback_number = number;
     return 0;
 }
 
-/** @brief Set the function for this friend that will be callbacked with object and number
- * when that friend gives us their DHT temporary public key.
- *
- * object and number will be passed as argument to this function.
- *
- * return -1 on failure.
- * return 0 on success.
- */
-int onion_dht_pk_callback(Onion_Client *onion_c, int friend_num,
-                          onion_dht_pk_cb *function, void *object, int32_t number)
+int onion_set_dht_pk_number(Onion_Client *onion_c, int friend_num, int32_t number)
 {
-    if (friend_num < 0 || (uint32_t)friend_num >= onion_c->num_friends) {
+    if (friend_num < 0 || onion_c->friends == nullptr
+            || (uint32_t)friend_num >= onion_c->num_friends
+            || (uint32_t)friend_num >= onion_c->friends_capacity) {
         return -1;
     }
 
-    onion_c->friends[friend_num].dht_pk_callback = function;
-    onion_c->friends[friend_num].dht_pk_callback_object = object;
+    onion_c->friends[friend_num].has_dht_pk_handler = true;
     onion_c->friends[friend_num].dht_pk_callback_number = number;
     return 0;
 }
 
-/** @brief Set a friend's DHT public key.
- *
- * return -1 on failure.
- * return 0 on success.
- */
-int onion_set_friend_dht_pubkey(Onion_Client *onion_c, int friend_num, const uint8_t dht_key[CRYPTO_PUBLIC_KEY_SIZE])
+int onion_set_friend_dht_pubkey(Onion_Client *onion_c, int friend_num,
+                                const uint8_t dht_key[CRYPTO_PUBLIC_KEY_SIZE])
 {
-    if (friend_num < 0 || (uint32_t)friend_num >= onion_c->num_friends) {
+    if (friend_num < 0 || onion_c->friends == nullptr
+            || (uint32_t)friend_num >= onion_c->num_friends
+            || (uint32_t)friend_num >= onion_c->friends_capacity) {
         return -1;
     }
 
@@ -1983,22 +1945,16 @@ int onion_set_friend_dht_pubkey(Onion_Client *onion_c, int friend_num, const uin
     return 0;
 }
 
-/** @brief Copy friends DHT public key into dht_key.
- *
- * return 0 on failure (no key copied).
- * return 1 on success (key copied).
- */
-unsigned int onion_getfriend_dht_pubkey(const Onion_Client *onion_c, int friend_num, uint8_t *dht_key)
+unsigned int onion_getfriend_dht_pubkey(const Onion_Client *onion_c, int friend_num,
+                                        uint8_t dht_key[CRYPTO_PUBLIC_KEY_SIZE])
 {
-    if (friend_num < 0 || (uint32_t)friend_num >= onion_c->num_friends) {
+    if (friend_num < 0 || onion_c->friends == nullptr
+            || (uint32_t)friend_num >= onion_c->num_friends
+            || (uint32_t)friend_num >= onion_c->friends_capacity) {
         return 0;
     }
 
-    if (!onion_c->friends[friend_num].is_valid) {
-        return 0;
-    }
-
-    if (!onion_c->friends[friend_num].know_dht_public_key) {
+    if (!onion_c->friends[friend_num].is_valid || !onion_c->friends[friend_num].know_dht_public_key) {
         return 0;
     }
 
@@ -2006,40 +1962,27 @@ unsigned int onion_getfriend_dht_pubkey(const Onion_Client *onion_c, int friend_
     return 1;
 }
 
-/** @brief Get the ip of friend friendnum and put it in ip_port
- *
- * @retval -1 if public_key does NOT refer to a friend
- * @retval  0 if public_key refers to a friend and we failed to find the friend (yet)
- * @retval  1 if public_key refers to a friend and we found them
- */
-int onion_getfriendip(const Onion_Client *onion_c, int friend_num, IP_Port *ip_port)
+int onion_getfriendip(const Onion_Client *onion_c, const DHT *dht, int friend_num, IP_Port *ip_port)
 {
-    uint8_t dht_public_key[CRYPTO_PUBLIC_KEY_SIZE];
+    uint8_t dht_public_key[CRYPTO_PUBLIC_KEY_SIZE] = {0};
 
     if (onion_getfriend_dht_pubkey(onion_c, friend_num, dht_public_key) == 0) {
         return -1;
     }
 
-    return dht_getfriendip(onion_c->dht, dht_public_key, ip_port);
+    return dht_getfriendip(dht, dht_public_key, ip_port);
 }
 
-/** @brief Set if friend is online or not.
- *
- * NOTE: This function is there and should be used so that we don't send
- * useless packets to the friend if they are online.
- *
- * return -1 on failure.
- * return 0 on success.
- */
 int onion_set_friend_online(Onion_Client *onion_c, int friend_num, bool is_online)
 {
-    if (friend_num < 0 || (uint32_t)friend_num >= onion_c->num_friends) {
+    if (friend_num < 0 || onion_c->friends == nullptr
+            || (uint32_t)friend_num >= onion_c->num_friends
+            || (uint32_t)friend_num >= onion_c->friends_capacity) {
         return -1;
     }
 
     onion_c->friends[friend_num].is_online = is_online;
 
-    /* This should prevent some clock related issues */
     if (!is_online) {
         onion_c->friends[friend_num].last_noreplay = 0;
         onion_c->friends[friend_num].run_count = 0;
@@ -2049,11 +1992,7 @@ int onion_set_friend_online(Onion_Client *onion_c, int friend_num, bool is_onlin
     return 0;
 }
 
-/** @brief Remove nodes that are in the list twice.
- *
- * @return the number of nodes that are left.
- */
-static uint16_t remove_duplicate_nodes(Node_format *_Nonnull nodes, uint16_t num_nodes)
+static uint16_t remove_duplicate_nodes(Node_format *_Nonnull TOX_COUNTED_BY(num_nodes) nodes, uint16_t num_nodes)
 {
     uint16_t num_different = 0;
 
@@ -2073,18 +2012,16 @@ static uint16_t remove_duplicate_nodes(Node_format *_Nonnull nodes, uint16_t num
     return num_different;
 }
 
-static void populate_path_nodes(Onion_Client *_Nonnull onion_c)
+static void populate_path_nodes(Onion_Client *_Nonnull onion_c, const DHT *_Nonnull dht)
 {
-    // Others can find out which random keys we use, and run nodes close to them. So we only take half
-    // of the nodes from there.
-    Node_format nodes[DHT_FAKE_FRIEND_NUMBER * MAX_FRIEND_CLIENTS + DHT_NUM_FAR_NODES];
-    uint16_t num_nodes = randfriends_nodes(onion_c->dht, nodes, DHT_FAKE_FRIEND_NUMBER * MAX_FRIEND_CLIENTS);
-    num_nodes += dht_far_nodes(onion_c->dht, &nodes[num_nodes]);
+    Node_format nodes[DHT_FAKE_FRIEND_NUMBER * MAX_FRIEND_CLIENTS + DHT_NUM_FAR_NODES] = {0};
+    uint16_t num_nodes = randfriends_nodes(dht, nodes, DHT_FAKE_FRIEND_NUMBER * MAX_FRIEND_CLIENTS);
+    if (num_nodes <= DHT_FAKE_FRIEND_NUMBER * MAX_FRIEND_CLIENTS) {
+        num_nodes += dht_far_nodes(dht, &nodes[num_nodes]);
+    }
     num_nodes = remove_duplicate_nodes(nodes, num_nodes);
 
-    // The DHT only knows nodes that are online, so we don't need the old ones. If it has just a few,
-    // keep them. Otherwise, one node could be a whole path.
-    if (num_nodes >= 2 * ONION_PATH_LENGTH) {
+    if (num_nodes >= 2U * ONION_PATH_LENGTH) {
         for (uint16_t i = 0; i < MAX_PATH_NODES; ++i) {
             onion_c->path_nodes[i] = empty_node_format;
         }
@@ -2097,181 +2034,150 @@ static void populate_path_nodes(Onion_Client *_Nonnull onion_c)
     }
 }
 
-/* How often we ping new friends per node */
-#define ANNOUNCE_FRIEND_NEW_INTERVAL 3
+#define ANNOUNCE_FRIEND_NEW_INTERVAL 3U
+#define ANNOUNCE_FRIEND_RUN_COUNT_BEGINNING 5U
+#define ANNOUNCE_POPULATE_TIMEOUT (60U * 10U)
+#define ANNOUNCE_FRIEND_MAX_INTERVAL (60U * 60U)
+#define MAX_RUN_COUNT_EXPONENT 12U
 
-/* How long we consider a friend new based on the value of their run_count */
-#define ANNOUNCE_FRIEND_RUN_COUNT_BEGINNING 5
-
-/* How often we try to re-populate the nodes lists if we don't meet a minimum threshhold of nodes */
-#define ANNOUNCE_POPULATE_TIMEOUT (60 * 10)
-
-/* The max time between lookup requests for a friend per node */
-#define ANNOUNCE_FRIEND_MAX_INTERVAL (60 * 60)
-
-/* Max exponent when calculating the announce request interval */
-#define MAX_RUN_COUNT_EXPONENT 12
-
-/** @brief Tell an offline friend our DHT public key.
- *
- * They need it to connect to us.
- */
-static void do_friend_dht_pk(Onion_Client *_Nonnull onion_c, uint32_t friendnum)
+static void do_friend_dht_pk(Onion_Client *_Nonnull onion_c, const Logger *_Nonnull log,
+                             const Mono_Time *_Nonnull mono_time, const DHT *_Nonnull dht,
+                             Net_Crypto *_Nonnull c, Networking_Core *_Nonnull net,
+                             uint32_t friendnum)
 {
-    Onion_Friend *o_friend = &onion_c->friends[friendnum];
-
-    if (!o_friend->is_valid || o_friend->is_online) {
+    if (onion_c->friends == nullptr || friendnum >= onion_c->num_friends || friendnum >= onion_c->friends_capacity) {
         return;
     }
 
-    const uint64_t tm = mono_time_get(onion_c->mono_time);
-
-    if (mono_time_is_timeout(onion_c->mono_time, o_friend->last_dht_pk_onion_sent, o_friend->dht_pk_onion_interval)
-            && send_dhtpk_announce(onion_c, friendnum, 0) >= 1) {
-        o_friend->last_dht_pk_onion_sent = tm;
-        // It may get lost, so we don't wait long at first.
-        o_friend->dht_pk_onion_interval = min_u32(max_u32(ONION_DHTPK_MIN_SEND_INTERVAL, o_friend->dht_pk_onion_interval * 2),
-                                          ONION_DHTPK_SEND_INTERVAL);
+    if (!onion_c->friends[friendnum].is_valid || onion_c->friends[friendnum].is_online) {
+        return;
     }
 
-    if (mono_time_is_timeout(onion_c->mono_time, o_friend->last_dht_pk_dht_sent, DHT_DHTPK_SEND_INTERVAL)
-            && send_dhtpk_announce(onion_c, friendnum, 1) >= 1) {
-        o_friend->last_dht_pk_dht_sent = tm;
+    const uint64_t tm = mono_time_get(mono_time);
+
+    if (mono_time_is_timeout(mono_time, onion_c->friends[friendnum].last_dht_pk_onion_sent,
+                             onion_c->friends[friendnum].dht_pk_onion_interval)
+            && send_dhtpk_announce(onion_c, log, mono_time, dht, c, net, friendnum, 0) >= 1) {
+        onion_c->friends[friendnum].last_dht_pk_onion_sent = tm;
+        onion_c->friends[friendnum].dht_pk_onion_interval = min_u32(
+                max_u32(ONION_DHTPK_MIN_SEND_INTERVAL, onion_c->friends[friendnum].dht_pk_onion_interval * 2U),
+                ONION_DHTPK_SEND_INTERVAL);
+    }
+
+    if (mono_time_is_timeout(mono_time, onion_c->friends[friendnum].last_dht_pk_dht_sent, DHT_DHTPK_SEND_INTERVAL)
+            && send_dhtpk_announce(onion_c, log, mono_time, dht, c, net, friendnum, 1) >= 1) {
+        onion_c->friends[friendnum].last_dht_pk_dht_sent = tm;
     }
 }
 
-static void do_friend(Onion_Client *_Nonnull onion_c, uint32_t friendnum)
+static void do_friend(Onion_Client *_Nonnull onion_c, const Logger *_Nonnull log,
+                      const Mono_Time *_Nonnull mono_time, const DHT *_Nonnull dht,
+                      Net_Crypto *_Nonnull c, Networking_Core *_Nonnull net,
+                      uint32_t friendnum)
 {
-    if (friendnum >= onion_c->num_friends) {
+    if (onion_c->friends == nullptr || friendnum >= onion_c->num_friends || friendnum >= onion_c->friends_capacity) {
         return;
     }
 
-    Onion_Friend *o_friend = &onion_c->friends[friendnum];
-
-    if (!o_friend->is_valid) {
+    if (!onion_c->friends[friendnum].is_valid || onion_c->friends[friendnum].is_online) {
         return;
     }
 
-    uint32_t interval;
-    const uint64_t tm = mono_time_get(onion_c->mono_time);
-    const bool friend_is_new = o_friend->run_count <= ANNOUNCE_FRIEND_RUN_COUNT_BEGINNING;
+    uint32_t interval = ANNOUNCE_FRIEND_NEW_INTERVAL;
+    const uint64_t tm = mono_time_get(mono_time);
+    const bool friend_is_new = onion_c->friends[friendnum].run_count <= ANNOUNCE_FRIEND_RUN_COUNT_BEGINNING;
 
     if (!friend_is_new) {
-        // how often we ping a node for a friend depends on how many times we've already tried.
-        // the interval increases exponentially, as the longer a friend has been offline, the less
-        // likely the case is that they're online and failed to find us
-        const uint32_t c = 1 << min_u32(MAX_RUN_COUNT_EXPONENT, o_friend->run_count - 2);
-        interval = min_u32(c, ANNOUNCE_FRIEND_MAX_INTERVAL);
-    } else {
-        interval = ANNOUNCE_FRIEND_NEW_INTERVAL;
+        const uint32_t shift = min_u32(MAX_RUN_COUNT_EXPONENT, onion_c->friends[friendnum].run_count - 2U);
+        const uint32_t cnt = UINT32_C(1) << shift;
+        interval = min_u32(cnt, ANNOUNCE_FRIEND_MAX_INTERVAL);
     }
 
-    if (o_friend->is_online) {
-        return;
-    }
+    uint16_t count = 0;
+    const bool announce_now = onion_c->friends[friendnum].gc_data_is_new;
+    onion_c->friends[friendnum].gc_data_is_new = false;
 
-    assert(interval >= ANNOUNCE_FRIEND_NEW_INTERVAL); // an int overflow would be devastating
-
-    uint16_t count = 0;  // number of alive path nodes
-
-    Onion_Node *node_list = o_friend->clients_list;
-
-    // Nodes forget the announcement of a group after a minute. It can't wait for the interval.
-    const bool announce_now = o_friend->gc_data_is_new;
-    o_friend->gc_data_is_new = false;
-
-    for (unsigned i = 0; i < MAX_ONION_CLIENTS; ++i) {
-        if (onion_node_timed_out(&node_list[i], onion_c->mono_time)) {
+    for (uint32_t i = 0; i < MAX_ONION_CLIENTS; ++i) {
+        if (onion_node_timed_out(&onion_c->friends[friendnum].clients_list[i], mono_time)) {
             continue;
         }
 
         ++count;
 
-        // we don't want new nodes to be pinged immediately
-        if (node_list[i].last_pinged == 0) {
-            node_list[i].last_pinged = tm;
+        if (onion_c->friends[friendnum].clients_list[i].last_pinged == 0) {
+            onion_c->friends[friendnum].clients_list[i].last_pinged = tm;
             continue;
         }
 
-        // node hasn't responded in a while so we skip it
-        if (node_list[i].pings_since_last_response >= ONION_NODE_MAX_PINGS) {
+        if (onion_c->friends[friendnum].clients_list[i].pings_since_last_response >= ONION_NODE_MAX_PINGS) {
             continue;
         }
 
-        // space requests out between nodes
         if (!announce_now
-                && !mono_time_is_timeout(onion_c->mono_time, o_friend->time_last_pinged, interval / (MAX_ONION_CLIENTS / 2))) {
+                && !mono_time_is_timeout(mono_time, onion_c->friends[friendnum].time_last_pinged,
+                                         interval / (MAX_ONION_CLIENTS / 2U))) {
             continue;
         }
 
-        if (!announce_now && !mono_time_is_timeout(onion_c->mono_time, node_list[i].last_pinged, interval)) {
+        if (!announce_now
+                && !mono_time_is_timeout(mono_time, onion_c->friends[friendnum].clients_list[i].last_pinged, interval)) {
             continue;
         }
 
-        if (client_send_announce_request(onion_c, friendnum + 1, &node_list[i].ip_port,
-                                         node_list[i].public_key, nullptr, UINT32_MAX) == 0) {
-            node_list[i].last_pinged = tm;
-            o_friend->time_last_pinged = tm;
-            ++node_list[i].pings_since_last_response;
-            ++o_friend->pings;
+        const Onion_Node node_copy = onion_c->friends[friendnum].clients_list[i];
 
-            if (o_friend->pings % (MAX_ONION_CLIENTS / 2) == 0) {
-                ++o_friend->run_count;
+        if (client_send_announce_request(onion_c, log, mono_time, dht, c, net, friendnum + 1U,
+                                         &node_copy.ip_port, node_copy.public_key, nullptr, UINT32_MAX) == 0) {
+            onion_c->friends[friendnum].clients_list[i].last_pinged = tm;
+            onion_c->friends[friendnum].time_last_pinged = tm;
+            ++onion_c->friends[friendnum].clients_list[i].pings_since_last_response;
+            ++onion_c->friends[friendnum].pings;
+
+            if (onion_c->friends[friendnum].pings % (MAX_ONION_CLIENTS / 2U) == 0) {
+                ++onion_c->friends[friendnum].run_count;
             }
         }
     }
 
     if (count == MAX_ONION_CLIENTS) {
         if (!friend_is_new) {
-            o_friend->last_populated = tm;
+            onion_c->friends[friendnum].last_populated = tm;
         }
 
         return;
     }
 
-    // check if path nodes list for this friend needs to be repopulated
-    if (count <= MAX_ONION_CLIENTS / 2
-            || mono_time_is_timeout(onion_c->mono_time, o_friend->last_populated, ANNOUNCE_POPULATE_TIMEOUT)) {
+    if (count <= MAX_ONION_CLIENTS / 2U
+            || mono_time_is_timeout(mono_time, onion_c->friends[friendnum].last_populated, ANNOUNCE_POPULATE_TIMEOUT)) {
         const uint16_t num_nodes = min_u16(onion_c->path_nodes_index, MAX_PATH_NODES);
-        const uint16_t n = min_u16(num_nodes, MAX_PATH_NODES / 4);
+        const uint16_t n = min_u16(num_nodes, MAX_PATH_NODES / 4U);
 
         if (n == 0) {
             return;
         }
 
-        o_friend->last_populated = tm;
+        onion_c->friends[friendnum].last_populated = tm;
 
         for (uint16_t i = 0; i < n; ++i) {
             const uint32_t num = random_range_u32(onion_c->rng, num_nodes);
-            client_send_announce_request(onion_c, friendnum + 1, &onion_c->path_nodes[num].ip_port,
-                                         onion_c->path_nodes[num].public_key, nullptr, UINT32_MAX);
+            const Node_format target = onion_c->path_nodes[num];
+            client_send_announce_request(onion_c, log, mono_time, dht, c, net, friendnum + 1U,
+                                         &target.ip_port, target.public_key, nullptr, UINT32_MAX);
         }
     }
 }
 
-/** Function to call when onion data packet with contents beginning with byte is received. */
-void oniondata_registerhandler(Onion_Client *onion_c, uint8_t byte, oniondata_handler_cb *cb, void *object)
-{
-    onion_c->onion_data_handlers[byte].function = cb;
-    onion_c->onion_data_handlers[byte].object = object;
-}
-
-void onion_group_announce_register(Onion_Client *onion_c, onion_group_announce_cb *func, void *user_data)
-{
-    onion_c->group_announce_response = func;
-    onion_c->group_announce_response_user_data = user_data;
-}
-
-#define ANNOUNCE_INTERVAL_NOT_ANNOUNCED 3
+#define ANNOUNCE_INTERVAL_NOT_ANNOUNCED 3U
 #define ANNOUNCE_INTERVAL_ANNOUNCED ONION_NODE_PING_INTERVAL
+#define TIME_TO_STABLE (ONION_NODE_PING_INTERVAL * 6U)
+#define ANNOUNCE_INTERVAL_STABLE (ONION_NODE_PING_INTERVAL * 8U)
 
-#define TIME_TO_STABLE (ONION_NODE_PING_INTERVAL * 6)
-#define ANNOUNCE_INTERVAL_STABLE (ONION_NODE_PING_INTERVAL * 8)
-
-static bool key_list_contains(const uint8_t *_Nonnull const *_Nonnull keys, uint16_t keys_size, const uint8_t *_Nonnull public_key)
+static bool key_list_contains(const uint8_t keys[_Nonnull MAX_ONION_CLIENTS_ANNOUNCE / 2U][CRYPTO_PUBLIC_KEY_SIZE],
+                              uint32_t keys_size,
+                              const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE])
 {
-    for (uint16_t i = 0; i < keys_size; ++i) {
-        if (memeq(keys[i], CRYPTO_PUBLIC_KEY_SIZE, public_key, CRYPTO_PUBLIC_KEY_SIZE)) {
+    for (uint32_t i = 0; i < keys_size && i < MAX_ONION_CLIENTS_ANNOUNCE / 2U; ++i) {
+        if (pk_equal(keys[i], public_key)) {
             return true;
         }
     }
@@ -2279,8 +2185,8 @@ static bool key_list_contains(const uint8_t *_Nonnull const *_Nonnull keys, uint
     return false;
 }
 
-/** Does path with path_num exist. */
-static bool path_exists(const Mono_Time *_Nonnull mono_time, const Onion_Client_Paths *_Nonnull onion_paths, uint32_t path_num)
+static bool path_exists(const Mono_Time *_Nonnull mono_time, const Onion_Client_Paths *_Nonnull onion_paths,
+                        uint32_t path_num)
 {
     if (path_timed_out(mono_time, onion_paths, path_num)) {
         return false;
@@ -2289,12 +2195,10 @@ static bool path_exists(const Mono_Time *_Nonnull mono_time, const Onion_Client_
     return onion_paths->paths[path_num % NUMBER_ONION_PATHS].path_num == path_num;
 }
 
-/**
- * A node/path is considered "stable" if it has survived for at least TIME_TO_STABLE
- * and the latest packets sent to it are not timing out.
- */
-static bool path_is_stable(const Mono_Time *_Nonnull mono_time, const Onion_Client_Paths *_Nonnull paths, uint32_t pathnum, const Onion_Node *_Nonnull node)
+static bool path_is_stable(const Mono_Time *_Nonnull mono_time, const Onion_Client_Paths *_Nonnull paths,
+                           uint32_t pathnum, const Onion_Node *_Nonnull node)
 {
+    pathnum = pathnum % NUMBER_ONION_PATHS;
     return mono_time_is_timeout(mono_time, node->added_time, TIME_TO_STABLE)
            && !(node->pings_since_last_response > 0
                 && mono_time_is_timeout(mono_time, node->last_pinged, ONION_NODE_TIMEOUT))
@@ -2303,130 +2207,123 @@ static bool path_is_stable(const Mono_Time *_Nonnull mono_time, const Onion_Clie
                 && mono_time_is_timeout(mono_time, paths->last_path_used[pathnum], ONION_PATH_TIMEOUT));
 }
 
-static void do_announce(Onion_Client *_Nonnull onion_c)
+static void do_announce(Onion_Client *_Nonnull onion_c, const Logger *_Nonnull log,
+                        const Mono_Time *_Nonnull mono_time, const DHT *_Nonnull dht,
+                        Net_Crypto *_Nonnull c, Networking_Core *_Nonnull net)
 {
     unsigned int count = 0;
-    Onion_Node *node_list = onion_c->clients_announce_list;
 
-    for (unsigned int i = 0; i < MAX_ONION_CLIENTS_ANNOUNCE; ++i) {
-        if (onion_node_timed_out(&node_list[i], onion_c->mono_time)) {
+    for (uint32_t i = 0; i < MAX_ONION_CLIENTS_ANNOUNCE; ++i) {
+        if (onion_node_timed_out(&onion_c->clients_announce_list[i], mono_time)) {
             continue;
         }
 
         ++count;
 
-        /* Don't announce ourselves the first time this is run to new peers */
-        if (node_list[i].last_pinged == 0) {
-            node_list[i].last_pinged = 1;
+        if (onion_c->clients_announce_list[i].last_pinged == 0) {
+            onion_c->clients_announce_list[i].last_pinged = 1;
             continue;
         }
 
-        if (node_list[i].pings_since_last_response >= ONION_NODE_MAX_PINGS) {
+        if (onion_c->clients_announce_list[i].pings_since_last_response >= ONION_NODE_MAX_PINGS) {
             continue;
         }
 
         unsigned int interval = ANNOUNCE_INTERVAL_NOT_ANNOUNCED;
 
-        if (node_list[i].is_stored != 0
-                && path_exists(onion_c->mono_time, &onion_c->onion_paths_self, node_list[i].path_used)) {
+        if (onion_c->clients_announce_list[i].is_stored != 0
+                && path_exists(mono_time, &onion_c->onion_paths_self, onion_c->clients_announce_list[i].path_used)) {
             interval = ANNOUNCE_INTERVAL_ANNOUNCED;
 
-            const uint32_t pathnum = node_list[i].path_used % NUMBER_ONION_PATHS;
+            const uint32_t pathnum = onion_c->clients_announce_list[i].path_used % NUMBER_ONION_PATHS;
 
-            /* If a node/path is considered "stable", it can be pinged less aggressively. */
-            if (path_is_stable(onion_c->mono_time, &onion_c->onion_paths_self, pathnum, &node_list[i])) {
+            if (path_is_stable(mono_time, &onion_c->onion_paths_self, pathnum, &onion_c->clients_announce_list[i])) {
                 interval = ANNOUNCE_INTERVAL_STABLE;
             }
         }
 
-        if (mono_time_is_timeout(onion_c->mono_time, node_list[i].last_pinged, interval)
-                || mono_time_is_timeout(onion_c->mono_time, onion_c->last_announce, ONION_NODE_PING_INTERVAL)) {
-            uint32_t path_to_use = node_list[i].path_used;
+        if (mono_time_is_timeout(mono_time, onion_c->clients_announce_list[i].last_pinged, interval)
+                || mono_time_is_timeout(mono_time, onion_c->last_announce, ONION_NODE_PING_INTERVAL)) {
+            uint32_t path_to_use = onion_c->clients_announce_list[i].path_used;
 
-            if (node_list[i].pings_since_last_response == ONION_NODE_MAX_PINGS - 1
-                    && mono_time_is_timeout(onion_c->mono_time, node_list[i].added_time, TIME_TO_STABLE)) {
-                /* Last chance for a long-lived node - try a random path */
+            if (onion_c->clients_announce_list[i].pings_since_last_response == ONION_NODE_MAX_PINGS - 1U
+                    && mono_time_is_timeout(mono_time, onion_c->clients_announce_list[i].added_time, TIME_TO_STABLE)) {
                 path_to_use = UINT32_MAX;
             }
 
-            if (client_send_announce_request(onion_c, 0, &node_list[i].ip_port, node_list[i].public_key,
-                                             node_list[i].ping_id, path_to_use) == 0) {
-                node_list[i].last_pinged = mono_time_get(onion_c->mono_time);
-                ++node_list[i].pings_since_last_response;
-                onion_c->last_announce = mono_time_get(onion_c->mono_time);
+            const Onion_Node node_copy = onion_c->clients_announce_list[i];
+
+            if (client_send_announce_request(onion_c, log, mono_time, dht, c, net, 0,
+                                             &node_copy.ip_port, node_copy.public_key,
+                                             node_copy.ping_id, path_to_use) == 0) {
+                onion_c->clients_announce_list[i].last_pinged = mono_time_get(mono_time);
+                ++onion_c->clients_announce_list[i].pings_since_last_response;
+                onion_c->last_announce = mono_time_get(mono_time);
             }
         }
     }
 
     if (count == MAX_ONION_CLIENTS_ANNOUNCE) {
-        onion_c->last_populated = mono_time_get(onion_c->mono_time);
+        onion_c->last_populated = mono_time_get(mono_time);
         return;
     }
 
-    // check if list needs to be re-populated
-    if (count <= MAX_ONION_CLIENTS_ANNOUNCE / 2
-            || mono_time_is_timeout(onion_c->mono_time, onion_c->last_populated, ANNOUNCE_POPULATE_TIMEOUT)) {
-        onion_c->last_populated = mono_time_get(onion_c->mono_time);
+    if (count <= MAX_ONION_CLIENTS_ANNOUNCE / 2U
+            || mono_time_is_timeout(mono_time, onion_c->last_populated, ANNOUNCE_POPULATE_TIMEOUT)) {
+        onion_c->last_populated = mono_time_get(mono_time);
 
-        uint16_t num_nodes;
-        const Node_format *path_nodes = choose_path_nodes(onion_c, 1, &num_nodes);
+        uint16_t num_nodes = 0;
+        bool is_bs = false;
+        (void)choose_path_nodes(onion_c, mono_time, 1, &num_nodes, &is_bs);
 
         if (num_nodes == 0) {
             return;
         }
 
-        // Don't send announces to the same node twice. If we don't have many nodes,
-        // the random selection below may have overlaps. This ensures that we deduplicate
-        // nodes before sending packets to save some bandwidth.
-        //
-        // TODO(iphydf): Figure out why on esp32, this is necessary for the onion
-        // connection to succeed. This is an optimisation and shouldn't be necessary.
-        const uint8_t *targets[MAX_ONION_CLIENTS_ANNOUNCE / 2];
-        unsigned int targets_count = 0;
+        uint8_t targets[MAX_ONION_CLIENTS_ANNOUNCE / 2U][CRYPTO_PUBLIC_KEY_SIZE] = {0};
+        uint32_t targets_count = 0;
 
-        for (unsigned int i = 0; i < MAX_ONION_CLIENTS_ANNOUNCE / 2; ++i) {
+        for (uint32_t i = 0; i < MAX_ONION_CLIENTS_ANNOUNCE / 2U; ++i) {
             const uint32_t num = random_range_u32(onion_c->rng, num_nodes);
-            const Node_format *target = &path_nodes[num];
+            const Node_format target = is_bs ? onion_c->path_nodes_bs[num] : onion_c->path_nodes[num];
 
-            if (!key_list_contains(targets, targets_count, target->public_key)) {
-                client_send_announce_request(onion_c, 0, &target->ip_port, target->public_key, nullptr, UINT32_MAX);
+            if (!key_list_contains(targets, targets_count, target.public_key)) {
+                client_send_announce_request(onion_c, log, mono_time, dht, c, net, 0,
+                                             &target.ip_port, target.public_key, nullptr, UINT32_MAX);
 
-                targets[targets_count] = target->public_key;
+                memcpy(targets[targets_count], target.public_key, CRYPTO_PUBLIC_KEY_SIZE);
                 ++targets_count;
-                assert(targets_count <= MAX_ONION_CLIENTS_ANNOUNCE / 2);
             } else {
-                Ip_Ntoa ip_str;
-                LOGGER_TRACE(onion_c->logger, "not sending repeated announce request to %s:%d",
-                             net_ip_ntoa(&target->ip_port.ip, &ip_str), net_ntohs(target->ip_port.port));
+                char ip_str[IP_NTOA_LEN] = {0};
+                net_ip_ntoa(&target.ip_port.ip, ip_str, nullptr);
+                const uint16_t port = net_ntohs(target.ip_port.port);
+                LOGGER_TRACE(log, "not sending repeated announce request to %s:%u", ip_str, (unsigned int)port);
             }
         }
     }
 }
 
-/**
- * @retval false if we are not connected to the network.
- * @retval true if we are.
- */
-static bool onion_isconnected(Onion_Client *_Nonnull onion_c)
+static bool onion_isconnected(Onion_Client *_Nonnull onion_c, const Logger *_Nonnull log,
+                              const Mono_Time *_Nonnull mono_time)
 {
     unsigned int live = 0;
     unsigned int announced = 0;
 
-    if (mono_time_is_timeout(onion_c->mono_time, onion_c->last_packet_recv, ONION_OFFLINE_TIMEOUT)) {
-        LOGGER_TRACE(onion_c->logger, "onion is NOT connected: last packet received at %llu (timeout=%u)",
+    if (mono_time_is_timeout(mono_time, onion_c->last_packet_recv, ONION_OFFLINE_TIMEOUT)) {
+        LOGGER_TRACE(log, "onion is NOT connected: last packet received at %llu (timeout=%u)",
                      (unsigned long long)onion_c->last_packet_recv, (unsigned int)ONION_OFFLINE_TIMEOUT);
         onion_c->last_populated = 0;
         return false;
     }
 
     if (onion_c->path_nodes_index == 0) {
-        LOGGER_TRACE(onion_c->logger, "onion is NOT connected: no path nodes available");
+        LOGGER_TRACE(log, "onion is NOT connected: no path nodes available");
         onion_c->last_populated = 0;
         return false;
     }
 
-    for (unsigned int i = 0; i < MAX_ONION_CLIENTS_ANNOUNCE; ++i) {
-        if (!onion_node_timed_out(&onion_c->clients_announce_list[i], onion_c->mono_time)) {
+    for (uint32_t i = 0; i < MAX_ONION_CLIENTS_ANNOUNCE; ++i) {
+        if (!onion_node_timed_out(&onion_c->clients_announce_list[i], mono_time)) {
             ++live;
 
             if (onion_c->clients_announce_list[i].is_stored != 0) {
@@ -2441,11 +2338,9 @@ static bool onion_isconnected(Onion_Client *_Nonnull onion_c)
         pnodes = MAX_ONION_CLIENTS_ANNOUNCE;
     }
 
-    /* Consider ourselves online if we are announced to half or more nodes
-     * we are connected to */
     if (live != 0 && announced != 0) {
-        if ((live / 2) <= announced && (pnodes / 2) <= live) {
-            LOGGER_TRACE(onion_c->logger, "onion is connected: %u live nodes, %u announced, %d path nodes",
+        if ((live / 2U) <= announced && (pnodes / 2U) <= live) {
+            LOGGER_TRACE(log, "onion is connected: %u live nodes, %u announced, %d path nodes",
                          live, announced, (int)pnodes);
             return true;
         }
@@ -2453,24 +2348,27 @@ static bool onion_isconnected(Onion_Client *_Nonnull onion_c)
 
     onion_c->last_populated = 0;
 
-    LOGGER_TRACE(onion_c->logger, "onion is NOT connected: %u live nodes, %u announced, %d path nodes",
+    LOGGER_TRACE(log, "onion is NOT connected: %u live nodes, %u announced, %d path nodes",
                  live, announced, (int)pnodes);
     return false;
 }
 
 static void reset_friend_run_counts(Onion_Client *_Nonnull onion_c)
 {
-    for (uint32_t i = 0; i < onion_c->num_friends; ++i) {
-        Onion_Friend *o_friend = &onion_c->friends[i];
+    if (onion_c->friends == nullptr) {
+        return;
+    }
 
-        if (o_friend->is_valid) {
-            o_friend->run_count = 0;
+    const uint32_t limit = min_u32(onion_c->num_friends, onion_c->friends_capacity);
+    for (uint32_t i = 0; i < limit; ++i) {
+        if (onion_c->friends[i].is_valid) {
+            onion_c->friends[i].run_count = 0;
         }
     }
 }
 
-#define ONION_CONNECTION_SECONDS 3
-#define ONION_CONNECTED_TIMEOUT 10
+#define ONION_CONNECTION_SECONDS 3U
+#define ONION_CONNECTED_TIMEOUT 10U
 
 Onion_Connection_Status onion_connection_status(const Onion_Client *onion_c)
 {
@@ -2485,31 +2383,31 @@ Onion_Connection_Status onion_connection_status(const Onion_Client *onion_c)
     return ONION_CONNECTION_STATUS_NONE;
 }
 
-/** @brief Search for the next friends, but don't send too much at once. */
-static void do_friend_searches(Onion_Client *_Nonnull onion_c)
+static void do_friend_searches(Onion_Client *_Nonnull onion_c, const Logger *_Nonnull log,
+                               const Mono_Time *_Nonnull mono_time, const DHT *_Nonnull dht,
+                               Net_Crypto *_Nonnull c, Networking_Core *_Nonnull net)
 {
-    const uint64_t now = mono_time_get_ms(onion_c->mono_time);
+    const uint64_t now = mono_time_get_ms(mono_time);
 
-    // We may have fewer friends now than at the start of the round.
     onion_c->friends_left = min_u32(onion_c->friends_left, onion_c->num_friends);
 
     while (onion_c->friends_left > 0 && onion_c->next_request_time <= now) {
-        do_friend(onion_c, onion_c->num_friends - onion_c->friends_left);
+        do_friend(onion_c, log, mono_time, dht, c, net, onion_c->num_friends - onion_c->friends_left);
         --onion_c->friends_left;
     }
 
-    // Don't save up the time that we didn't need.
     onion_c->next_request_time = max_u64(onion_c->next_request_time, now);
 }
 
-void do_onion_client(Onion_Client *onion_c)
+void do_onion_client(Onion_Client *onion_c, const Logger *log, const Mono_Time *mono_time,
+                     const DHT *dht, Net_Crypto *c, Networking_Core *net)
 {
-    if (onion_c->last_run == mono_time_get(onion_c->mono_time)) {
-        do_friend_searches(onion_c);
+    if (onion_c->last_run == mono_time_get(mono_time)) {
+        do_friend_searches(onion_c, log, mono_time, dht, c, net);
         return;
     }
 
-    const bool only_lan = onion_only_lan(onion_c);
+    const bool only_lan = onion_only_lan(log, dht, c);
 
     if (onion_c->only_lan && !only_lan) {
         remove_lan_path_nodes(onion_c);
@@ -2517,19 +2415,19 @@ void do_onion_client(Onion_Client *onion_c)
 
     onion_c->only_lan = only_lan;
 
-    if (mono_time_is_timeout(onion_c->mono_time, onion_c->first_run, ONION_CONNECTION_SECONDS)) {
-        populate_path_nodes(onion_c);
-        do_announce(onion_c);
+    if (mono_time_is_timeout(mono_time, onion_c->first_run, ONION_CONNECTION_SECONDS)) {
+        populate_path_nodes(onion_c, dht);
+        do_announce(onion_c, log, mono_time, dht, c, net);
     }
 
-    if (onion_isconnected(onion_c)) {
-        if (mono_time_is_timeout(onion_c->mono_time, onion_c->last_time_connected, ONION_CONNECTED_TIMEOUT)) {
+    if (onion_isconnected(onion_c, log, mono_time)) {
+        if (mono_time_is_timeout(mono_time, onion_c->last_time_connected, ONION_CONNECTED_TIMEOUT)) {
             reset_friend_run_counts(onion_c);
         }
 
-        onion_c->last_time_connected = mono_time_get(onion_c->mono_time);
+        onion_c->last_time_connected = mono_time_get(mono_time);
 
-        if (onion_c->onion_connected < ONION_CONNECTION_SECONDS * 2) {
+        if (onion_c->onion_connected < ONION_CONNECTION_SECONDS * 2U) {
             ++onion_c->onion_connected;
         }
     } else {
@@ -2538,16 +2436,18 @@ void do_onion_client(Onion_Client *onion_c)
         }
     }
 
-    onion_c->udp_connected = onion_uses_udp(onion_c);
+    onion_c->udp_connected = onion_uses_udp(onion_c, dht);
 
-    if (mono_time_is_timeout(onion_c->mono_time, onion_c->first_run, ONION_CONNECTION_SECONDS * 2)) {
-        // With only LAN nodes we have UDP, but still need TCP to reach the rest of the network.
-        set_tcp_onion_status(nc_get_tcp_c(onion_c->c), !dht_non_lan_connected(onion_c->dht));
+    if (mono_time_is_timeout(mono_time, onion_c->first_run, ONION_CONNECTION_SECONDS * 2U)) {
+        TCP_Connections *tcp_c = nc_get_tcp_c(c);
+        if (tcp_c != nullptr) {
+            set_tcp_onion_status(tcp_c, !dht_non_lan_connected(dht));
+        }
     }
 
-    if (onion_paths_work(onion_c)) {
+    if (onion_paths_work(onion_c, mono_time)) {
         for (uint32_t i = 0; i < onion_c->num_friends; ++i) {
-            do_friend_dht_pk(onion_c, i);
+            do_friend_dht_pk(onion_c, log, mono_time, dht, c, net, i);
         }
 
         if (onion_c->friends_left == 0) {
@@ -2555,80 +2455,74 @@ void do_onion_client(Onion_Client *onion_c)
         }
     }
 
-    do_friend_searches(onion_c);
+    do_friend_searches(onion_c, log, mono_time, dht, c, net);
 
     if (onion_c->last_run == 0) {
-        onion_c->first_run = mono_time_get(onion_c->mono_time);
+        onion_c->first_run = mono_time_get(mono_time);
     }
 
-    if (!dht_isconnected(onion_c->dht) && tcp_connected_relays_count(nc_get_tcp_c(onion_c->c)) == 0) {
-        onion_c->last_time_alone = mono_time_get(onion_c->mono_time);
+    const TCP_Connections *tcp_c_const = nc_get_tcp_c_const(c);
+    const uint32_t connected_relays = tcp_c_const != nullptr ? tcp_connected_relays_count(tcp_c_const) : 0;
+    if (!dht_isconnected(dht) && connected_relays == 0) {
+        onion_c->last_time_alone = mono_time_get(mono_time);
     }
 
-    onion_c->last_run = mono_time_get(onion_c->mono_time);
+    onion_c->last_run = mono_time_get(mono_time);
 }
 
-Onion_Client *new_onion_client(const Logger *logger, const Memory *mem, const Random *rng, const Mono_Time *mono_time, Net_Crypto *c,
-                               DHT *dht, Networking_Core *net)
+Onion_Client *TOX_OWNED _Nullable new_onion_client(
+    const Memory *TOX_STATIC mem, const Random *TOX_STATIC rng)
 {
-    if (c == nullptr) {
-        return nullptr;
-    }
-
-    Onion_Client *onion_c = (Onion_Client *)mem_alloc(mem, sizeof(Onion_Client));
+    Onion_Client *onion_c = (Onion_Client *)calloc(1, sizeof(Onion_Client));
 
     if (onion_c == nullptr) {
         return nullptr;
     }
 
-    Ping_Array *const temp_ping_array = ping_array_new(mem, ANNOUNCE_ARRAY_SIZE, ANNOUNCE_TIMEOUT);
+    onion_c->announce_ping_array = ping_array_new(mem, ANNOUNCE_ARRAY_SIZE, ANNOUNCE_TIMEOUT);
 
-    if (temp_ping_array == nullptr) {
-        mem_delete(mem, onion_c);
+    if (onion_c->announce_ping_array == nullptr) {
+        kill_onion_client(onion_c);
         return nullptr;
     }
-    onion_c->announce_ping_array = temp_ping_array;
 
-    onion_c->mono_time = mono_time;
-    onion_c->logger = logger;
     onion_c->rng = rng;
     onion_c->mem = mem;
-    onion_c->dht = dht;
-    onion_c->net = net;
-    onion_c->c = c;
-    bs_list_init(&onion_c->friends_lookup, mem, CRYPTO_PUBLIC_KEY_SIZE, 0, memcmp);
+    bs_list_init(&onion_c->friends_lookup, mem, CRYPTO_PUBLIC_KEY_SIZE, 0, pk_bs_cmp);
 
     new_symmetric_key(rng, onion_c->secret_symmetric_key);
     crypto_new_keypair(rng, onion_c->temp_public_key, onion_c->temp_secret_key);
-    networking_registerhandler(onion_c->net, NET_PACKET_ANNOUNCE_RESPONSE, &handle_announce_response, onion_c);
-    networking_registerhandler(onion_c->net, NET_PACKET_ANNOUNCE_RESPONSE_OLD, &handle_announce_response_old, onion_c);
-    networking_registerhandler(onion_c->net, NET_PACKET_ONION_DATA_RESPONSE, &handle_data_response, onion_c);
-    oniondata_registerhandler(onion_c, ONION_DATA_DHTPK, &handle_dhtpk_announce, onion_c);
-    cryptopacket_registerhandler(onion_c->dht, CRYPTO_PACKET_DHTPK, &handle_dht_dhtpk, onion_c);
-    set_onion_packet_tcp_connection_callback(nc_get_tcp_c(onion_c->c), &handle_tcp_onion, onion_c);
 
     return onion_c;
 }
 
-void kill_onion_client(Onion_Client *onion_c)
+void kill_onion_client(Onion_Client *TOX_OWNED _Nullable onion_c)
 {
     if (onion_c == nullptr) {
         return;
     }
 
-    const Memory *mem = onion_c->mem;
+    crypto_memzero(onion_c->secret_symmetric_key, sizeof(onion_c->secret_symmetric_key));
+    crypto_memzero(onion_c->temp_secret_key, sizeof(onion_c->temp_secret_key));
 
-    ping_array_kill(onion_c->announce_ping_array);
-    mem_delete(mem, onion_c->friends);
+    const uint32_t cap = onion_c->friends_capacity;
+    Onion_Friend *friends = TOX_TAKE(onion_c->friends);
+    TOX_SET(onion_c->friends, onion_c->friends_capacity, nullptr, 0);
+    if (friends != nullptr) {
+        for (uint32_t i = 0; i < cap; ++i) {
+            onion_friend_wipe(&friends[i]);
+        }
+        free(friends);
+    }
+
+    ping_array_kill(TOX_TAKE(onion_c->announce_ping_array));
     bs_list_free(&onion_c->friends_lookup);
-    networking_registerhandler(onion_c->net, NET_PACKET_ANNOUNCE_RESPONSE, nullptr, nullptr);
-    networking_registerhandler(onion_c->net, NET_PACKET_ANNOUNCE_RESPONSE_OLD, nullptr, nullptr);
-    networking_registerhandler(onion_c->net, NET_PACKET_ONION_DATA_RESPONSE, nullptr, nullptr);
-    oniondata_registerhandler(onion_c, ONION_DATA_DHTPK, nullptr, nullptr);
-    cryptopacket_registerhandler(onion_c->dht, CRYPTO_PACKET_DHTPK, nullptr, nullptr);
-    set_onion_packet_tcp_connection_callback(nc_get_tcp_c(onion_c->c), nullptr, nullptr);
-    crypto_memzero(onion_c, sizeof(Onion_Client));
-    mem_delete(mem, onion_c);
+
+    Onion_Client_Event *evs = TOX_TAKE(onion_c->events);
+    TOX_SET(onion_c->events, onion_c->events_cap, nullptr, 0);
+    free(evs);
+
+    free(onion_c);
 }
 
 uint64_t onion_testonly_get_last_packet_recv(const Onion_Client *onion_c)
@@ -2636,12 +2530,14 @@ uint64_t onion_testonly_get_last_packet_recv(const Onion_Client *onion_c)
     return onion_c->last_packet_recv;
 }
 
-void onion_testonly_get_temp_public_key(const Onion_Client *onion_c, uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE])
+void onion_testonly_get_temp_public_key(const Onion_Client *onion_c,
+                                        uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE])
 {
     memcpy(public_key, onion_c->temp_public_key, CRYPTO_PUBLIC_KEY_SIZE);
 }
 
-void onion_testonly_get_secret_symmetric_key(const Onion_Client *onion_c, uint8_t secret_key[CRYPTO_SYMMETRIC_KEY_SIZE])
+void onion_testonly_get_secret_symmetric_key(const Onion_Client *onion_c,
+        uint8_t secret_key[CRYPTO_SYMMETRIC_KEY_SIZE])
 {
     memcpy(secret_key, onion_c->secret_symmetric_key, CRYPTO_SYMMETRIC_KEY_SIZE);
 }

@@ -5,6 +5,7 @@
 #include "events_alloc.h"
 
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../attributes.h"
@@ -12,6 +13,7 @@
 #include "../bin_unpack.h"
 #include "../ccompat.h"
 #include "../mem.h"
+#include "../os_memory.h"
 #include "../tox.h"
 #include "../tox_event.h"
 #include "../tox_event_struct.h"
@@ -54,11 +56,9 @@ const uint8_t *tox_event_conference_peer_list_changed_get_conference_id(const To
 
 static void tox_event_conference_peer_list_changed_construct(Tox_Event_Conference_Peer_List_Changed *_Nonnull conference_peer_list_changed)
 {
-    *conference_peer_list_changed = (Tox_Event_Conference_Peer_List_Changed) {
-        0
-    };
+    (void)conference_peer_list_changed;
 }
-static void tox_event_conference_peer_list_changed_destruct(Tox_Event_Conference_Peer_List_Changed *_Nonnull conference_peer_list_changed, const Memory *_Nonnull mem)
+static void tox_event_conference_peer_list_changed_destruct(Tox_Event_Conference_Peer_List_Changed *TOX_EMPTIES _Nonnull conference_peer_list_changed, const Memory *_Nonnull mem)
 {
     return;
 }
@@ -93,10 +93,10 @@ const Tox_Event_Conference_Peer_List_Changed *tox_event_get_conference_peer_list
     return event->type == TOX_EVENT_TYPE_CONFERENCE_PEER_LIST_CHANGED ? event->data.conference_peer_list_changed : nullptr;
 }
 
-Tox_Event_Conference_Peer_List_Changed *tox_event_conference_peer_list_changed_new(const Memory *mem)
+Tox_Event_Conference_Peer_List_Changed *TOX_OWNED _Nullable tox_event_conference_peer_list_changed_new(const Memory *mem)
 {
     Tox_Event_Conference_Peer_List_Changed *const conference_peer_list_changed =
-        (Tox_Event_Conference_Peer_List_Changed *)mem_alloc(mem, sizeof(Tox_Event_Conference_Peer_List_Changed));
+        (Tox_Event_Conference_Peer_List_Changed *)calloc(1, sizeof(Tox_Event_Conference_Peer_List_Changed));
 
     if (conference_peer_list_changed == nullptr) {
         return nullptr;
@@ -106,48 +106,46 @@ Tox_Event_Conference_Peer_List_Changed *tox_event_conference_peer_list_changed_n
     return conference_peer_list_changed;
 }
 
-void tox_event_conference_peer_list_changed_free(Tox_Event_Conference_Peer_List_Changed *conference_peer_list_changed, const Memory *mem)
+void tox_event_conference_peer_list_changed_free(Tox_Event_Conference_Peer_List_Changed *TOX_OWNED _Nullable conference_peer_list_changed, const Memory *mem)
 {
+    (void)mem;
     if (conference_peer_list_changed != nullptr) {
         tox_event_conference_peer_list_changed_destruct(conference_peer_list_changed, mem);
+        free(conference_peer_list_changed);
     }
-    mem_delete(mem, conference_peer_list_changed);
 }
 
-static void tox_events_add_conference_peer_list_changed(Tox_Events_State *_Nonnull state, Tox_Event_Conference_Peer_List_Changed *_Nonnull conference_peer_list_changed)
+static void tox_events_add_conference_peer_list_changed(Tox_Events_State *_Nonnull state, Tox_Event_Conference_Peer_List_Changed *TOX_OWNED _Nonnull conference_peer_list_changed)
 {
+    const Memory *mem = os_memory();
     if (state->events == nullptr) {
-        tox_event_conference_peer_list_changed_free(conference_peer_list_changed, state->mem);
+        tox_event_conference_peer_list_changed_free(conference_peer_list_changed, mem);
         return;
     }
 
-    Tox_Event event;
+    Tox_Event event = {0};
     event.type = TOX_EVENT_TYPE_CONFERENCE_PEER_LIST_CHANGED;
     event.data.conference_peer_list_changed = conference_peer_list_changed;
 
     if (!tox_events_add(state->events, &event)) {
-        tox_event_conference_peer_list_changed_free(conference_peer_list_changed, state->mem);
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
     }
 }
 
-bool tox_event_conference_peer_list_changed_unpack(
-    Tox_Event_Conference_Peer_List_Changed **event, Bin_Unpack *bu, const Memory *mem)
+Tox_Event_Conference_Peer_List_Changed *TOX_OWNED _Nullable tox_event_conference_peer_list_changed_unpack(Bin_Unpack *bu, const Memory *mem)
 {
-    assert(event != nullptr);
-    Tox_Event_Conference_Peer_List_Changed *const unpacked = tox_event_conference_peer_list_changed_new(mem);
+    Tox_Event_Conference_Peer_List_Changed *TOX_SINGLE const unpacked = tox_event_conference_peer_list_changed_new(mem);
 
     if (unpacked == nullptr) {
-        return false;
+        return nullptr;
     }
 
     if (!tox_event_conference_peer_list_changed_unpack_into(unpacked, bu)) {
         tox_event_conference_peer_list_changed_free(unpacked, mem);
-        return false;
+        return nullptr;
     }
 
-    *event = unpacked;
-    return true;
+    return unpacked;
 }
 
 /*****************************************************
@@ -161,7 +159,7 @@ void tox_events_handle_conference_peer_list_changed(
     const uint8_t conference_id[_Nonnull TOX_CONFERENCE_ID_SIZE],
     Tox_Events_State *state)
 {
-    Tox_Event_Conference_Peer_List_Changed *conference_peer_list_changed = tox_event_conference_peer_list_changed_new(state->mem);
+    Tox_Event_Conference_Peer_List_Changed *TOX_SINGLE conference_peer_list_changed = tox_event_conference_peer_list_changed_new(os_memory());
 
     if (conference_peer_list_changed == nullptr) {
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;

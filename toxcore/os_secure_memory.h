@@ -18,7 +18,7 @@ extern "C" {
  * by guard pages, and zeroed when freed. Every allocation uses at least 4
  * pages. Reallocation is not supported.
  */
-const Memory *_Nonnull os_secure_memory(void);
+const Memory *TOX_STATIC _Nonnull os_secure_memory(void);
 
 #ifdef __cplusplus
 } /* extern "C" */

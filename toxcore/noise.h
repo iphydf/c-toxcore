@@ -64,8 +64,8 @@ typedef struct Noise_Handshake {
  * @param chaining_key 64-byte Noise chaining key used as HKDF salt.
  * @return false on invalid arguments, true on success.
  */
-bool noise_hkdf(uint8_t *_Nonnull output1, size_t first_len, uint8_t *_Nonnull output2,
-                size_t second_len, const uint8_t *_Nullable data,
+bool noise_hkdf(uint8_t *_Nonnull TOX_COUNTED_BY(first_len) output1, size_t first_len, uint8_t *_Nonnull TOX_COUNTED_BY(second_len) output2,
+                size_t second_len, const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(data_len) data,
                 size_t data_len, const uint8_t chaining_key[_Nonnull CRYPTO_NOISE_BLAKE2B_HASH_SIZE]);
 
 /**
@@ -96,7 +96,7 @@ int32_t noise_mix_key(uint8_t chaining_key[_Nonnull CRYPTO_NOISE_BLAKE2B_HASH_SI
  * @param data to add to hash
  * @param data_len length of data to hash
  */
-void noise_mix_hash(uint8_t hash[_Nonnull CRYPTO_NOISE_BLAKE2B_HASH_SIZE], const uint8_t *_Nullable data, size_t data_len);
+void noise_mix_hash(uint8_t hash[_Nonnull CRYPTO_NOISE_BLAKE2B_HASH_SIZE], const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(data_len) data, size_t data_len);
 
 /**
  * @brief Noise EncryptAndHash(plaintext): Sets ciphertext = EncryptWithAd(h,
@@ -113,7 +113,7 @@ void noise_mix_hash(uint8_t hash[_Nonnull CRYPTO_NOISE_BLAKE2B_HASH_SIZE], const
  * @retval -1 on encryption failure.
  * @retval 0 on success.
  */
-int noise_encrypt_and_hash(uint8_t *_Nonnull ciphertext, const uint8_t *_Nonnull plaintext,
+int noise_encrypt_and_hash(uint8_t *_Nonnull TOX_COUNTED_BY(plain_length + CRYPTO_MAC_SIZE) ciphertext, const uint8_t *_Nonnull TOX_COUNTED_BY(plain_length) plaintext,
                            size_t plain_length, uint8_t shared_key[_Nonnull CRYPTO_SHARED_KEY_SIZE],
                            uint8_t hash[_Nonnull CRYPTO_NOISE_BLAKE2B_HASH_SIZE]);
 
@@ -129,7 +129,7 @@ int noise_encrypt_and_hash(uint8_t *_Nonnull ciphertext, const uint8_t *_Nonnull
  * @param shared_key used for AEAD decryption
  * @param hash stores hash value, used as associated data in AEAD
  */
-int noise_decrypt_and_hash(uint8_t *_Nonnull plaintext, const uint8_t *_Nonnull ciphertext,
+int noise_decrypt_and_hash(uint8_t *_Nonnull TOX_COUNTED_BY(encrypted_length - CRYPTO_MAC_SIZE) plaintext, const uint8_t *_Nonnull TOX_COUNTED_BY(encrypted_length) ciphertext,
                            size_t encrypted_length, uint8_t shared_key[_Nonnull CRYPTO_SHARED_KEY_SIZE],
                            uint8_t hash[_Nonnull CRYPTO_NOISE_BLAKE2B_HASH_SIZE]);
 
@@ -158,7 +158,7 @@ int noise_decrypt_and_hash(uint8_t *_Nonnull plaintext, const uint8_t *_Nonnull 
 int noise_handshake_init(Noise_Handshake *_Nonnull noise_handshake,
                          const uint8_t self_id_public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE],
                          const uint8_t peer_id_public_key[_Nullable CRYPTO_PUBLIC_KEY_SIZE], bool initiator,
-                         const uint8_t *_Nullable prologue, size_t prologue_length);
+                         const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(prologue_length) prologue, size_t prologue_length);
 
 #ifdef __cplusplus
 } /* extern "C" */

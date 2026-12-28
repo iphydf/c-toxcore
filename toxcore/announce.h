@@ -18,53 +18,70 @@
 #include "network.h"
 #include "rng.h"
 
-#define MAX_ANNOUNCEMENT_SIZE 512
+#define MAX_ANNOUNCEMENT_SIZE 512U
 
-typedef void announce_on_retrieve_cb(void *_Nullable object, const uint8_t *_Nullable data, uint16_t length);
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 uint8_t announce_response_of_request_type(uint8_t request_type);
 
 typedef struct Announcements Announcements;
 
-Announcements *_Nullable new_announcements(
-    const Logger *_Nonnull log, const Memory *_Nonnull mem, const Memory *_Nonnull secure_mem, const Random *_Nonnull rng,
-    const Mono_Time *_Nonnull mono_time, Forwarding *_Nonnull forwarding, DHT *_Nonnull dht, Networking_Core *_Nonnull net);
+Announcements *TOX_OWNED _Nullable new_announcements(
+    const Logger *_Nonnull log, const Memory *TOX_STATIC _Nonnull mem, const Memory *_Nonnull secure_mem,
+    const Random *TOX_STATIC _Nonnull rng, const Mono_Time *_Nonnull mono_time, const DHT *_Nonnull dht);
 
 /**
- * @brief If data is stored, run `on_retrieve_callback` on it.
+ * @brief If data is stored for `data_public_key`, copy it into `out_data` (if non-null)
+ * and set `*out_length` (if non-null).
  *
  * @return true if data is stored, false otherwise.
  */
-bool announce_on_stored(const Announcements *_Nonnull announce, const uint8_t data_public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE],
-                        announce_on_retrieve_cb *_Nullable on_retrieve_callback, void *_Nullable object);
+bool announce_get_stored_data(const Announcements *_Nonnull announce, const Mono_Time *_Nonnull mono_time,
+                              const uint8_t data_public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE],
+                              uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(MAX_ANNOUNCEMENT_SIZE) out_data,
+                              uint16_t *_Nullable out_length);
+
 void announce_set_synch_offset(Announcements *_Nonnull announce, int32_t synch_offset);
 
-void kill_announcements(Announcements *_Nullable announce);
+void announce_handle_forwarded_request(
+    Announcements *_Nonnull announce, const Logger *_Nonnull log, const Mono_Time *_Nonnull mono_time,
+    DHT *_Nonnull dht, Networking_Core *_Nonnull net, const IP_Port *_Nonnull forwarder,
+    const uint8_t *_Nonnull TOX_COUNTED_BY(sendback_length) sendback, uint16_t sendback_length,
+    const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length);
+
+int announce_handle_dht_request(
+    Announcements *_Nonnull announce, const Logger *_Nonnull log, const Mono_Time *_Nonnull mono_time,
+    DHT *_Nonnull dht, Networking_Core *_Nonnull net, const IP_Port *_Nonnull source,
+    const uint8_t *_Nonnull TOX_COUNTED_BY(length) packet, uint16_t length);
+
+void kill_announcements(Announcements *TOX_OWNED _Nullable announce);
+
 /* The declarations below are not public, they are exposed only for tests. */
 
-/** @private
- * Return xor of first ANNOUNCE_BUCKET_PREFIX_LENGTH bits from one bit after
- * base and pk first differ
- */
-uint16_t announce_get_bucketnum(const uint8_t *_Nonnull base, const uint8_t *_Nonnull pk);
+/** @private */
+uint16_t announce_get_bucketnum(const uint8_t base[_Nonnull CRYPTO_PUBLIC_KEY_SIZE],
+                                const uint8_t pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE]);
 
 /** @private */
-bool announce_store_data(Announcements *_Nonnull announce, const uint8_t data_public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE],
-                         const uint8_t *_Nullable data, uint32_t length, uint32_t timeout);
-/** @private */
-#define MAX_MAX_ANNOUNCEMENT_TIMEOUT 900
-#define MIN_MAX_ANNOUNCEMENT_TIMEOUT 10
-#define MAX_ANNOUNCEMENT_TIMEOUT_UPTIME_RATIO 4
+bool announce_store_data(Announcements *_Nonnull announce, const Mono_Time *_Nonnull mono_time,
+                         const uint8_t data_public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE],
+                         const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(length) data,
+                         uint32_t length, uint32_t timeout);
 
-/** @private
- * For efficient lookup and updating, entries are stored as a hash table keyed
- * to the first ANNOUNCE_BUCKET_PREFIX_LENGTH bits starting from one bit after
- * the first bit in which data public key first differs from the dht key, with
- * (2-adically) closest keys preferentially stored within a given bucket. A
- * given key appears at most once (even if timed out).
- */
-#define ANNOUNCE_BUCKET_SIZE 8
-#define ANNOUNCE_BUCKET_PREFIX_LENGTH 5
-#define ANNOUNCE_BUCKETS 32 // ANNOUNCE_BUCKETS = 2 ** ANNOUNCE_BUCKET_PREFIX_LENGTH
+/** @private */
+#define MAX_MAX_ANNOUNCEMENT_TIMEOUT 900U
+#define MIN_MAX_ANNOUNCEMENT_TIMEOUT 10U
+#define MAX_ANNOUNCEMENT_TIMEOUT_UPTIME_RATIO 4U
+
+/** @private */
+#define ANNOUNCE_BUCKET_SIZE 8U
+#define ANNOUNCE_BUCKET_PREFIX_LENGTH 5U
+#define ANNOUNCE_BUCKETS 32U
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
 
 #endif /* C_TOXCORE_TOXCORE_ANNOUNCE_H */

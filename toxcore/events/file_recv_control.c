@@ -5,6 +5,7 @@
 #include "events_alloc.h"
 
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../attributes.h"
@@ -12,6 +13,7 @@
 #include "../bin_unpack.h"
 #include "../ccompat.h"
 #include "../mem.h"
+#include "../os_memory.h"
 #include "../tox.h"
 #include "../tox_event.h"
 #include "../tox_event_struct.h"
@@ -92,11 +94,9 @@ Tox_File_Control tox_event_file_recv_control_get_control(const Tox_Event_File_Re
 
 static void tox_event_file_recv_control_construct(Tox_Event_File_Recv_Control *_Nonnull file_recv_control)
 {
-    *file_recv_control = (Tox_Event_File_Recv_Control) {
-        0
-    };
+    (void)file_recv_control;
 }
-static void tox_event_file_recv_control_destruct(Tox_Event_File_Recv_Control *_Nonnull file_recv_control, const Memory *_Nonnull mem)
+static void tox_event_file_recv_control_destruct(Tox_Event_File_Recv_Control *TOX_EMPTIES _Nonnull file_recv_control, const Memory *_Nonnull mem)
 {
     return;
 }
@@ -137,10 +137,10 @@ const Tox_Event_File_Recv_Control *tox_event_get_file_recv_control(const Tox_Eve
     return event->type == TOX_EVENT_TYPE_FILE_RECV_CONTROL ? event->data.file_recv_control : nullptr;
 }
 
-Tox_Event_File_Recv_Control *tox_event_file_recv_control_new(const Memory *mem)
+Tox_Event_File_Recv_Control *TOX_OWNED _Nullable tox_event_file_recv_control_new(const Memory *mem)
 {
     Tox_Event_File_Recv_Control *const file_recv_control =
-        (Tox_Event_File_Recv_Control *)mem_alloc(mem, sizeof(Tox_Event_File_Recv_Control));
+        (Tox_Event_File_Recv_Control *)calloc(1, sizeof(Tox_Event_File_Recv_Control));
 
     if (file_recv_control == nullptr) {
         return nullptr;
@@ -150,48 +150,46 @@ Tox_Event_File_Recv_Control *tox_event_file_recv_control_new(const Memory *mem)
     return file_recv_control;
 }
 
-void tox_event_file_recv_control_free(Tox_Event_File_Recv_Control *file_recv_control, const Memory *mem)
+void tox_event_file_recv_control_free(Tox_Event_File_Recv_Control *TOX_OWNED _Nullable file_recv_control, const Memory *mem)
 {
+    (void)mem;
     if (file_recv_control != nullptr) {
         tox_event_file_recv_control_destruct(file_recv_control, mem);
+        free(file_recv_control);
     }
-    mem_delete(mem, file_recv_control);
 }
 
-static void tox_events_add_file_recv_control(Tox_Events_State *_Nonnull state, Tox_Event_File_Recv_Control *_Nonnull file_recv_control)
+static void tox_events_add_file_recv_control(Tox_Events_State *_Nonnull state, Tox_Event_File_Recv_Control *TOX_OWNED _Nonnull file_recv_control)
 {
+    const Memory *mem = os_memory();
     if (state->events == nullptr) {
-        tox_event_file_recv_control_free(file_recv_control, state->mem);
+        tox_event_file_recv_control_free(file_recv_control, mem);
         return;
     }
 
-    Tox_Event event;
+    Tox_Event event = {0};
     event.type = TOX_EVENT_TYPE_FILE_RECV_CONTROL;
     event.data.file_recv_control = file_recv_control;
 
     if (!tox_events_add(state->events, &event)) {
-        tox_event_file_recv_control_free(file_recv_control, state->mem);
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
     }
 }
 
-bool tox_event_file_recv_control_unpack(
-    Tox_Event_File_Recv_Control **event, Bin_Unpack *bu, const Memory *mem)
+Tox_Event_File_Recv_Control *TOX_OWNED _Nullable tox_event_file_recv_control_unpack(Bin_Unpack *bu, const Memory *mem)
 {
-    assert(event != nullptr);
-    Tox_Event_File_Recv_Control *const unpacked = tox_event_file_recv_control_new(mem);
+    Tox_Event_File_Recv_Control *TOX_SINGLE const unpacked = tox_event_file_recv_control_new(mem);
 
     if (unpacked == nullptr) {
-        return false;
+        return nullptr;
     }
 
     if (!tox_event_file_recv_control_unpack_into(unpacked, bu)) {
         tox_event_file_recv_control_free(unpacked, mem);
-        return false;
+        return nullptr;
     }
 
-    *event = unpacked;
-    return true;
+    return unpacked;
 }
 
 /*****************************************************
@@ -208,7 +206,7 @@ void tox_events_handle_file_recv_control(
     Tox_File_Control control,
     Tox_Events_State *state)
 {
-    Tox_Event_File_Recv_Control *file_recv_control = tox_event_file_recv_control_new(state->mem);
+    Tox_Event_File_Recv_Control *TOX_SINGLE file_recv_control = tox_event_file_recv_control_new(os_memory());
 
     if (file_recv_control == nullptr) {
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;

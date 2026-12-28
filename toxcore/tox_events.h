@@ -21,7 +21,7 @@
 #include "tox_options.h"
 
 //!TOKSTYLE-
-#ifndef DOXYGEN_IGNORE
+#if !defined(DOXYGEN_IGNORE) && !defined(__SAFE_C__)
 
 /* Compatibility with the 0.2 API: see the start of tox.h. */
 #define tox_events_get_bytes(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , , , tox_events_get_bytes_0_3, , tox_events_get_bytes, )(__VA_ARGS__)
@@ -90,7 +90,7 @@ const char *_Nonnull tox_err_events_iterate_to_string(Tox_Err_Events_Iterate val
  *
  * @return The recorded events, or NULL if no events were recorded.
  */
-Tox_Events *_Nullable tox_events_iterate(
+Tox_Events *TOX_OWNED _Nullable tox_events_iterate(
     Tox *_Nonnull tox,
     const Tox_Iterate_Options *_Nullable options,
     Tox_Err_Events_Iterate *_Nullable error);
@@ -113,7 +113,7 @@ void tox_events_dispatch(Tox *_Nonnull tox, Tox_Events *_Nullable events, void *
  *
  * This function behaves like `free()`, so NULL is an acceptable argument value.
  */
-void tox_events_free(Tox_Events *_Nullable events);
+void tox_events_free(Tox_Events *TOX_OWNED _Nullable events);
 
 uint32_t tox_events_bytes_size(const Tox_Events *_Nullable events);
 
@@ -135,17 +135,17 @@ const char *_Nonnull tox_err_events_get_bytes_to_string(Tox_Err_Events_Get_Bytes
 /**
  * Writes the events into `bytes`, which is `bytes_size` bytes long.
  */
-bool tox_events_get_bytes(const Tox_Events *_Nullable events, uint8_t bytes[_Nonnull], uint32_t bytes_size,
+bool tox_events_get_bytes(const Tox_Events *_Nullable events, uint8_t *_Nonnull TOX_COUNTED_BY(bytes_size) bytes, uint32_t bytes_size,
                           Tox_Err_Events_Get_Bytes *_Nullable error);
 
 typedef struct Tox_System Tox_System;
 
-Tox_Events *_Nullable tox_events_load(const Tox_System *_Nonnull sys, const uint8_t *_Nonnull bytes, uint32_t bytes_size);
+Tox_Events *TOX_OWNED _Nullable tox_events_load(const Tox_System *_Nonnull sys, const uint8_t *_Nonnull TOX_COUNTED_BY(bytes_size) bytes, uint32_t bytes_size);
 
 bool tox_events_equal(const Tox_System *_Nonnull sys, const Tox_Events *_Nullable a, const Tox_Events *_Nullable b);
 
 //!TOKSTYLE-
-#ifndef DOXYGEN_IGNORE
+#if !defined(DOXYGEN_IGNORE) && !defined(__SAFE_C__)
 
 /* The 0.2 form: see the start of this header. */
 bool tox_events_get_bytes(const Tox_Events *_Nullable events, uint8_t *_Nonnull bytes);

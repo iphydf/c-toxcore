@@ -9,17 +9,29 @@
 #ifndef C_TOXCORE_TOXCORE_FRIEND_REQUESTS_H
 #define C_TOXCORE_TOXCORE_FRIEND_REQUESTS_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
 #include "attributes.h"
-#include "friend_connection.h"
+#include "crypto_core.h"
 #include "mem.h"
+#include "onion_announce.h"
 
 // TODO(Jfreegman): This should be the maximum size that an onion client can handle.
-#define MAX_FRIEND_REQUEST_DATA_SIZE (ONION_CLIENT_MAX_DATA_SIZE - 100)
+#define MAX_FRIEND_REQUEST_DATA_SIZE (ONION_CLIENT_MAX_DATA_SIZE - 100U)
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 typedef struct Friend_Requests Friend_Requests;
+
+typedef struct Friend_Request_Event {
+    uint8_t source_pubkey[CRYPTO_PUBLIC_KEY_SIZE];
+    uint8_t message[ONION_CLIENT_MAX_DATA_SIZE];
+    uint16_t message_len;
+} Friend_Request_Event;
 
 /** Set and get the nospam variable used to prevent one type of friend request spam. */
 void set_nospam(Friend_Requests *_Nonnull fr, uint32_t num);
@@ -32,23 +44,22 @@ uint32_t get_nospam(const Friend_Requests *_Nonnull fr);
  */
 int remove_request_received(Friend_Requests *_Nonnull fr, const uint8_t real_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE]);
 
-typedef void fr_friend_request_cb(void *_Nonnull object, const uint8_t *_Nonnull public_key, const uint8_t *_Nonnull message, size_t length,
-                                  void *_Nullable user_data);
-
-/** Set the function that will be executed when a friend request for us is received. */
-void callback_friendrequest(Friend_Requests *_Nonnull fr, fr_friend_request_cb *_Nonnull function, void *_Nonnull object);
-
-typedef int filter_function_cb(void *_Nonnull object, const uint8_t *_Nonnull public_key);
-
-/** @brief Set the function used to check if a friend request should be displayed to the user or not.
- * It must return 0 if the request is ok (anything else if it is bad).
+/**
+ * Process an incoming friend request packet.
+ * If `filtered_out` is true (e.g. already a friend or self), rejects it.
+ * On success returns 0 and fills `out`; otherwise returns 1.
  */
-void set_filter_function(Friend_Requests *_Nonnull fr, filter_function_cb *_Nullable function, void *_Nullable userdata);
+int friendreq_handle_packet(Friend_Requests *_Nonnull fr,
+                            const uint8_t source_pubkey[_Nonnull CRYPTO_PUBLIC_KEY_SIZE],
+                            const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length,
+                            bool filtered_out, Friend_Request_Event *_Nonnull out);
 
-/** Sets up friendreq packet handlers. */
-void friendreq_init(Friend_Requests *_Nonnull fr, Friend_Connections *_Nonnull fr_c);
+Friend_Requests *TOX_OWNED _Nullable friendreq_new(const Memory *_Nonnull mem);
 
-Friend_Requests *_Nullable friendreq_new(const Memory *_Nonnull mem);
+void friendreq_kill(Friend_Requests *TOX_OWNED _Nullable fr);
 
-void friendreq_kill(Friend_Requests *_Nullable fr);
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
 #endif /* C_TOXCORE_TOXCORE_FRIEND_REQUESTS_H */

@@ -11,9 +11,7 @@
 
 #include <assert.h>
 #include <stdlib.h>
-
 #include <string.h>
-#include <time.h>
 
 #include "DHT.h"
 #include "attributes.h"
@@ -22,35 +20,49 @@
 #include "logger.h"
 #include "mem.h"
 #include "network.h"
+#include "sort.h"
 #include "util.h"
 
-static int compare_signatures(const void *_Nonnull a, const void *_Nonnull b)
+typedef struct Mod_Sort_Empty {
+    uint8_t dummy;
+} Mod_Sort_Empty;
+
+typedef struct Sig_Bytes {
+    uint8_t bytes[SIGNATURE_SIZE];
+} Sig_Bytes;
+
+typedef struct Sig_Pk_Bytes {
+    uint8_t bytes[SIG_PUBLIC_KEY_SIZE];
+} Sig_Pk_Bytes;
+
+static bool sig_bytes_less(const Mod_Sort_Empty *_Nonnull ctx, const Sig_Bytes *_Nonnull a, const Sig_Bytes *_Nonnull b)
 {
-    const uint8_t *sig_a = (const uint8_t *)a;
-    const uint8_t *sig_b = (const uint8_t *)b;
-    return memcmp(sig_a, sig_b, SIGNATURE_SIZE);
+    (void)ctx;
+    return memcmp(a->bytes, b->bytes, SIGNATURE_SIZE) < 0;
 }
 
-static int compare_sig_pks(const void *_Nonnull a, const void *_Nonnull b)
+static bool sig_pk_bytes_less(const Mod_Sort_Empty *_Nonnull ctx, const Sig_Pk_Bytes *_Nonnull a, const Sig_Pk_Bytes *_Nonnull b)
 {
-    const uint8_t *pk_a = (const uint8_t *)a;
-    const uint8_t *pk_b = (const uint8_t *)b;
-    return memcmp(pk_a, pk_b, SIG_PUBLIC_KEY_SIZE);
+    (void)ctx;
+    return memcmp(a->bytes, b->bytes, SIG_PUBLIC_KEY_SIZE) < 0;
 }
 
-static int compare_sanctions(const void *_Nonnull a, const void *_Nonnull b)
+static bool mod_sanction_less(const Mod_Sort_Empty *_Nonnull ctx, const Mod_Sanction *_Nonnull a, const Mod_Sanction *_Nonnull b)
 {
-    const Mod_Sanction *sa = (const Mod_Sanction *)a;
-    const Mod_Sanction *sb = (const Mod_Sanction *)b;
-    return memcmp(sa->signature, sb->signature, SIGNATURE_SIZE);
+    (void)ctx;
+    return memcmp(a->signature, b->signature, SIGNATURE_SIZE) < 0;
 }
 
-static int compare_mod_entries(const void *_Nonnull a, const void *_Nonnull b)
+static bool mod_entry_less(const Mod_Sort_Empty *_Nonnull ctx, const Mod_List_Entry *_Nonnull a, const Mod_List_Entry *_Nonnull b)
 {
-    const Mod_List_Entry *mod_a = (const Mod_List_Entry *)a;
-    const Mod_List_Entry *mod_b = (const Mod_List_Entry *)b;
-    return memcmp(mod_a->public_sig_key, mod_b->public_sig_key, SIG_PUBLIC_KEY_SIZE);
+    (void)ctx;
+    return memcmp(a->public_sig_key, b->public_sig_key, SIG_PUBLIC_KEY_SIZE) < 0;
 }
+
+TOX_DEFINE_MERGE_SORT(sig_bytes, Sig_Bytes, Mod_Sort_Empty, sig_bytes_less)
+TOX_DEFINE_MERGE_SORT(sig_pk_bytes, Sig_Pk_Bytes, Mod_Sort_Empty, sig_pk_bytes_less)
+TOX_DEFINE_MERGE_SORT(mod_sanction, Mod_Sanction, Mod_Sort_Empty, mod_sanction_less)
+TOX_DEFINE_MERGE_SORT(mod_entry, Mod_List_Entry, Mod_Sort_Empty, mod_entry_less)
 
 static_assert(MOD_SANCTIONS_CREDS_SIZE <= MAX_PACKET_SIZE_NO_HEADERS,
               "MOD_SANCTIONS_CREDS_SIZE must be <= the maximum allowed payload size");
@@ -63,19 +75,19 @@ static_assert(MOD_MAX_NUM_MODERATORS <= MOD_MAX_NUM_MODERATORS_LIMIT,
 static_assert(MOD_MAX_NUM_SANCTIONS <= MOD_MAX_NUM_SANCTIONS_LIMIT,
               "MOD_MAX_NUM_SANCTIONS must be <= MOD_MAX_NUM_SANCTIONS_LIMIT");
 
-/** @brief Returns the size in bytes of the packed moderation list. */
 uint16_t mod_list_packed_size(const Moderation *moderation)
 {
-    return moderation->num_mods * MOD_LIST_ENTRY_SIZE;
+    return (uint16_t)(moderation->num_mods * MOD_LIST_ENTRY_SIZE);
 }
 
-int mod_list_unpack(Moderation *moderation, const uint8_t *data, uint16_t length, uint16_t num_mods)
+int mod_list_unpack(Moderation *moderation,
+                    const uint8_t *TOX_COUNTED_BY(length) data, uint16_t length, uint16_t num_mods)
 {
     if (num_mods > MOD_MAX_NUM_MODERATORS) {
         return -1;
     }
 
-    if (length != num_mods * MOD_LIST_ENTRY_SIZE) {
+    if ((uint32_t)length != (uint32_t)num_mods * MOD_LIST_ENTRY_SIZE) {
         return -1;
     }
 
@@ -85,92 +97,106 @@ int mod_list_unpack(Moderation *moderation, const uint8_t *data, uint16_t length
         return 0;
     }
 
-    Mod_List_Entry *tmp_list = (Mod_List_Entry *)mem_valloc(moderation->mem, num_mods, sizeof(Mod_List_Entry));
+    Mod_List_Entry *tmp_list = (Mod_List_Entry *)calloc(num_mods, sizeof(Mod_List_Entry));
 
     if (tmp_list == nullptr) {
         return -1;
     }
 
     for (uint16_t i = 0; i < num_mods; ++i) {
-        memcpy(tmp_list[i].public_sig_key, &data[i * MOD_LIST_ENTRY_SIZE], MOD_LIST_ENTRY_SIZE);
+        memcpy(tmp_list[i].public_sig_key, &data[(uint32_t)i * MOD_LIST_ENTRY_SIZE], MOD_LIST_ENTRY_SIZE);
     }
 
-    moderation->mods = tmp_list;
-    moderation->num_mods = num_mods;
+    const Mod_Sort_Empty empty = {0};
+    mod_entry_merge_sort(tmp_list, num_mods, &empty);
 
-    qsort(moderation->mods, moderation->num_mods, sizeof(Mod_List_Entry), compare_mod_entries);
+    Mod_List_Entry *old = TOX_TAKE(moderation->mods);
+    TOX_SET(moderation->mods, moderation->num_mods, tmp_list, num_mods);
+    free(old);
 
-    return num_mods * MOD_LIST_ENTRY_SIZE;
+    return (int)((uint32_t)num_mods * MOD_LIST_ENTRY_SIZE);
 }
 
-bool mod_list_pack(const Moderation *moderation, uint8_t *data, uint16_t length)
+bool mod_list_pack(const Moderation *moderation, uint8_t *TOX_COUNTED_BY(length) data, uint16_t length)
 {
     if (length < mod_list_packed_size(moderation)) {
         return false;
     }
 
+    if (moderation->num_mods == 0) {
+        return true;
+    }
+
+    if (moderation->mods == nullptr) {
+        return false;
+    }
+
     for (uint16_t i = 0; i < moderation->num_mods; ++i) {
-        memcpy(&data[i * MOD_LIST_ENTRY_SIZE], moderation->mods[i].public_sig_key, MOD_LIST_ENTRY_SIZE);
+        memcpy(&data[(uint32_t)i * MOD_LIST_ENTRY_SIZE], moderation->mods[i].public_sig_key, MOD_LIST_ENTRY_SIZE);
     }
 
     return true;
 }
 
-void mod_list_get_data_hash(uint8_t hash[CRYPTO_SHA256_SIZE], const uint8_t *packed_mod_list, uint16_t length)
+void mod_list_get_data_hash(uint8_t hash[CRYPTO_SHA256_SIZE],
+                            const uint8_t *TOX_COUNTED_BY(length) packed_mod_list, uint16_t length)
 {
     crypto_sha256(hash, packed_mod_list, length);
 }
 
 bool mod_list_make_hash(const Moderation *moderation, uint8_t hash[CRYPTO_SHA256_SIZE])
 {
-    if (moderation->num_mods == 0) {
+    if (moderation->num_mods == 0 || moderation->mods == nullptr) {
         memzero(hash, MOD_MODERATION_HASH_SIZE);
         return true;
     }
 
-    const uint16_t data_buf_size = mod_list_packed_size(moderation);
-
-    assert(data_buf_size > 0);
-
-    uint8_t *data = (uint8_t *)mem_balloc(moderation->mem, data_buf_size);
-
-    if (data == nullptr) {
+    const uint16_t n = moderation->num_mods;
+    if (n > MOD_MAX_NUM_MODERATORS) {
         return false;
     }
 
-    if (!mod_list_pack(moderation, data, data_buf_size)) {
-        mem_delete(moderation->mem, data);
-        return false;
+    Sig_Pk_Bytes pks[MOD_MAX_NUM_MODERATORS] = {0};
+    for (uint16_t i = 0; i < n; ++i) {
+        memcpy(pks[i].bytes, moderation->mods[i].public_sig_key, SIG_PUBLIC_KEY_SIZE);
     }
 
-    qsort(data, moderation->num_mods, SIG_PUBLIC_KEY_SIZE, compare_sig_pks);
+    const Mod_Sort_Empty empty = {0};
+    sig_pk_bytes_merge_sort(pks, n, &empty);
 
-    mod_list_get_data_hash(hash, data, data_buf_size);
+    uint8_t data[MOD_MAX_NUM_MODERATORS * SIG_PUBLIC_KEY_SIZE] = {0};
+    for (uint16_t i = 0; i < n; ++i) {
+        memcpy(&data[(uint32_t)i * SIG_PUBLIC_KEY_SIZE], pks[i].bytes, SIG_PUBLIC_KEY_SIZE);
+    }
 
-    mem_delete(moderation->mem, data);
-
+    mod_list_get_data_hash(hash, data, (uint16_t)((uint32_t)n * SIG_PUBLIC_KEY_SIZE));
     return true;
 }
 
-/**
- * Returns moderator list index for public_sig_key.
- * Returns -1 if key is not in the list.
- */
-static int mod_list_index_of_sig_pk(const Moderation *_Nonnull moderation, const uint8_t *_Nonnull public_sig_key)
+static int mod_list_index_of_sig_pk(const Moderation *_Nonnull moderation,
+                                    const uint8_t public_sig_key[_Nonnull SIG_PUBLIC_KEY_SIZE])
 {
+    if (moderation->mods == nullptr) {
+        return -1;
+    }
+
     for (uint16_t i = 0; i < moderation->num_mods; ++i) {
         if (memcmp(moderation->mods[i].public_sig_key, public_sig_key, SIG_PUBLIC_KEY_SIZE) == 0) {
-            return i;
+            return (int)i;
         }
     }
 
     return -1;
 }
 
-bool mod_list_verify_sig_pk(const Moderation *moderation, const uint8_t *sig_pk)
+bool mod_list_verify_sig_pk(const Moderation *moderation, const uint8_t sig_pk[SIG_PUBLIC_KEY_SIZE])
 {
     if (memcmp(moderation->founder_public_sig_key, sig_pk, SIG_PUBLIC_KEY_SIZE) == 0) {
         return true;
+    }
+
+    if (moderation->mods == nullptr) {
+        return false;
     }
 
     for (uint16_t i = 0; i < moderation->num_mods; ++i) {
@@ -184,33 +210,40 @@ bool mod_list_verify_sig_pk(const Moderation *moderation, const uint8_t *sig_pk)
 
 bool mod_list_remove_index(Moderation *moderation, uint16_t index)
 {
-    if (index >= moderation->num_mods) {
+    if (index >= moderation->num_mods || moderation->mods == nullptr) {
         return false;
     }
 
-    if ((moderation->num_mods - 1) == 0) {
+    const uint16_t new_num = (uint16_t)(moderation->num_mods - 1U);
+
+    if (new_num == 0) {
         mod_list_cleanup(moderation);
         return true;
     }
 
-    --moderation->num_mods;
-
-    if (index != moderation->num_mods) {
-        moderation->mods[index] = moderation->mods[moderation->num_mods];
+    Mod_List_Entry *tmp_list = (Mod_List_Entry *)calloc(new_num, sizeof(Mod_List_Entry));
+    if (tmp_list == nullptr) {
+        return false;
     }
 
-    Mod_List_Entry *tmp_list = (Mod_List_Entry *)mem_vrealloc(moderation->mem, moderation->mods, moderation->num_mods, sizeof(Mod_List_Entry));
-
-    if (tmp_list != nullptr) {
-        moderation->mods = tmp_list;
+    uint16_t out = 0;
+    for (uint16_t i = 0; i < moderation->num_mods; ++i) {
+        if (i != index && out < new_num) {
+            tmp_list[out] = moderation->mods[i];
+            ++out;
+        }
     }
 
-    qsort(moderation->mods, moderation->num_mods, sizeof(Mod_List_Entry), compare_mod_entries);
+    const Mod_Sort_Empty empty = {0};
+    mod_entry_merge_sort(tmp_list, new_num, &empty);
 
+    Mod_List_Entry *old = TOX_TAKE(moderation->mods);
+    TOX_SET(moderation->mods, moderation->num_mods, tmp_list, new_num);
+    free(old);
     return true;
 }
 
-bool mod_list_remove_entry(Moderation *moderation, const uint8_t *public_sig_key)
+bool mod_list_remove_entry(Moderation *moderation, const uint8_t public_sig_key[SIG_PUBLIC_KEY_SIZE])
 {
     if (moderation->num_mods == 0) {
         return false;
@@ -218,44 +251,51 @@ bool mod_list_remove_entry(Moderation *moderation, const uint8_t *public_sig_key
 
     const int idx = mod_list_index_of_sig_pk(moderation, public_sig_key);
 
-    if (idx == -1) {
+    if (idx < 0 || idx > UINT16_MAX) {
         return false;
     }
-
-    assert(idx <= UINT16_MAX);
 
     return mod_list_remove_index(moderation, (uint16_t)idx);
 }
 
-bool mod_list_add_entry(Moderation *moderation, const uint8_t *mod_data)
+bool mod_list_add_entry(Moderation *moderation, const uint8_t mod_data[MOD_LIST_ENTRY_SIZE])
 {
     if (moderation->num_mods >= MOD_MAX_NUM_MODERATORS) {
         return false;
     }
 
-    Mod_List_Entry *tmp_list = (Mod_List_Entry *)mem_vrealloc(moderation->mem, moderation->mods, moderation->num_mods + 1, sizeof(Mod_List_Entry));
+    const uint16_t new_num = (uint16_t)(moderation->num_mods + 1U);
+    Mod_List_Entry *tmp_list = (Mod_List_Entry *)calloc(new_num, sizeof(Mod_List_Entry));
 
     if (tmp_list == nullptr) {
         return false;
     }
 
+    if (moderation->mods != nullptr) {
+        for (uint16_t i = 0; i < moderation->num_mods; ++i) {
+            tmp_list[i] = moderation->mods[i];
+        }
+    }
+
     memcpy(tmp_list[moderation->num_mods].public_sig_key, mod_data, MOD_LIST_ENTRY_SIZE);
-    moderation->mods = tmp_list;
-    ++moderation->num_mods;
 
-    qsort(moderation->mods, moderation->num_mods, sizeof(Mod_List_Entry), compare_mod_entries);
+    const Mod_Sort_Empty empty = {0};
+    mod_entry_merge_sort(tmp_list, new_num, &empty);
 
+    Mod_List_Entry *old = TOX_TAKE(moderation->mods);
+    TOX_SET(moderation->mods, moderation->num_mods, tmp_list, new_num);
+    free(old);
     return true;
 }
 
 void mod_list_cleanup(Moderation *moderation)
 {
-    mem_delete(moderation->mem, moderation->mods);
-    moderation->num_mods = 0;
-    moderation->mods = nullptr;
+    Mod_List_Entry *old = TOX_TAKE(moderation->mods);
+    TOX_SET(moderation->mods, moderation->num_mods, nullptr, 0);
+    free(old);
 }
 
-uint16_t sanctions_creds_pack(const Mod_Sanction_Creds *creds, uint8_t *data)
+uint16_t sanctions_creds_pack(const Mod_Sanction_Creds *creds, uint8_t data[MOD_SANCTIONS_CREDS_SIZE])
 {
     uint16_t packed_len = 0;
 
@@ -275,56 +315,59 @@ uint16_t sanctions_creds_pack(const Mod_Sanction_Creds *creds, uint8_t *data)
 
 uint16_t sanctions_list_packed_size(uint16_t num_sanctions)
 {
-    return MOD_SANCTION_PACKED_SIZE * num_sanctions;
+    return (uint16_t)(MOD_SANCTION_PACKED_SIZE * num_sanctions);
 }
 
-int sanctions_list_pack(uint8_t *data, uint16_t length, const Mod_Sanction *sanctions, uint16_t num_sanctions,
-                        const Mod_Sanction_Creds *creds)
+int sanctions_list_pack(uint8_t *TOX_COUNTED_BY(length) data, uint16_t length,
+                        const Mod_Sanction *TOX_COUNTED_BY_OR_NULL(num_sanctions) sanctions,
+                        uint16_t num_sanctions, const Mod_Sanction_Creds *creds)
 {
-    assert(sanctions != nullptr || num_sanctions == 0);
-    assert(sanctions != nullptr || creds != nullptr);
-
     uint16_t packed_len = 0;
 
-    for (uint16_t i = 0; i < num_sanctions; ++i) {
-        if (packed_len + sizeof(uint8_t) + SIG_PUBLIC_KEY_SIZE + TIME_STAMP_SIZE > length) {
+    if (num_sanctions > 0) {
+        if (sanctions == nullptr) {
             return -1;
         }
 
-        memcpy(&data[packed_len], &sanctions[i].type, sizeof(uint8_t));
-        packed_len += sizeof(uint8_t);
-        memcpy(&data[packed_len], sanctions[i].setter_public_sig_key, SIG_PUBLIC_KEY_SIZE);
-        packed_len += SIG_PUBLIC_KEY_SIZE;
-        net_pack_u64(&data[packed_len], sanctions[i].time_set);
-        packed_len += TIME_STAMP_SIZE;
-
-        const uint8_t sanctions_type = sanctions[i].type;
-
-        if (sanctions_type == SA_OBSERVER) {
-            if (packed_len + ENC_PUBLIC_KEY_SIZE > length) {
+        for (uint16_t i = 0; i < num_sanctions; ++i) {
+            if ((uint32_t)packed_len + 1U + SIG_PUBLIC_KEY_SIZE + TIME_STAMP_SIZE > length) {
                 return -1;
             }
 
-            memcpy(&data[packed_len], sanctions[i].target_public_enc_key, ENC_PUBLIC_KEY_SIZE);
-            packed_len += ENC_PUBLIC_KEY_SIZE;
-        } else {
-            return -1;
-        }
+            data[packed_len] = sanctions[i].type;
+            packed_len += 1U;
+            memcpy(&data[packed_len], sanctions[i].setter_public_sig_key, SIG_PUBLIC_KEY_SIZE);
+            packed_len += SIG_PUBLIC_KEY_SIZE;
+            net_pack_u64(&data[packed_len], sanctions[i].time_set);
+            packed_len += TIME_STAMP_SIZE;
 
-        if (packed_len + SIGNATURE_SIZE > length) {
-            return -1;
-        }
+            const uint8_t sanctions_type = sanctions[i].type;
 
-        /* Signature must be packed last */
-        memcpy(&data[packed_len], sanctions[i].signature, SIGNATURE_SIZE);
-        packed_len += SIGNATURE_SIZE;
+            if (sanctions_type == SA_OBSERVER) {
+                if ((uint32_t)packed_len + ENC_PUBLIC_KEY_SIZE > length) {
+                    return -1;
+                }
+
+                memcpy(&data[packed_len], sanctions[i].target_public_enc_key, ENC_PUBLIC_KEY_SIZE);
+                packed_len += ENC_PUBLIC_KEY_SIZE;
+            } else {
+                return -1;
+            }
+
+            if ((uint32_t)packed_len + SIGNATURE_SIZE > length) {
+                return -1;
+            }
+
+            memcpy(&data[packed_len], sanctions[i].signature, SIGNATURE_SIZE);
+            packed_len += SIGNATURE_SIZE;
+        }
     }
 
     if (creds == nullptr) {
-        return packed_len;
+        return (int)packed_len;
     }
 
-    if (length < packed_len || length - packed_len < MOD_SANCTIONS_CREDS_SIZE) {
+    if (length < packed_len || (uint32_t)(length - packed_len) < MOD_SANCTIONS_CREDS_SIZE) {
         return -1;
     }
 
@@ -334,10 +377,10 @@ int sanctions_list_pack(uint8_t *data, uint16_t length, const Mod_Sanction *sanc
         return -1;
     }
 
-    return packed_len + cred_len;
+    return (int)((uint32_t)packed_len + cred_len);
 }
 
-uint16_t sanctions_creds_unpack(Mod_Sanction_Creds *creds, const uint8_t *data)
+uint16_t sanctions_creds_unpack(Mod_Sanction_Creds *creds, const uint8_t data[MOD_SANCTIONS_CREDS_SIZE])
 {
     uint16_t len_processed = 0;
 
@@ -355,26 +398,28 @@ uint16_t sanctions_creds_unpack(Mod_Sanction_Creds *creds, const uint8_t *data)
     return len_processed;
 }
 
-int sanctions_list_unpack(Mod_Sanction *sanctions, Mod_Sanction_Creds *creds, uint16_t max_sanctions,
-                          const uint8_t *data, uint16_t length, uint16_t *processed_data_len)
+int sanctions_list_unpack(Mod_Sanction *TOX_COUNTED_BY(max_sanctions) sanctions,
+                          Mod_Sanction_Creds *creds, uint16_t max_sanctions,
+                          const uint8_t *TOX_COUNTED_BY(length) data, uint16_t length,
+                          uint16_t *processed_data_len)
 {
     uint16_t num = 0;
     uint16_t len_processed = 0;
 
     while (num < max_sanctions && num < MOD_MAX_NUM_SANCTIONS && len_processed < length) {
-        if (len_processed + sizeof(uint8_t) + SIG_PUBLIC_KEY_SIZE + TIME_STAMP_SIZE > length) {
+        if ((uint32_t)len_processed + 1U + SIG_PUBLIC_KEY_SIZE + TIME_STAMP_SIZE > length) {
             return -1;
         }
 
-        memcpy(&sanctions[num].type, &data[len_processed], sizeof(uint8_t));
-        len_processed += sizeof(uint8_t);
+        sanctions[num].type = data[len_processed];
+        len_processed += 1U;
         memcpy(sanctions[num].setter_public_sig_key, &data[len_processed], SIG_PUBLIC_KEY_SIZE);
         len_processed += SIG_PUBLIC_KEY_SIZE;
         net_unpack_u64(&data[len_processed], &sanctions[num].time_set);
         len_processed += TIME_STAMP_SIZE;
 
         if (sanctions[num].type == SA_OBSERVER) {
-            if (len_processed + ENC_PUBLIC_KEY_SIZE > length) {
+            if ((uint32_t)len_processed + ENC_PUBLIC_KEY_SIZE > length) {
                 return -1;
             }
 
@@ -384,7 +429,7 @@ int sanctions_list_unpack(Mod_Sanction *sanctions, Mod_Sanction_Creds *creds, ui
             return -1;
         }
 
-        if (len_processed + SIGNATURE_SIZE > length) {
+        if ((uint32_t)len_processed + SIGNATURE_SIZE > length) {
             return -1;
         }
 
@@ -394,7 +439,7 @@ int sanctions_list_unpack(Mod_Sanction *sanctions, Mod_Sanction_Creds *creds, ui
         ++num;
     }
 
-    if (length - len_processed < MOD_SANCTIONS_CREDS_SIZE) {
+    if (length < len_processed || (uint32_t)(length - len_processed) < MOD_SANCTIONS_CREDS_SIZE) {
         return -1;
     }
 
@@ -405,63 +450,49 @@ int sanctions_list_unpack(Mod_Sanction *sanctions, Mod_Sanction_Creds *creds, ui
     }
 
     if (processed_data_len != nullptr) {
-        *processed_data_len = len_processed + creds_len;
+        *processed_data_len = (uint16_t)(len_processed + creds_len);
     }
 
-    return num;
+    return (int)num;
 }
 
-/** @brief Creates a new sanction list hash and puts it in hash.
- *
- * The hash is derived from the signature of all entries plus the version number.
- * hash must have room for at least MOD_SANCTION_HASH_SIZE bytes.
- *
- * If num_sanctions is 0 the hash is zeroed.
- *
- * Return true on success.
- */
-static bool sanctions_list_make_hash(const Memory *_Nonnull mem, const Mod_Sanction *_Nullable sanctions, uint32_t new_version, uint16_t num_sanctions,
-                                     bool sort, uint8_t hash[_Nonnull CRYPTO_SHA256_SIZE])
+static bool sanctions_list_make_hash(const Mod_Sanction *_Nullable TOX_COUNTED_BY_OR_NULL(num_sanctions) sanctions,
+                                     uint32_t new_version, uint16_t num_sanctions, bool sort,
+                                     uint8_t hash[_Nonnull CRYPTO_SHA256_SIZE])
 {
     if (num_sanctions == 0 || sanctions == nullptr) {
         memzero(hash, MOD_SANCTION_HASH_SIZE);
         return true;
     }
 
-    const size_t sig_data_size = num_sanctions * SIGNATURE_SIZE;
-    const size_t data_buf_size = sig_data_size + sizeof(uint32_t);
-
-    // check for integer overflower
-    if (data_buf_size < num_sanctions) {
+    if (num_sanctions > MOD_MAX_NUM_SANCTIONS) {
         return false;
     }
 
-    uint8_t *data = (uint8_t *)mem_balloc(mem, data_buf_size);
-
-    if (data == nullptr) {
-        return false;
-    }
-
+    Sig_Bytes sigs[MOD_MAX_NUM_SANCTIONS] = {0};
     for (uint16_t i = 0; i < num_sanctions; ++i) {
-        memcpy(&data[i * SIGNATURE_SIZE], sanctions[i].signature, SIGNATURE_SIZE);
+        memcpy(sigs[i].bytes, sanctions[i].signature, SIGNATURE_SIZE);
     }
 
     if (sort) {
-        qsort(data, num_sanctions, SIGNATURE_SIZE, compare_signatures);
+        const Mod_Sort_Empty empty = {0};
+        sig_bytes_merge_sort(sigs, num_sanctions, &empty);
+    }
+
+    const size_t sig_data_size = (size_t)num_sanctions * SIGNATURE_SIZE;
+    const size_t data_buf_size = sig_data_size + sizeof(uint32_t);
+    uint8_t data[MOD_MAX_NUM_SANCTIONS * SIGNATURE_SIZE + sizeof(uint32_t)] = {0};
+
+    for (uint16_t i = 0; i < num_sanctions; ++i) {
+        memcpy(&data[(size_t)i * SIGNATURE_SIZE], sigs[i].bytes, SIGNATURE_SIZE);
     }
 
     memcpy(&data[sig_data_size], &new_version, sizeof(uint32_t));
     crypto_sha256(hash, data, data_buf_size);
 
-    mem_delete(mem, data);
-
     return true;
 }
 
-/** @brief Verifies that sanction contains valid info and was assigned by a current mod or group founder.
- *
- * Returns true on success.
- */
 static bool sanctions_list_validate_entry(const Moderation *_Nonnull moderation, const Mod_Sanction *_Nonnull sanction)
 {
     if (!mod_list_verify_sig_pk(moderation, sanction->setter_public_sig_key)) {
@@ -476,14 +507,15 @@ static bool sanctions_list_validate_entry(const Moderation *_Nonnull moderation,
         return false;
     }
 
-    uint8_t packed_data[MOD_SANCTION_PACKED_SIZE];
-    const int packed_len = sanctions_list_pack(packed_data, sizeof(packed_data), sanction, 1, nullptr);
+    Mod_Sanction one[1] = {*sanction};
+    uint8_t packed_data[MOD_SANCTION_PACKED_SIZE] = {0};
+    const int packed_len = sanctions_list_pack(packed_data, sizeof(packed_data), one, 1, nullptr);
 
-    if (packed_len <= SIGNATURE_SIZE) {
+    if (packed_len <= (int)SIGNATURE_SIZE || (uint32_t)packed_len > sizeof(packed_data)) {
         return false;
     }
 
-    return crypto_signature_verify(sanction->signature, packed_data, packed_len - SIGNATURE_SIZE,
+    return crypto_signature_verify(sanction->signature, packed_data, (size_t)packed_len - SIGNATURE_SIZE,
                                    sanction->setter_public_sig_key);
 }
 
@@ -497,28 +529,27 @@ static void sanctions_creds_set_checksum(Mod_Sanction_Creds *_Nonnull creds)
     creds->checksum = sanctions_creds_get_checksum(creds);
 }
 
-bool sanctions_list_make_creds(Moderation *moderation)
+bool sanctions_list_make_creds(Moderation *moderation,
+                               const uint8_t self_secret_sig_key[SIG_SECRET_KEY_SIZE])
 {
     const Mod_Sanction_Creds old_creds = moderation->sanctions_creds;
 
     ++moderation->sanctions_creds.version;
-
     memcpy(moderation->sanctions_creds.sig_pk, moderation->self_public_sig_key, SIG_PUBLIC_KEY_SIZE);
 
-    uint8_t hash[MOD_SANCTION_HASH_SIZE];
+    uint8_t hash[MOD_SANCTION_HASH_SIZE] = {0};
 
-    if (!sanctions_list_make_hash(moderation->mem, moderation->sanctions, moderation->sanctions_creds.version,
+    if (!sanctions_list_make_hash(moderation->sanctions, moderation->sanctions_creds.version,
                                   moderation->num_sanctions, true, hash)) {
         moderation->sanctions_creds = old_creds;
         return false;
     }
 
     memcpy(moderation->sanctions_creds.hash, hash, MOD_SANCTION_HASH_SIZE);
-
     sanctions_creds_set_checksum(&moderation->sanctions_creds);
 
     if (!crypto_signature_create(moderation->sanctions_creds.sig, moderation->sanctions_creds.hash,
-                                 MOD_SANCTION_HASH_SIZE, moderation->self_secret_sig_key)) {
+                                 MOD_SANCTION_HASH_SIZE, self_secret_sig_key)) {
         moderation->sanctions_creds = old_creds;
         return false;
     }
@@ -526,59 +557,47 @@ bool sanctions_list_make_creds(Moderation *moderation)
     return true;
 }
 
-/** @brief Validates sanction list credentials.
- *
- * Verifies that:
- * - the public signature key belongs to a mod or the founder
- * - the signature for the hash was made by the owner of the public signature key.
- * - the received hash matches our own hash of the new sanctions list
- * - the received checksum matches the received hash
- * - the new version is >= our current version (if our list still counts)
- *
- * Returns true on success.
- */
-static bool sanctions_creds_validate(const Moderation *_Nonnull moderation, const Mod_Sanction *_Nullable sanctions,
+static bool sanctions_creds_validate(const Moderation *_Nonnull moderation, const Logger *_Nonnull log,
+                                     const Mod_Sanction *_Nullable TOX_COUNTED_BY_OR_NULL(num_sanctions) sanctions,
                                      const Mod_Sanction_Creds *_Nonnull creds, uint16_t num_sanctions)
 {
     if (!mod_list_verify_sig_pk(moderation, creds->sig_pk)) {
-        LOGGER_WARNING(moderation->log, "Invalid credentials signature pk");
+        LOGGER_WARNING(log, "Invalid credentials signature pk");
         return false;
     }
 
-    uint8_t hash[MOD_SANCTION_HASH_SIZE];
+    uint8_t hash[MOD_SANCTION_HASH_SIZE] = {0};
 
-    if (!sanctions_list_make_hash(moderation->mem, sanctions, creds->version, num_sanctions, true, hash)) {
+    if (!sanctions_list_make_hash(sanctions, creds->version, num_sanctions, true, hash)) {
         return false;
     }
 
     if (memcmp(hash, creds->hash, MOD_SANCTION_HASH_SIZE) != 0) {
-        /* Some older/other clients might not sort the signatures.
-         * Try calculating the hash without sorting.
-         */
-        if (!sanctions_list_make_hash(moderation->mem, sanctions, creds->version, num_sanctions, false, hash)) {
+        if (!sanctions_list_make_hash(sanctions, creds->version, num_sanctions, false, hash)) {
             return false;
         }
 
         if (memcmp(hash, creds->hash, MOD_SANCTION_HASH_SIZE) != 0) {
-            LOGGER_WARNING(moderation->log, "Invalid credentials hash");
+            LOGGER_WARNING(log, "Invalid credentials hash");
             return false;
         }
     }
+
     if (creds->checksum != sanctions_creds_get_checksum(creds)) {
-        LOGGER_WARNING(moderation->log, "Invalid credentials checksum");
+        LOGGER_WARNING(log, "Invalid credentials checksum");
         return false;
     }
 
     if (moderation->shared_state_version > 0 && sanctions_list_signed_by_mods(moderation)) {
         if ((creds->version < moderation->sanctions_creds.version)
                 && !(creds->version == 0 && moderation->sanctions_creds.version == UINT32_MAX)) {
-            LOGGER_WARNING(moderation->log, "Invalid version");
+            LOGGER_WARNING(log, "Invalid version");
             return false;
         }
     }
 
     if (!crypto_signature_verify(creds->sig, hash, MOD_SANCTION_HASH_SIZE, creds->sig_pk)) {
-        LOGGER_WARNING(moderation->log, "Invalid signature");
+        LOGGER_WARNING(log, "Invalid signature");
         return false;
     }
 
@@ -587,94 +606,75 @@ static bool sanctions_creds_validate(const Moderation *_Nonnull moderation, cons
 
 bool sanctions_list_signed_by_mods(const Moderation *moderation)
 {
-    for (uint16_t i = 0; i < moderation->num_sanctions; ++i) {
-        if (!mod_list_verify_sig_pk(moderation, moderation->sanctions[i].setter_public_sig_key)) {
-            return false;
+    if (moderation->sanctions != nullptr) {
+        for (uint16_t i = 0; i < moderation->num_sanctions; ++i) {
+            if (!mod_list_verify_sig_pk(moderation, moderation->sanctions[i].setter_public_sig_key)) {
+                return false;
+            }
         }
     }
 
     return mod_list_verify_sig_pk(moderation, moderation->sanctions_creds.sig_pk);
 }
 
-bool sanctions_list_check_integrity(const Moderation *moderation, const Mod_Sanction_Creds *creds,
-                                    const Mod_Sanction *sanctions, uint16_t num_sanctions)
+bool sanctions_list_check_integrity(const Moderation *moderation, const Logger *log,
+                                    const Mod_Sanction_Creds *creds,
+                                    const Mod_Sanction *TOX_COUNTED_BY_OR_NULL(num_sanctions) sanctions,
+                                    uint16_t num_sanctions)
 {
-    for (uint16_t i = 0; i < num_sanctions; ++i) {
-        if (!sanctions_list_validate_entry(moderation, &sanctions[i])) {
-            LOGGER_WARNING(moderation->log, "Invalid entry");
+    if (num_sanctions > 0) {
+        if (sanctions == nullptr) {
             return false;
+        }
+
+        for (uint16_t i = 0; i < num_sanctions; ++i) {
+            if (!sanctions_list_validate_entry(moderation, &sanctions[i])) {
+                LOGGER_WARNING(log, "Invalid entry");
+                return false;
+            }
         }
     }
 
-    return sanctions_creds_validate(moderation, sanctions, creds, num_sanctions);
+    return sanctions_creds_validate(moderation, log, sanctions, creds, num_sanctions);
 }
 
-/** @brief Validates a sanctions list if credentials are supplied. If successful,
- *   or if no credentials are supplied, assigns new sanctions list and credentials
- *   to moderation object.
- *
- * @param moderation The moderation object being operated on.
- * @param new_sanctions The sanctions list to validate and assign to moderation object.
- * @param new_creds The new sanctions credentials to be assigned to moderation object.
- * @param num_sanctions The number of sanctions in the sanctions list.
- *
- * @retval false if sanctions credentials validation fails.
- */
-static bool sanctions_apply_new(Moderation *_Nonnull moderation, Mod_Sanction *_Nonnull new_sanctions,
+static bool sanctions_apply_new(Moderation *_Nonnull moderation, const Logger *_Nonnull log,
+                                Mod_Sanction *TOX_OWNED _Nonnull TOX_COUNTED_BY(num_sanctions) new_sanctions,
                                 const Mod_Sanction_Creds *_Nullable new_creds,
                                 uint16_t num_sanctions)
 {
     if (new_creds != nullptr) {
-        if (!sanctions_creds_validate(moderation, new_sanctions, new_creds, num_sanctions)) {
-            LOGGER_WARNING(moderation->log, "Failed to validate credentials");
+        if (!sanctions_creds_validate(moderation, log, new_sanctions, new_creds, num_sanctions)) {
+            LOGGER_WARNING(log, "Failed to validate credentials");
+            free(new_sanctions);
             return false;
         }
 
         moderation->sanctions_creds = *new_creds;
     }
 
-    qsort(new_sanctions, num_sanctions, sizeof(Mod_Sanction), compare_sanctions);
+    const Mod_Sort_Empty empty = {0};
+    mod_sanction_merge_sort(new_sanctions, num_sanctions, &empty);
 
-    sanctions_list_cleanup(moderation);
-    moderation->sanctions = new_sanctions;
-    moderation->num_sanctions = num_sanctions;
+    Mod_Sanction *old = TOX_TAKE(moderation->sanctions);
+    TOX_SET(moderation->sanctions, moderation->num_sanctions, new_sanctions, num_sanctions);
+    free(old);
 
     return true;
 }
 
-/** @brief Returns a copy of the sanctions list. The caller is responsible for freeing the
- * memory returned by this function.
- */
-static Mod_Sanction *_Nullable sanctions_list_copy(const Memory *_Nonnull mem, const Mod_Sanction *_Nonnull sanctions, uint16_t num_sanctions)
+static bool sanctions_list_remove_index(Moderation *_Nonnull moderation, const Logger *_Nonnull log,
+                                        uint16_t index, const Mod_Sanction_Creds *_Nullable creds)
 {
-    Mod_Sanction *copy = (Mod_Sanction *)mem_valloc(mem, num_sanctions, sizeof(Mod_Sanction));
-
-    if (copy == nullptr) {
-        return nullptr;
-    }
-
-    memcpy(copy, sanctions, num_sanctions * sizeof(Mod_Sanction));
-
-    return copy;
-}
-
-/** @brief Removes index-th sanction list entry.
- *
- * New credentials will be validated if creds is non-null.
- *
- * Returns true on success.
- */
-static bool sanctions_list_remove_index(Moderation *_Nonnull moderation, uint16_t index, const Mod_Sanction_Creds *_Nullable creds)
-{
-    if (index >= moderation->num_sanctions) {
+    if (index >= moderation->num_sanctions || moderation->sanctions == nullptr) {
         return false;
     }
 
-    const uint16_t new_num = moderation->num_sanctions - 1;
+    const uint16_t new_num = (uint16_t)(moderation->num_sanctions - 1U);
 
     if (new_num == 0) {
         if (creds != nullptr) {
-            if (!sanctions_creds_validate(moderation, nullptr, creds, 0)) {
+            if (!sanctions_creds_validate(moderation, log, nullptr, creds, 0)) {
                 return false;
             }
 
@@ -682,56 +682,49 @@ static bool sanctions_list_remove_index(Moderation *_Nonnull moderation, uint16_
         }
 
         sanctions_list_cleanup(moderation);
-
         return true;
     }
 
-    /* Operate on a copy of the list in case something goes wrong. */
+    Mod_Sanction *new_list = (Mod_Sanction *)calloc(new_num, sizeof(Mod_Sanction));
+
+    if (new_list == nullptr) {
+        return false;
+    }
+
+    uint16_t out = 0;
+    for (uint16_t i = 0; i < moderation->num_sanctions; ++i) {
+        if (i != index && out < new_num) {
+            new_list[out] = moderation->sanctions[i];
+            ++out;
+        }
+    }
+
+    return sanctions_apply_new(moderation, log, new_list, creds, new_num);
+}
+
+bool sanctions_list_remove_observer(Moderation *moderation, const Logger *log,
+                                    const uint8_t self_secret_sig_key[SIG_SECRET_KEY_SIZE],
+                                    const uint8_t public_key[ENC_PUBLIC_KEY_SIZE],
+                                    const Mod_Sanction_Creds *creds)
+{
     if (moderation->sanctions == nullptr) {
         return false;
     }
-    Mod_Sanction *sanctions_copy = sanctions_list_copy(moderation->mem, moderation->sanctions, moderation->num_sanctions);
 
-    if (sanctions_copy == nullptr) {
-        return false;
-    }
-
-    if (index != new_num) {
-        sanctions_copy[index] = sanctions_copy[new_num];
-    }
-
-    Mod_Sanction *new_list = (Mod_Sanction *)mem_vrealloc(moderation->mem, sanctions_copy, new_num, sizeof(Mod_Sanction));
-
-    if (new_list == nullptr) {
-        mem_delete(moderation->mem, sanctions_copy);
-        return false;
-    }
-
-    if (!sanctions_apply_new(moderation, new_list, creds, new_num)) {
-        mem_delete(moderation->mem, new_list);
-        return false;
-    }
-
-    return true;
-}
-
-bool sanctions_list_remove_observer(Moderation *moderation, const uint8_t *public_key,
-                                    const Mod_Sanction_Creds *creds)
-{
     for (uint16_t i = 0; i < moderation->num_sanctions; ++i) {
-        const Mod_Sanction *curr_sanction = &moderation->sanctions[i];
+        const Mod_Sanction curr_sanction = moderation->sanctions[i];
 
-        if (curr_sanction->type != SA_OBSERVER) {
+        if (curr_sanction.type != SA_OBSERVER) {
             continue;
         }
 
-        if (memcmp(public_key, curr_sanction->target_public_enc_key, ENC_PUBLIC_KEY_SIZE) == 0) {
-            if (!sanctions_list_remove_index(moderation, i, creds)) {
+        if (memcmp(public_key, curr_sanction.target_public_enc_key, ENC_PUBLIC_KEY_SIZE) == 0) {
+            if (!sanctions_list_remove_index(moderation, log, i, creds)) {
                 return false;
             }
 
             if (creds == nullptr) {
-                return sanctions_list_make_creds(moderation);
+                return sanctions_list_make_creds(moderation, self_secret_sig_key);
             }
 
             return true;
@@ -741,8 +734,12 @@ bool sanctions_list_remove_observer(Moderation *moderation, const uint8_t *publi
     return false;
 }
 
-bool sanctions_list_is_observer(const Moderation *moderation, const uint8_t *public_key)
+bool sanctions_list_is_observer(const Moderation *moderation, const uint8_t public_key[ENC_PUBLIC_KEY_SIZE])
 {
+    if (moderation->sanctions == nullptr) {
+        return false;
+    }
+
     for (uint16_t i = 0; i < moderation->num_sanctions; ++i) {
         const Mod_Sanction *curr_sanction = &moderation->sanctions[i];
 
@@ -767,113 +764,104 @@ bool sanctions_list_entry_exists(const Moderation *moderation, const Mod_Sanctio
     return false;
 }
 
-bool sanctions_list_add_entry(Moderation *moderation, const Mod_Sanction *sanction, const Mod_Sanction_Creds *creds)
+bool sanctions_list_add_entry(Moderation *moderation, const Logger *log,
+                              const Mod_Sanction *sanction, const Mod_Sanction_Creds *creds)
 {
     if (moderation->num_sanctions >= MOD_MAX_NUM_SANCTIONS) {
-        LOGGER_WARNING(moderation->log, "num_sanctions %d exceeds maximum", moderation->num_sanctions);
+        LOGGER_WARNING(log, "num_sanctions %u exceeds maximum", (unsigned int)moderation->num_sanctions);
         return false;
     }
 
     if (!sanctions_list_validate_entry(moderation, sanction)) {
-        LOGGER_ERROR(moderation->log, "Failed to validate sanction");
+        LOGGER_ERROR(log, "Failed to validate sanction");
         return false;
     }
 
     if (sanctions_list_entry_exists(moderation, sanction)) {
-        LOGGER_WARNING(moderation->log, "Attempted to add duplicate sanction");
+        LOGGER_WARNING(log, "Attempted to add duplicate sanction");
         return false;
-    }
-
-    /* Operate on a copy of the list in case something goes wrong. */
-    Mod_Sanction *sanctions_copy = nullptr;
-
-    if (moderation->num_sanctions > 0) {
-        if (moderation->sanctions == nullptr) {
-            return false;
-        }
-        sanctions_copy = sanctions_list_copy(moderation->mem, moderation->sanctions, moderation->num_sanctions);
-
-        if (sanctions_copy == nullptr) {
-            return false;
-        }
     }
 
     const uint16_t index = moderation->num_sanctions;
-    Mod_Sanction *new_list = (Mod_Sanction *)mem_vrealloc(moderation->mem, sanctions_copy, index + 1, sizeof(Mod_Sanction));
+    const uint16_t new_num = (uint16_t)(index + 1U);
+    Mod_Sanction *new_list = (Mod_Sanction *)calloc(new_num, sizeof(Mod_Sanction));
 
     if (new_list == nullptr) {
-        mem_delete(moderation->mem, sanctions_copy);
         return false;
+    }
+
+    if (moderation->sanctions != nullptr) {
+        for (uint16_t i = 0; i < index; ++i) {
+            new_list[i] = moderation->sanctions[i];
+        }
     }
 
     new_list[index] = *sanction;
 
-    if (!sanctions_apply_new(moderation, new_list, creds, index + 1)) {
-        mem_delete(moderation->mem, new_list);
+    return sanctions_apply_new(moderation, log, new_list, creds, new_num);
+}
+
+static bool sanctions_list_sign_entry(const Logger *_Nonnull log,
+                                      const uint8_t self_secret_sig_key[_Nonnull SIG_SECRET_KEY_SIZE],
+                                      Mod_Sanction *_Nonnull sanction)
+{
+    Mod_Sanction one[1] = {*sanction};
+    uint8_t packed_data[MOD_SANCTION_PACKED_SIZE] = {0};
+    const int packed_len = sanctions_list_pack(packed_data, sizeof(packed_data), one, 1, nullptr);
+
+    if (packed_len <= (int)SIGNATURE_SIZE || (uint32_t)packed_len > sizeof(packed_data)) {
+        LOGGER_ERROR(log, "Failed to pack sanctions list: %d", packed_len);
         return false;
     }
 
-    return true;
+    return crypto_signature_create(sanction->signature, packed_data, (size_t)packed_len - SIGNATURE_SIZE,
+                                   self_secret_sig_key);
 }
 
-/** @brief Signs packed sanction data.
- *
- * This function must be called by the owner of the entry's public_sig_key.
- *
- * Returns true on success.
- */
-static bool sanctions_list_sign_entry(const Moderation *_Nonnull moderation, Mod_Sanction *_Nonnull sanction)
+bool sanctions_list_make_entry(Moderation *moderation, const Logger *log,
+                               const uint8_t self_secret_sig_key[SIG_SECRET_KEY_SIZE],
+                               const uint8_t public_key[ENC_PUBLIC_KEY_SIZE],
+                               Mod_Sanction *sanction, uint8_t type)
 {
-    uint8_t packed_data[MOD_SANCTION_PACKED_SIZE];
-    const int packed_len = sanctions_list_pack(packed_data, sizeof(packed_data), sanction, 1, nullptr);
-
-    if (packed_len <= SIGNATURE_SIZE) {
-        LOGGER_ERROR(moderation->log, "Failed to pack sanctions list: %d", packed_len);
-        return false;
-    }
-
-    return crypto_signature_create(sanction->signature, packed_data, packed_len - SIGNATURE_SIZE,
-                                   moderation->self_secret_sig_key);
-}
-
-bool sanctions_list_make_entry(Moderation *moderation, const uint8_t *public_key, Mod_Sanction *sanction,
-                               uint8_t type)
-{
-    *sanction = (Mod_Sanction) {
-        0
-    };
+    const Mod_Sanction zero = {0};
+    *sanction = zero;
 
     if (type == SA_OBSERVER) {
         memcpy(sanction->target_public_enc_key, public_key, ENC_PUBLIC_KEY_SIZE);
     } else {
-        LOGGER_ERROR(moderation->log, "Tried to create sanction with invalid type: %u", type);
+        LOGGER_ERROR(log, "Tried to create sanction with invalid type: %u", (unsigned int)type);
         return false;
     }
 
     memcpy(sanction->setter_public_sig_key, moderation->self_public_sig_key, SIG_PUBLIC_KEY_SIZE);
-
-    /* Use a stable non-zero value to ensure deterministic signatures and hashes. */
     sanction->time_set = 1;
     sanction->type = type;
 
-    if (!sanctions_list_sign_entry(moderation, sanction)) {
-        LOGGER_ERROR(moderation->log, "Failed to sign sanction");
+    if (!sanctions_list_sign_entry(log, self_secret_sig_key, sanction)) {
+        LOGGER_ERROR(log, "Failed to sign sanction");
         return false;
     }
 
-    if (!sanctions_list_add_entry(moderation, sanction, nullptr)) {
+    if (!sanctions_list_add_entry(moderation, log, sanction, nullptr)) {
         return false;
     }
 
-    if (!sanctions_list_make_creds(moderation)) {
-        LOGGER_ERROR(moderation->log, "Failed to make credentials for new sanction");
+    if (!sanctions_list_make_creds(moderation, self_secret_sig_key)) {
+        LOGGER_ERROR(log, "Failed to make credentials for new sanction");
         return false;
     }
 
     return true;
 }
-uint16_t sanctions_list_replace_sig(Moderation *moderation, const uint8_t *public_sig_key)
+
+uint16_t sanctions_list_replace_sig(Moderation *moderation, const Logger *log,
+                                    const uint8_t self_secret_sig_key[SIG_SECRET_KEY_SIZE],
+                                    const uint8_t public_sig_key[SIG_PUBLIC_KEY_SIZE])
 {
+    if (moderation->sanctions == nullptr) {
+        return 0;
+    }
+
     uint16_t count = 0;
 
     for (uint16_t i = 0; i < moderation->num_sanctions; ++i) {
@@ -883,8 +871,8 @@ uint16_t sanctions_list_replace_sig(Moderation *moderation, const uint8_t *publi
 
         memcpy(moderation->sanctions[i].setter_public_sig_key, moderation->self_public_sig_key, SIG_PUBLIC_KEY_SIZE);
 
-        if (!sanctions_list_sign_entry(moderation, &moderation->sanctions[i])) {
-            LOGGER_ERROR(moderation->log, "Failed to sign sanction");
+        if (!sanctions_list_sign_entry(log, self_secret_sig_key, &moderation->sanctions[i])) {
+            LOGGER_ERROR(log, "Failed to sign sanction");
             continue;
         }
 
@@ -892,7 +880,7 @@ uint16_t sanctions_list_replace_sig(Moderation *moderation, const uint8_t *publi
     }
 
     if (count > 0) {
-        if (!sanctions_list_make_creds(moderation)) {
+        if (!sanctions_list_make_creds(moderation, self_secret_sig_key)) {
             return 0;
         }
     }
@@ -902,8 +890,18 @@ uint16_t sanctions_list_replace_sig(Moderation *moderation, const uint8_t *publi
 
 void sanctions_list_cleanup(Moderation *moderation)
 {
-    mem_delete(moderation->mem, moderation->sanctions);
+    Mod_Sanction *old = TOX_TAKE(moderation->sanctions);
+    TOX_SET(moderation->sanctions, moderation->num_sanctions, nullptr, 0);
+    free(old);
+}
 
-    moderation->sanctions = nullptr;
-    moderation->num_sanctions = 0;
+void moderation_cleanup(Moderation *TOX_EMPTIES moderation)
+{
+    Mod_Sanction *old_s = TOX_TAKE(moderation->sanctions);
+    TOX_SET(moderation->sanctions, moderation->num_sanctions, nullptr, 0);
+    free(old_s);
+
+    Mod_List_Entry *old_m = TOX_TAKE(moderation->mods);
+    TOX_SET(moderation->mods, moderation->num_mods, nullptr, 0);
+    free(old_m);
 }

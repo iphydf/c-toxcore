@@ -5,6 +5,7 @@
 #include "events_alloc.h"
 
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../attributes.h"
@@ -12,6 +13,7 @@
 #include "../bin_unpack.h"
 #include "../ccompat.h"
 #include "../mem.h"
+#include "../os_memory.h"
 #include "../tox.h"
 #include "../tox_event.h"
 #include "../tox_event_struct.h"
@@ -29,7 +31,7 @@ struct Tox_Event_Group_Topic {
     uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE];
     uint32_t peer_id;
     uint8_t peer_public_key[TOX_PUBLIC_KEY_SIZE];
-    uint8_t *_Nullable topic;
+    uint8_t *TOX_OWNED _Nullable TOX_COUNTED_BY_OR_NULL(topic_length) topic;
     uint32_t topic_length;
 };
 
@@ -42,6 +44,20 @@ uint32_t tox_event_group_topic_get_group_number(const Tox_Event_Group_Topic *gro
 {
     assert(group_topic != nullptr);
     return group_topic->group_number;
+}
+
+static bool unpack_field_topic(Tox_Event_Group_Topic *_Nonnull event, Bin_Unpack *_Nonnull bu)
+{
+    Bin_Unpack_Bytes tmp = {nullptr, 0};
+    if (!bin_unpack_bin(bu, &tmp)) {
+        free(TOX_TAKE(tmp.data));
+        return false;
+    }
+    uint8_t *old = TOX_TAKE(event->topic);
+    uint8_t *new_data = TOX_TAKE(tmp.data);
+    TOX_SET(event->topic, event->topic_length, new_data, tmp.length);
+    free(old);
+    return true;
 }
 
 static bool tox_event_group_topic_set_group_chat_id(Tox_Event_Group_Topic *_Nonnull group_topic, const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE])
@@ -80,14 +96,12 @@ const uint8_t *tox_event_group_topic_get_peer_public_key(const Tox_Event_Group_T
 }
 
 static bool tox_event_group_topic_set_topic(Tox_Event_Group_Topic *_Nonnull group_topic,
-        const Memory *_Nonnull mem, const uint8_t *_Nullable topic, uint32_t topic_length)
+        const Memory *_Nonnull mem, const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(topic_length) topic, uint32_t topic_length)
 {
     assert(group_topic != nullptr);
-    if (group_topic->topic != nullptr) {
-        mem_delete(mem, group_topic->topic);
-        group_topic->topic = nullptr;
-        group_topic->topic_length = 0;
-    }
+    uint8_t *old_topic = TOX_TAKE(group_topic->topic);
+    TOX_SET(group_topic->topic, group_topic->topic_length, nullptr, 0);
+    free(old_topic);
 
     if (topic == nullptr) {
         assert(topic_length == 0);
@@ -95,8 +109,7 @@ static bool tox_event_group_topic_set_topic(Tox_Event_Group_Topic *_Nonnull grou
     }
 
     if (topic_length == 0) {
-        group_topic->topic = nullptr;
-        group_topic->topic_length = 0;
+        TOX_SET(group_topic->topic, group_topic->topic_length, nullptr, 0);
         return true;
     }
 
@@ -107,8 +120,7 @@ static bool tox_event_group_topic_set_topic(Tox_Event_Group_Topic *_Nonnull grou
     }
 
     memcpy(topic_copy, topic, topic_length);
-    group_topic->topic = topic_copy;
-    group_topic->topic_length = topic_length;
+    TOX_SET(group_topic->topic, group_topic->topic_length, topic_copy, topic_length);
     return true;
 }
 uint32_t tox_event_group_topic_get_topic_length(const Tox_Event_Group_Topic *group_topic)
@@ -124,13 +136,13 @@ const uint8_t *tox_event_group_topic_get_topic(const Tox_Event_Group_Topic *grou
 
 static void tox_event_group_topic_construct(Tox_Event_Group_Topic *_Nonnull group_topic)
 {
-    *group_topic = (Tox_Event_Group_Topic) {
-        0
-    };
+    (void)group_topic;
 }
-static void tox_event_group_topic_destruct(Tox_Event_Group_Topic *_Nonnull group_topic, const Memory *_Nonnull mem)
+static void tox_event_group_topic_destruct(Tox_Event_Group_Topic *TOX_EMPTIES _Nonnull group_topic, const Memory *_Nonnull mem)
 {
-    mem_delete(mem, group_topic->topic);
+    uint8_t *old_topic = TOX_TAKE(group_topic->topic);
+    TOX_SET(group_topic->topic, group_topic->topic_length, nullptr, 0);
+    free(old_topic);
 }
 
 bool tox_event_group_topic_pack(
@@ -155,7 +167,7 @@ static bool tox_event_group_topic_unpack_into(Tox_Event_Group_Topic *_Nonnull ev
            && bin_unpack_bin_fixed(bu, event->group_chat_id, TOX_GROUP_CHAT_ID_SIZE)
            && bin_unpack_u32(bu, &event->peer_id)
            && bin_unpack_bin_fixed(bu, event->peer_public_key, TOX_PUBLIC_KEY_SIZE)
-           && bin_unpack_bin(bu, &event->topic, &event->topic_length);
+           && unpack_field_topic(event, bu);
 }
 
 /*****************************************************
@@ -169,10 +181,10 @@ const Tox_Event_Group_Topic *tox_event_get_group_topic(const Tox_Event *event)
     return event->type == TOX_EVENT_TYPE_GROUP_TOPIC ? event->data.group_topic : nullptr;
 }
 
-Tox_Event_Group_Topic *tox_event_group_topic_new(const Memory *mem)
+Tox_Event_Group_Topic *TOX_OWNED _Nullable tox_event_group_topic_new(const Memory *mem)
 {
     Tox_Event_Group_Topic *const group_topic =
-        (Tox_Event_Group_Topic *)mem_alloc(mem, sizeof(Tox_Event_Group_Topic));
+        (Tox_Event_Group_Topic *)calloc(1, sizeof(Tox_Event_Group_Topic));
 
     if (group_topic == nullptr) {
         return nullptr;
@@ -182,48 +194,46 @@ Tox_Event_Group_Topic *tox_event_group_topic_new(const Memory *mem)
     return group_topic;
 }
 
-void tox_event_group_topic_free(Tox_Event_Group_Topic *group_topic, const Memory *mem)
+void tox_event_group_topic_free(Tox_Event_Group_Topic *TOX_OWNED _Nullable group_topic, const Memory *mem)
 {
+    (void)mem;
     if (group_topic != nullptr) {
         tox_event_group_topic_destruct(group_topic, mem);
+        free(group_topic);
     }
-    mem_delete(mem, group_topic);
 }
 
-static void tox_events_add_group_topic(Tox_Events_State *_Nonnull state, Tox_Event_Group_Topic *_Nonnull group_topic)
+static void tox_events_add_group_topic(Tox_Events_State *_Nonnull state, Tox_Event_Group_Topic *TOX_OWNED _Nonnull group_topic)
 {
+    const Memory *mem = os_memory();
     if (state->events == nullptr) {
-        tox_event_group_topic_free(group_topic, state->mem);
+        tox_event_group_topic_free(group_topic, mem);
         return;
     }
 
-    Tox_Event event;
+    Tox_Event event = {0};
     event.type = TOX_EVENT_TYPE_GROUP_TOPIC;
     event.data.group_topic = group_topic;
 
     if (!tox_events_add(state->events, &event)) {
-        tox_event_group_topic_free(group_topic, state->mem);
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
     }
 }
 
-bool tox_event_group_topic_unpack(
-    Tox_Event_Group_Topic **event, Bin_Unpack *bu, const Memory *mem)
+Tox_Event_Group_Topic *TOX_OWNED _Nullable tox_event_group_topic_unpack(Bin_Unpack *bu, const Memory *mem)
 {
-    assert(event != nullptr);
-    Tox_Event_Group_Topic *const unpacked = tox_event_group_topic_new(mem);
+    Tox_Event_Group_Topic *TOX_SINGLE const unpacked = tox_event_group_topic_new(mem);
 
     if (unpacked == nullptr) {
-        return false;
+        return nullptr;
     }
 
     if (!tox_event_group_topic_unpack_into(unpacked, bu)) {
         tox_event_group_topic_free(unpacked, mem);
-        return false;
+        return nullptr;
     }
 
-    *event = unpacked;
-    return true;
+    return unpacked;
 }
 
 /*****************************************************
@@ -237,10 +247,10 @@ void tox_events_handle_group_topic(
     const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE],
     uint32_t peer_id,
     const uint8_t peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE],
-    const uint8_t *topic, size_t topic_length,
+    const uint8_t *TOX_COUNTED_BY_OR_NULL(topic_length) topic, size_t topic_length,
     Tox_Events_State *state)
 {
-    Tox_Event_Group_Topic *group_topic = tox_event_group_topic_new(state->mem);
+    Tox_Event_Group_Topic *TOX_SINGLE group_topic = tox_event_group_topic_new(os_memory());
 
     if (group_topic == nullptr) {
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
@@ -251,8 +261,8 @@ void tox_events_handle_group_topic(
     tox_event_group_topic_set_group_chat_id(group_topic, group_chat_id);
     tox_event_group_topic_set_peer_id(group_topic, peer_id);
     tox_event_group_topic_set_peer_public_key(group_topic, peer_public_key);
-    if (!tox_event_group_topic_set_topic(group_topic, state->mem, topic, topic_length)) {
-        tox_event_group_topic_free(group_topic, state->mem);
+    if (!tox_event_group_topic_set_topic(group_topic, os_memory(), topic, topic_length)) {
+        tox_event_group_topic_free(group_topic, os_memory());
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
         return;
     }

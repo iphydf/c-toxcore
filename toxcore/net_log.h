@@ -18,7 +18,8 @@
 extern "C" {
 #endif
 
-void net_log_data(const Logger *_Nonnull log, const char *_Nonnull message, const uint8_t *_Nonnull buffer,
+void net_log_data(const Logger *_Nonnull log, const char *_Nonnull message,
+                  const uint8_t *_Nonnull TOX_COUNTED_BY(buflen) buffer,
                   uint16_t buflen, const IP_Port *_Nonnull ip_port, long res);
 
 #ifdef __cplusplus

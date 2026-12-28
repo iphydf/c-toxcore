@@ -5,11 +5,17 @@
 
 /**
  * Memory allocation and deallocation functions.
+ *
+ * In Safe C mode, allocations map directly to standard `calloc`/`realloc`/`free`
+ * so the compiler tracks `_Owned` lifetimes and zero-initialisation for structs
+ * containing pointers without any `__unsafe` allocator wrappers.
  */
 #ifndef C_TOXCORE_TOXCORE_MEM_H
 #define C_TOXCORE_TOXCORE_MEM_H
 
+#include <stdbool.h>
 #include <stdint.h>     // uint*_t
+#include <stdlib.h>
 
 #include "attributes.h"
 
@@ -17,100 +23,21 @@
 extern "C" {
 #endif
 
-/**
- * @brief Allocate a byte array, similar to malloc.
- *
- * @thread any
- */
-GNU_ALLOC_SIZE(2)
-typedef void *_Nullable memory_malloc_cb(void *_Nullable self, uint32_t size);
-/**
- * @brief Reallocate a byte array, similar to realloc.
- *
- * @thread any
- */
-GNU_ALLOC_SIZE(3)
-typedef void *_Nullable memory_realloc_cb(void *_Nullable self, void *_Nullable ptr, uint32_t new_size);
-/**
- * @brief Deallocate a byte or object array, similar to free.
- *
- * @thread any
- */
-typedef void memory_dealloc_cb(void *_Nullable self, void *_Nullable ptr);
-
-/** @brief Functions wrapping standard C memory allocation functions. */
-typedef struct Memory_Funcs {
-    memory_malloc_cb *_Nonnull malloc_callback;
-    memory_realloc_cb *_Nonnull realloc_callback;
-    memory_dealloc_cb *_Nonnull dealloc_callback;
-} Memory_Funcs;
-
 typedef struct Memory {
-    const Memory_Funcs *_Nonnull funcs;
-    void *_Nullable self;
+    bool is_secure;
 } Memory;
 
-/**
- * @brief Allocate an array of a given size for built-in types.
- *
- * The array will not be initialised. Supported built-in types are
- * `uint8_t`, `int8_t`, and `int16_t`.
- */
-GNU_ALLOC_SIZE(2)
-void *_Nullable mem_balloc(const Memory *_Nonnull mem, uint32_t size);
+bool mem_is_secure(const Memory *_Nonnull mem);
 
-/**
- * @brief Resize an array of a given size for built-in types.
- *
- * If used for a type other than byte-sized types, `new_size` needs to be
- * manually multiplied by the element size.
- */
-GNU_ALLOC_SIZE(3)
-void *_Nullable mem_brealloc(const Memory *_Nonnull mem, void *_Nullable ptr, uint32_t new_size);
-
-/**
- * @brief Allocate a single zero-initialised object.
- *
- * Always use as `(T *)mem_alloc(mem, sizeof(T))`.
- *
- * @param mem The memory allocator.
- * @param size Size in bytes of each element.
- */
-GNU_ALLOC_SIZE(2)
-void *_Nullable mem_alloc(const Memory *_Nonnull mem, uint32_t size);
-
-/**
- * @brief Allocate a vector (array) of objects.
- *
- * Always use as `(T *)mem_valloc(mem, N, sizeof(T))`.
- */
-GNU_ALLOC_SIZE(2, 3)
-void *_Nullable mem_valloc(const Memory *_Nonnull mem, uint32_t nmemb, uint32_t size);
-
-/**
- * @brief Resize an object vector.
- *
- * Changes the size of (and possibly moves) the memory block pointed to by
- * @p ptr to be large enough for an array of @p nmemb elements, each of which
- * is @p size bytes. It is similar to the call
- *
- * @code
- * realloc(ptr, nmemb * size);
- * @endcode
- *
- * However, unlike that `realloc()` call, `mem_vrealloc()` fails safely in the
- * case where the multiplication would overflow. If such an overflow occurs,
- * `mem_vrealloc()` returns `nullptr`.
- */
-GNU_ALLOC_SIZE(3, 4)
-void *_Nullable mem_vrealloc(const Memory *_Nonnull mem, void *_Nullable ptr, uint32_t nmemb, uint32_t size);
-
-/** @brief Free an array, object, or object vector. */
-void mem_delete(const Memory *_Nonnull mem, void *_Nullable ptr);
+#define mem_alloc(mem, size) calloc(1, (size))
+#define mem_valloc(mem, nmemb, size) calloc((nmemb), (size))
+#define mem_balloc(mem, size) calloc(1, (size))
+#define mem_brealloc(mem, ptr, new_size) realloc((ptr), (new_size))
+#define mem_vrealloc(mem, ptr, nmemb, size) realloc((ptr), (size_t)(nmemb) * (size_t)(size))
+#define mem_delete(mem, ptr) free((ptr))
 
 #ifdef __cplusplus
 } /* extern "C" */
 #endif
 
 #endif /* C_TOXCORE_TOXCORE_MEM_H */
-

@@ -10,12 +10,12 @@
 #include "ccompat.h"
 #include "rng.h"
 
-static void os_random_bytes(void *_Nonnull self, uint8_t *_Nonnull bytes, uint32_t length)
+static void os_random_bytes(uint8_t *_Nonnull TOX_COUNTED_BY(length) bytes, uint32_t length)
 {
     randombytes(bytes, length);
 }
 
-static uint32_t os_random_uniform(void *_Nonnull self, uint32_t upper_bound)
+static uint32_t os_random_uniform(uint32_t upper_bound)
 {
     return randombytes_uniform(upper_bound);
 }
@@ -27,15 +27,13 @@ static const Random_Funcs os_random_funcs = {
 
 const Random os_random_obj = {&os_random_funcs};
 
-const Random *os_random(void)
+const Random *TOX_STATIC os_random(void)
 {
 #ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
     if ((true)) {
         return nullptr;
     }
 #endif /* FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION */
-    // It is safe to call this function more than once and from different
-    // threads -- subsequent calls won't have any effects.
     if (sodium_init() == -1) {
         return nullptr;
     }

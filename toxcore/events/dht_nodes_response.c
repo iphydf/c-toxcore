@@ -2,9 +2,14 @@
  * Copyright © 2023-2026 The TokTok team.
  */
 
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "events_alloc.h"
 
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../attributes.h"
@@ -12,6 +17,7 @@
 #include "../bin_unpack.h"
 #include "../ccompat.h"
 #include "../mem.h"
+#include "../os_memory.h"
 #include "../tox.h"
 #include "../tox_event.h"
 #include "../tox_event_struct.h"
@@ -27,7 +33,7 @@
 
 struct Tox_Event_Dht_Nodes_Response {
     uint8_t public_key[TOX_PUBLIC_KEY_SIZE];
-    char *_Nullable ip;
+    char *TOX_OWNED _Nullable TOX_NULL_TERMINATED ip;
     uint32_t ip_length;
     Tox_Port port;
 };
@@ -45,14 +51,12 @@ const uint8_t *tox_event_dht_nodes_response_get_public_key(const Tox_Event_Dht_N
 }
 
 static bool tox_event_dht_nodes_response_set_ip(Tox_Event_Dht_Nodes_Response *_Nonnull dht_nodes_response,
-        const Memory *_Nonnull mem, const char *_Nullable ip, uint32_t ip_length)
+        const Memory *_Nonnull mem, const char *_Nullable TOX_COUNTED_BY_OR_NULL(ip_length) ip, uint32_t ip_length)
 {
+    (void)mem;
     assert(dht_nodes_response != nullptr);
-    if (dht_nodes_response->ip != nullptr) {
-        mem_delete(mem, dht_nodes_response->ip);
-        dht_nodes_response->ip = nullptr;
-        dht_nodes_response->ip_length = 0;
-    }
+    free(TOX_TAKE(dht_nodes_response->ip));
+    dht_nodes_response->ip_length = 0;
 
     if (ip == nullptr) {
         assert(ip_length == 0);
@@ -63,15 +67,11 @@ static bool tox_event_dht_nodes_response_set_ip(Tox_Event_Dht_Nodes_Response *_N
         return false;
     }
 
-    char *ip_copy = (char *)mem_balloc(mem, ip_length + 1);
-
-    if (ip_copy == nullptr) {
+    char *TOX_NULL_TERMINATED _Nullable nt_copy = strndup(ip, ip_length);
+    if (nt_copy == nullptr) {
         return false;
     }
-
-    memcpy(ip_copy, ip, ip_length);
-    ip_copy[ip_length] = 0;
-    dht_nodes_response->ip = ip_copy;
+    dht_nodes_response->ip = nt_copy;
     dht_nodes_response->ip_length = ip_length;
     return true;
 }
@@ -99,15 +99,13 @@ Tox_Port tox_event_dht_nodes_response_get_port(const Tox_Event_Dht_Nodes_Respons
 
 static void tox_event_dht_nodes_response_construct(Tox_Event_Dht_Nodes_Response *_Nonnull dht_nodes_response)
 {
-    *dht_nodes_response = (Tox_Event_Dht_Nodes_Response) {
-        {
-            0
-        }
-    };
+    (void)dht_nodes_response;
 }
-static void tox_event_dht_nodes_response_destruct(Tox_Event_Dht_Nodes_Response *_Nonnull dht_nodes_response, const Memory *_Nonnull mem)
+static void tox_event_dht_nodes_response_destruct(Tox_Event_Dht_Nodes_Response *TOX_EMPTIES _Nonnull dht_nodes_response, const Memory *_Nonnull mem)
 {
-    mem_delete(mem, dht_nodes_response->ip);
+    (void)mem;
+    free(TOX_TAKE(dht_nodes_response->ip));
+    dht_nodes_response->ip_length = 0;
 }
 
 bool tox_event_dht_nodes_response_pack(
@@ -115,7 +113,7 @@ bool tox_event_dht_nodes_response_pack(
 {
     return bin_pack_array(bp, 3)
            && bin_pack_bin(bp, event->public_key, TOX_PUBLIC_KEY_SIZE)
-           && bin_pack_str(bp, event->ip, event->ip_length)
+           && (event->ip == nullptr ? bin_pack_str(bp, nullptr, 0) : bin_pack_str(bp, TOX_STR_TO_INDEXABLE(event->ip), event->ip_length))
            && bin_pack_u16(bp, event->port);
 }
 
@@ -126,9 +124,22 @@ static bool tox_event_dht_nodes_response_unpack_into(Tox_Event_Dht_Nodes_Respons
         return false;
     }
 
-    return bin_unpack_bin_fixed(bu, event->public_key, TOX_PUBLIC_KEY_SIZE)
-           && bin_unpack_str(bu, &event->ip, &event->ip_length)
-           && bin_unpack_u16(bu, &event->port);
+    if (!bin_unpack_bin_fixed(bu, event->public_key, TOX_PUBLIC_KEY_SIZE)) {
+        return false;
+    }
+
+    Bin_Unpack_Str tmp = {nullptr, 0, 0};
+    if (!bin_unpack_str(bu, &tmp)) {
+        free(TOX_TAKE(tmp.data));
+        return false;
+    }
+    const bool set_ok = tox_event_dht_nodes_response_set_ip(event, os_memory(), tmp.data, tmp.length);
+    free(TOX_TAKE(tmp.data));
+    if (!set_ok) {
+        return false;
+    }
+
+    return bin_unpack_u16(bu, &event->port);
 }
 
 /*****************************************************
@@ -142,10 +153,10 @@ const Tox_Event_Dht_Nodes_Response *tox_event_get_dht_nodes_response(const Tox_E
     return event->type == TOX_EVENT_TYPE_DHT_NODES_RESPONSE ? event->data.dht_nodes_response : nullptr;
 }
 
-Tox_Event_Dht_Nodes_Response *tox_event_dht_nodes_response_new(const Memory *mem)
+Tox_Event_Dht_Nodes_Response *TOX_OWNED _Nullable tox_event_dht_nodes_response_new(const Memory *mem)
 {
     Tox_Event_Dht_Nodes_Response *const dht_nodes_response =
-        (Tox_Event_Dht_Nodes_Response *)mem_alloc(mem, sizeof(Tox_Event_Dht_Nodes_Response));
+        (Tox_Event_Dht_Nodes_Response *)calloc(1, sizeof(Tox_Event_Dht_Nodes_Response));
 
     if (dht_nodes_response == nullptr) {
         return nullptr;
@@ -155,48 +166,46 @@ Tox_Event_Dht_Nodes_Response *tox_event_dht_nodes_response_new(const Memory *mem
     return dht_nodes_response;
 }
 
-void tox_event_dht_nodes_response_free(Tox_Event_Dht_Nodes_Response *dht_nodes_response, const Memory *mem)
+void tox_event_dht_nodes_response_free(Tox_Event_Dht_Nodes_Response *TOX_OWNED _Nullable dht_nodes_response, const Memory *mem)
 {
+    (void)mem;
     if (dht_nodes_response != nullptr) {
         tox_event_dht_nodes_response_destruct(dht_nodes_response, mem);
+        free(dht_nodes_response);
     }
-    mem_delete(mem, dht_nodes_response);
 }
 
-static void tox_events_add_dht_nodes_response(Tox_Events_State *_Nonnull state, Tox_Event_Dht_Nodes_Response *_Nonnull dht_nodes_response)
+static void tox_events_add_dht_nodes_response(Tox_Events_State *_Nonnull state, Tox_Event_Dht_Nodes_Response *TOX_OWNED _Nonnull dht_nodes_response)
 {
+    const Memory *mem = os_memory();
     if (state->events == nullptr) {
-        tox_event_dht_nodes_response_free(dht_nodes_response, state->mem);
+        tox_event_dht_nodes_response_free(dht_nodes_response, mem);
         return;
     }
 
-    Tox_Event event;
+    Tox_Event event = {0};
     event.type = TOX_EVENT_TYPE_DHT_NODES_RESPONSE;
     event.data.dht_nodes_response = dht_nodes_response;
 
     if (!tox_events_add(state->events, &event)) {
-        tox_event_dht_nodes_response_free(dht_nodes_response, state->mem);
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
     }
 }
 
-bool tox_event_dht_nodes_response_unpack(
-    Tox_Event_Dht_Nodes_Response **event, Bin_Unpack *bu, const Memory *mem)
+Tox_Event_Dht_Nodes_Response *TOX_OWNED _Nullable tox_event_dht_nodes_response_unpack(Bin_Unpack *bu, const Memory *mem)
 {
-    assert(event != nullptr);
-    Tox_Event_Dht_Nodes_Response *const unpacked = tox_event_dht_nodes_response_new(mem);
+    Tox_Event_Dht_Nodes_Response *TOX_SINGLE const unpacked = tox_event_dht_nodes_response_new(mem);
 
     if (unpacked == nullptr) {
-        return false;
+        return nullptr;
     }
 
     if (!tox_event_dht_nodes_response_unpack_into(unpacked, bu)) {
         tox_event_dht_nodes_response_free(unpacked, mem);
-        return false;
+        return nullptr;
     }
 
-    *event = unpacked;
-    return true;
+    return unpacked;
 }
 
 /*****************************************************
@@ -207,11 +216,11 @@ bool tox_event_dht_nodes_response_unpack(
 
 void tox_events_handle_dht_nodes_response(
     const uint8_t public_key[_Nonnull TOX_PUBLIC_KEY_SIZE],
-    const char *ip, uint32_t ip_length,
+    const char *TOX_COUNTED_BY_OR_NULL(ip_length) ip, uint32_t ip_length,
     Tox_Port port,
     Tox_Events_State *state)
 {
-    Tox_Event_Dht_Nodes_Response *dht_nodes_response = tox_event_dht_nodes_response_new(state->mem);
+    Tox_Event_Dht_Nodes_Response *TOX_SINGLE dht_nodes_response = tox_event_dht_nodes_response_new(os_memory());
 
     if (dht_nodes_response == nullptr) {
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
@@ -219,8 +228,8 @@ void tox_events_handle_dht_nodes_response(
     }
 
     tox_event_dht_nodes_response_set_public_key(dht_nodes_response, public_key);
-    if (!tox_event_dht_nodes_response_set_ip(dht_nodes_response, state->mem, ip, ip_length)) {
-        tox_event_dht_nodes_response_free(dht_nodes_response, state->mem);
+    if (!tox_event_dht_nodes_response_set_ip(dht_nodes_response, os_memory(), ip, ip_length)) {
+        tox_event_dht_nodes_response_free(dht_nodes_response, os_memory());
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
         return;
     }
@@ -238,6 +247,6 @@ void tox_events_handle_dht_nodes_response_dispatch(Tox *tox, const Tox_Event_Dht
     }
 
     tox_unlock(tox);
-    callback(tox, event->public_key, (const char *)event->ip, event->ip_length, event->port, user_data);
+    callback(tox, event->public_key, event->ip, event->ip_length, event->port, user_data);
     tox_lock(tox);
 }

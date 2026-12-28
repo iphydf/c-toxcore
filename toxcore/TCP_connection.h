@@ -17,6 +17,7 @@
 #include "TCP_common.h"
 #include "attributes.h"
 #include "crypto_core.h"
+#include "ev.h"
 #include "forwarding.h"
 #include "logger.h"
 #include "mem.h"
@@ -45,20 +46,13 @@ extern "C" {
 
 #define MAX_FRIEND_TCP_CONNECTIONS 6
 
-/** Time until connection to friend gets killed (if it doesn't get locked within that time) */
 #define TCP_CONNECTION_ANNOUNCE_TIMEOUT TCP_CONNECTION_TIMEOUT
 
-/** How long we try to get back to a relay that we lost, in seconds. */
 #define TCP_RECONNECT_TIMEOUT 60
-/** How often a relay may close the connection right after we connect, until we forget it. */
 #define MAX_QUICK_LOSSES 5
 
-/** @brief The amount of recommended connections for each friend
- * NOTE: Must be at most (MAX_FRIEND_TCP_CONNECTIONS / 2)
- */
 #define RECOMMENDED_FRIEND_TCP_CONNECTIONS (MAX_FRIEND_TCP_CONNECTIONS / 2)
 
-/** Number of TCP connections used for onion purposes. */
 #define NUM_ONION_TCP_CONNECTIONS RECOMMENDED_FRIEND_TCP_CONNECTIONS
 
 typedef struct TCP_Conn_to {
@@ -69,238 +63,150 @@ typedef struct TCP_Conn_to {
 
 typedef struct TCP_Connection_to {
     uint8_t status;
-    uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE]; /* The dht public key of the peer */
+    uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE];
 
     TCP_Conn_to connections[MAX_FRIEND_TCP_CONNECTIONS];
 
-    int id; /* id used in callbacks. */
+    int id;
 } TCP_Connection_to;
 
 typedef struct TCP_con {
     uint8_t status;
-    TCP_Client_Connection *_Nullable connection;
+    TCP_Client_Connection *TOX_OWNED _Nullable connection;
     uint64_t connected_time;
-    uint64_t online_time; /* When we last connected to the relay. */
-    uint64_t lost_time; /* When we lost it, 0 if we didn't. */
-    uint64_t last_try_time; /* When we last tried to get back to it. */
-    uint32_t try_interval; /* How long we wait for the next try if the relay doesn't answer. */
-    uint32_t num_quick_losses; /* How often in a row we lost it right after we connected. */
+    uint64_t online_time;
+    uint64_t lost_time;
+    uint64_t last_try_time;
+    uint32_t try_interval;
+    uint32_t num_quick_losses;
     uint32_t lock_count;
     uint32_t sleep_count;
     bool onion;
 
-    /* Only used when connection is sleeping. */
     IP_Port ip_port;
     uint8_t relay_pk[CRYPTO_PUBLIC_KEY_SIZE];
-    bool unsleep; /* set to 1 to unsleep connection. */
+    bool unsleep;
 } TCP_con;
+
+typedef enum TCP_Connections_Event_Type {
+    TCP_CONN_EVENT_NONE = 0,
+    TCP_CONN_EVENT_DATA,
+    TCP_CONN_EVENT_OOB,
+    TCP_CONN_EVENT_ONION,
+    TCP_CONN_EVENT_FORWARDING,
+} TCP_Connections_Event_Type;
+
+typedef struct TCP_Connections_Event {
+    TCP_Connections_Event_Type type;
+    int crypt_connection_id;
+    TCP_Connections_Number tcp_connections_number;
+    uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE];
+    uint16_t length;
+    uint8_t data[MAX_PACKET_SIZE];
+} TCP_Connections_Event;
 
 typedef struct TCP_Connections TCP_Connections;
 
-const uint8_t *_Nonnull tcp_connections_public_key(const TCP_Connections *_Nonnull tcp_c);
+const uint8_t *_Nonnull TOX_COUNTED_BY(CRYPTO_PUBLIC_KEY_SIZE) tcp_connections_public_key(const TCP_Connections *_Nonnull tcp_c);
 
 uint32_t tcp_connections_count(const TCP_Connections *_Nonnull tcp_c);
 
-/** @brief Returns the number of connected TCP relays. */
 uint32_t tcp_connected_relays_count(const TCP_Connections *_Nonnull tcp_c);
 
-/** @brief Returns true if we know of a valid TCP relay with the passed public key. */
-bool tcp_relay_is_valid(const TCP_Connections *_Nonnull tcp_c, const uint8_t relay_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE]);
+bool tcp_relay_is_valid(const TCP_Connections *_Nonnull tcp_c, const Logger *_Nonnull logger,
+                        const uint8_t relay_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE]);
 
-/** @brief Send a packet to the TCP connection.
- *
- * return -1 on failure.
- * return 0 on success.
- */
-int send_packet_tcp_connection(const TCP_Connections *_Nonnull tcp_c, int connections_number, const uint8_t *_Nonnull packet, uint16_t length);
+int send_packet_tcp_connection(TCP_Connections *_Nonnull tcp_c, const Logger *_Nonnull logger,
+                               int connections_number,
+                               const uint8_t *_Nonnull TOX_COUNTED_BY(length) packet, uint16_t length);
 
-/** @brief Put a TCP connection number for use in send_tcp_onion_request in `number`.
- *
- * TODO(irungentoo): This number is just the index of an array that the elements
- * can change without warning.
- *
- * return true on success.
- * return false on failure.
- */
 bool get_random_tcp_onion_conn_number(const TCP_Connections *_Nonnull tcp_c, TCP_Connections_Number *_Nonnull number);
 
-/** @brief Return the public key of the relay with this TCP connection number.
- *
- * @retval NULL if we aren't connected to it.
- */
-const uint8_t *_Nullable tcp_connections_relay_public_key(const TCP_Connections *_Nonnull tcp_c, TCP_Connections_Number number);
+const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(CRYPTO_PUBLIC_KEY_SIZE) tcp_connections_relay_public_key(const TCP_Connections *_Nonnull tcp_c,
+        TCP_Connections_Number number);
 
-/** @brief Put IP_Port of a random onion TCP connection in ip_port.
- *
- * return true on success.
- * return false on failure.
- */
-bool tcp_get_random_conn_ip_port(const TCP_Connections *_Nonnull tcp_c, IP_Port *_Nonnull ip_port);
+bool tcp_get_random_conn_ip_port(const TCP_Connections *_Nonnull tcp_c, const Logger *_Nonnull logger,
+                                 IP_Port *_Nonnull ip_port);
 
-/** @brief Send an onion packet via the TCP relay corresponding to tcp_connections_number.
- *
- * return 0 on success.
- * return -1 on failure.
- */
-int tcp_send_onion_request(TCP_Connections *_Nonnull tcp_c, TCP_Connections_Number tcp_connections_number, const uint8_t *_Nonnull data, uint16_t length);
+int tcp_send_onion_request(TCP_Connections *_Nonnull tcp_c, const Logger *_Nonnull logger,
+                           TCP_Connections_Number tcp_connections_number,
+                           const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length);
 
-/** @brief Set if we want TCP_connection to allocate some connection for onion use.
- *
- * If status is 1, allocate some connections. if status is 0, don't.
- *
- * return 0 on success.
- * return -1 on failure.
- */
 int set_tcp_onion_status(TCP_Connections *_Nonnull tcp_c, bool status);
 
-/** @brief Stay connected to a TCP relay, even if nobody uses it.
- *
- * Call this again after losing the connection.
- *
- * @retval true if we're connected to it.
- */
-bool tcp_keep_relay(TCP_Connections *_Nonnull tcp_c, const uint8_t relay_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE]);
+bool tcp_keep_relay(TCP_Connections *_Nonnull tcp_c, const Logger *_Nonnull logger,
+                    const uint8_t relay_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE]);
 
-/** @brief Copies TCP relays that we're connected to, or that are sleeping because we don't need them.
- *
- * Return number of relays copied (at most `max_num`).
- */
-uint32_t tcp_copy_known_relays(const TCP_Connections *_Nonnull tcp_c, Node_format *_Nonnull tcp_relays, uint16_t max_num);
+uint32_t tcp_copy_known_relays(const TCP_Connections *_Nonnull tcp_c, const Logger *_Nonnull logger,
+                               Node_format *_Nonnull TOX_COUNTED_BY(max_num) tcp_relays, uint16_t max_num);
 
-/**
- * Send a forward request to the TCP relay with IP_Port tcp_forwarder,
- * requesting to forward data via a chain of dht nodes starting with dht_node.
- * A chain_length of 0 means that dht_node is the final destination of data.
- *
- * return 0 on success.
- * return -1 on failure.
- */
-int tcp_send_forward_request(const Logger *_Nonnull logger, TCP_Connections *_Nonnull tcp_c, const IP_Port *_Nonnull tcp_forwarder, const IP_Port *_Nonnull dht_node,
-                             const uint8_t *_Nonnull chain_keys, uint16_t chain_length, const uint8_t *_Nonnull data, uint16_t data_length);
+int tcp_send_forward_request(const Logger *_Nonnull logger, TCP_Connections *_Nonnull tcp_c,
+                             const IP_Port *_Nonnull tcp_forwarder, const IP_Port *_Nonnull dht_node,
+                             const uint8_t *_Nonnull TOX_COUNTED_BY(chain_length * CRYPTO_PUBLIC_KEY_SIZE) chain_keys,
+                             uint16_t chain_length,
+                             const uint8_t *_Nonnull TOX_COUNTED_BY(data_length) data, uint16_t data_length);
 
-/** @brief Send an oob packet via the TCP relay corresponding to tcp_connections_number.
- *
- * return 0 on success.
- * return -1 on failure.
- */
-int tcp_send_oob_packet(const TCP_Connections *_Nonnull tcp_c, TCP_Connections_Number tcp_connections_number, const uint8_t *_Nonnull public_key, const uint8_t *_Nonnull packet, uint16_t length);
+int tcp_send_oob_packet(TCP_Connections *_Nonnull tcp_c, const Logger *_Nonnull logger,
+                        TCP_Connections_Number tcp_connections_number,
+                        const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE],
+                        const uint8_t *_Nonnull TOX_COUNTED_BY(length) packet, uint16_t length);
 
-typedef int tcp_data_cb(void *_Nonnull object, int crypt_connection_id, const uint8_t *_Nonnull packet, uint16_t length, void *_Nullable userdata);
+int tcp_send_oob_packet_using_relay(TCP_Connections *_Nonnull tcp_c, const Logger *_Nonnull logger,
+                                    const uint8_t relay_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE],
+                                    const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE],
+                                    const uint8_t *_Nonnull TOX_COUNTED_BY(length) packet, uint16_t length);
 
-int tcp_send_oob_packet_using_relay(const TCP_Connections *_Nonnull tcp_c, const uint8_t relay_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE], const uint8_t *_Nonnull public_key, const uint8_t *_Nonnull packet,
-                                    uint16_t length);
-
-/** @brief Set the callback for TCP data packets. */
-void set_packet_tcp_connection_callback(TCP_Connections *_Nonnull tcp_c, tcp_data_cb *_Nonnull tcp_data_callback, void *_Nonnull object);
-
-typedef int tcp_onion_cb(void *_Nullable object, const uint8_t *_Nonnull data, uint16_t length, void *_Nullable userdata);
-
-/** @brief Set the callback for TCP onion packets. */
-void set_onion_packet_tcp_connection_callback(TCP_Connections *_Nonnull tcp_c, tcp_onion_cb *_Nullable tcp_onion_callback, void *_Nullable object);
-/** @brief Set the callback for TCP forwarding packets. */
-void set_forwarding_packet_tcp_connection_callback(TCP_Connections *_Nonnull tcp_c,
-        forwarded_response_cb *_Nullable tcp_forwarded_response_callback,
-        void *_Nullable object);
-typedef int tcp_oob_cb(void *_Nonnull object, const uint8_t *_Nonnull public_key, TCP_Connections_Number tcp_connections_number,
-                       const uint8_t *_Nonnull packet, uint16_t length, void *_Nullable userdata);
-
-/** @brief Set the callback for TCP oob data packets. */
-void set_oob_packet_tcp_connection_callback(TCP_Connections *_Nonnull tcp_c, tcp_oob_cb *_Nonnull tcp_oob_callback, void *_Nonnull object);
-
-/** @brief The destination for packets that go through our TCP connection `tcp_connections_number`. */
 Destination tcp_connections_number_to_destination(TCP_Connections_Number tcp_connections_number);
 
-/** @brief Create a new TCP connection to public_key.
- *
- * public_key must be the counterpart to the secret key that the other peer used with `new_tcp_connections()`.
- *
- * id is the id in the callbacks for that connection.
- *
- * return connections_number on success.
- * return -1 on failure.
- */
 int new_tcp_connection_to(TCP_Connections *_Nonnull tcp_c, const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE], int id);
 
-/**
- * @retval 0 on success.
- * @retval -1 on failure.
- */
-int kill_tcp_connection_to(TCP_Connections *_Nonnull tcp_c, int connections_number);
+int kill_tcp_connection_to(TCP_Connections *_Nonnull tcp_c, const Logger *_Nonnull logger, int connections_number);
 
-/** @brief Set connection status.
- *
- * status of 1 means we are using the connection.
- * status of 0 means we are not using it.
- *
- * Unused tcp connections will be disconnected from but kept in case they are needed.
- *
- * return 0 on success.
- * return -1 on failure.
- */
-int set_tcp_connection_to_status(const TCP_Connections *_Nonnull tcp_c, int connections_number, bool status);
+int set_tcp_connection_to_status(TCP_Connections *_Nonnull tcp_c, int connections_number, bool status);
 
-/**
- * @return number of online tcp relays tied to the connection on success.
- * @retval 0 on failure.
- */
 uint32_t tcp_connection_to_online_tcp_relays(const TCP_Connections *_Nonnull tcp_c, int connections_number);
 
-/** @brief Add a TCP relay tied to a connection.
- *
- * NOTE: This can only be used during the tcp_oob_callback.
- *
- * return 0 on success.
- * return -1 on failure.
- */
-int add_tcp_number_relay_connection(const TCP_Connections *_Nonnull tcp_c, int connections_number, TCP_Connections_Number tcp_connections_number);
+int add_tcp_number_relay_connection(TCP_Connections *_Nonnull tcp_c, const Logger *_Nonnull logger,
+                                    const Mono_Time *_Nonnull mono_time, int connections_number,
+                                    TCP_Connections_Number tcp_connections_number);
 
-/** @brief Add a TCP relay tied to a connection.
- *
- * This should be called with the same relay by two peers who want to create a TCP connection with each other.
- *
- * return 0 on success.
- * return -1 on failure.
- */
-int add_tcp_relay_connection(TCP_Connections *_Nonnull tcp_c, int connections_number, const IP_Port *_Nonnull ip_port, const uint8_t relay_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE]);
+int add_tcp_relay_connection(TCP_Connections *_Nonnull tcp_c, const Logger *_Nonnull logger,
+                             const Mono_Time *_Nonnull mono_time, Ev *_Nonnull ev,
+                             int connections_number, const IP_Port *_Nonnull ip_port,
+                             const uint8_t relay_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE]);
 
-/** @brief Add a TCP relay to the TCP_Connections instance.
- *
- * return 0 on success.
- * return -1 on failure.
- */
-int add_tcp_relay_global(TCP_Connections *_Nonnull tcp_c, const IP_Port *_Nonnull ip_port, const uint8_t relay_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE]);
+int add_tcp_relay_global(TCP_Connections *_Nonnull tcp_c, const Logger *_Nonnull logger,
+                         const Mono_Time *_Nonnull mono_time, Ev *_Nonnull ev,
+                         const IP_Port *_Nonnull ip_port,
+                         const uint8_t relay_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE]);
 
-/** @brief Copy a maximum of max_num TCP relays we are connected to to tcp_relays.
- *
- * NOTE that the copied relays have `TRANSPORT_TCP` as their transport.
- *
- * return number of relays copied to tcp_relays on success.
- * return 0 on failure.
- */
-uint32_t tcp_copy_connected_relays(const TCP_Connections *_Nonnull tcp_c, Node_format *_Nonnull tcp_relays, uint16_t max_num);
+uint32_t tcp_copy_connected_relays(const TCP_Connections *_Nonnull tcp_c, const Logger *_Nonnull logger,
+                                   Node_format *_Nonnull TOX_COUNTED_BY(max_num) tcp_relays, uint16_t max_num);
 
-/** @brief Copy a maximum of `max_num` TCP relays we are connected to starting at idx.
- *
- * @param idx is the index in the TCP relay array for `tcp_c` designated.
- *   If idx is greater than the array length a modulo operation is performed.
- *
- * Returns the number of relays successfully copied.
- */
-uint32_t tcp_copy_connected_relays_index(const TCP_Connections *_Nonnull tcp_c, Node_format *_Nonnull tcp_relays, uint16_t max_num, uint32_t idx);
+uint32_t tcp_copy_connected_relays_index(const TCP_Connections *_Nonnull tcp_c, const Logger *_Nonnull logger,
+        Node_format *_Nonnull TOX_COUNTED_BY(max_num) tcp_relays, uint16_t max_num, uint32_t idx);
 
-/** @brief Returns a new TCP_Connections object associated with the secret_key.
- *
- * In order for others to connect to this instance `new_tcp_connection_to()` must be called with the
- * public_key associated with secret_key.
- *
- * Returns NULL on failure.
- */
-TCP_Connections *_Nullable new_tcp_connections(const Logger *_Nonnull logger, const Memory *_Nonnull mem, const Random *_Nonnull rng, const Network *_Nonnull ns, Mono_Time *_Nonnull mono_time,
-        Ev *_Nonnull ev,
-        const uint8_t *_Nonnull secret_key, const TCP_Proxy_Info *_Nonnull proxy_info, Net_Profile *_Nonnull tcp_np);
+void tcp_connections_handle_ev_error(TCP_Connections *_Nonnull tcp_c, Ev *_Nonnull ev,
+                                     const Logger *_Nullable logger, uint32_t owner_id);
 
-void do_tcp_connections(const Logger *_Nonnull logger, TCP_Connections *_Nonnull tcp_c, void *_Nullable userdata);
-void kill_tcp_connections(TCP_Connections *_Nullable tcp_c);
+const Net_Profile *_Nullable tcp_connections_get_net_profile(const TCP_Connections *_Nullable tcp_c);
+
+TCP_Connections *TOX_OWNED _Nullable new_tcp_connections(
+    const Logger *_Nonnull logger, const Memory *TOX_STATIC _Nonnull mem,
+    const Random *TOX_STATIC _Nonnull rng, const Network *TOX_STATIC _Nonnull ns,
+    const uint8_t secret_key[_Nonnull CRYPTO_SECRET_KEY_SIZE],
+    const TCP_Proxy_Info *_Nonnull proxy_info);
+
+/** Advance TCP relay state machines (handshakes, pings, reconnects, sleeps, cleanup). */
+void do_tcp_connections(const Logger *_Nonnull logger, const Mono_Time *_Nonnull mono_time,
+                        Ev *_Nonnull ev, TCP_Connections *_Nonnull tcp_c);
+
+/** Poll the next received TCP event (data, OOB, onion, forwarding) across all active relays. */
+bool tcp_connections_poll_event(const Logger *_Nonnull logger, TCP_Connections *_Nonnull tcp_c,
+                                TCP_Connections_Event *_Nonnull out_event);
+
+void kill_tcp_connections(TCP_Connections *TOX_OWNED _Nullable tcp_c, Ev *_Nullable ev,
+                          const Logger *_Nullable logger);
 
 #ifdef __cplusplus
 } /* extern "C" */

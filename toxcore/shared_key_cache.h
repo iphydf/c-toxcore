@@ -24,33 +24,24 @@ extern "C" {
 typedef struct Shared_Key_Cache Shared_Key_Cache;
 
 /**
- * @brief Initializes a new shared key cache.
- * @param mono_time Time object for retrieving current time.
- * @param secure_mem Memory allocator used for the keys.
- * @param self_secret_key Our own secret key of length CRYPTO_SECRET_KEY_SIZE,
- * it must not change during the lifetime of the cache.
- * @param timeout Number of seconds, after which a key should be evicted.
- * @param keys_per_slot There are 256 slots, this controls how many keys are stored per slot and the size of the cache.
- * @return nullptr on error.
+ * @brief Deletes the cache and frees all resources.
+ * @param cache Cache to delete or nullptr.
  */
-Shared_Key_Cache *_Nullable shared_key_cache_new(
+void shared_key_cache_free(Shared_Key_Cache *TOX_OWNED _Nullable cache);
+
+/**
+ * @brief Initializes a new shared key cache.
+ */
+Shared_Key_Cache *TOX_OWNED _Nullable shared_key_cache_new(
     const Logger *_Nonnull log, const Mono_Time *_Nonnull mono_time, const Memory *_Nonnull mem, const Memory *_Nonnull secure_mem,
     const uint8_t self_secret_key[_Nonnull CRYPTO_SECRET_KEY_SIZE], uint64_t timeout, uint8_t keys_per_slot);
 
 /**
- * @brief Deletes the cache and frees all resources.
- * @param cache Cache to delete or nullptr.
- */
-void shared_key_cache_free(Shared_Key_Cache *_Nullable cache);
-/**
  * @brief Looks up a key from the cache or computes it if it didn't exist yet.
- * @param cache Cache to perform the lookup on.
- * @param public_key Public key, used for the lookup and computation.
- *
- * @return The shared key of length CRYPTO_SHARED_KEY_SIZE, matching the public key and our secret key.
- * @return nullptr on error.
  */
-const uint8_t *_Nullable shared_key_cache_lookup(Shared_Key_Cache *_Nonnull cache, const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE]);
+const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(CRYPTO_SHARED_KEY_SIZE) shared_key_cache_lookup(
+    Shared_Key_Cache *_Nonnull cache, const Logger *_Nonnull log, const Mono_Time *_Nonnull mono_time,
+    const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE]);
 
 #ifdef __cplusplus
 } /* extern "C" */

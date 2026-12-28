@@ -23,109 +23,79 @@
 #include "../toxcore/mono_time.h"
 #include "../toxcore/util.h"
 
-/** The number of messages we keep for decoding. There's normally at most 1. */
-#define VIDEO_DECODE_BUFFER_SIZE 5
+#define VIDEO_DECODE_BUFFER_SIZE 5U
 
-/** Messages that we haven't decoded yet. A null message means that its place is free. */
 struct VideoQueue {
-    struct RTPMessage *_Nullable messages[VIDEO_DECODE_BUFFER_SIZE];
+    struct RTPMessage *TOX_OWNED _Nullable messages[VIDEO_DECODE_BUFFER_SIZE];
     uint8_t next_read;
     uint8_t next_write;
 };
 
 static bool video_queue_empty(const struct VideoQueue *_Nonnull q)
 {
-    return q->messages[q->next_read] == nullptr;
+    return q->messages[q->next_read % VIDEO_DECODE_BUFFER_SIZE] == nullptr;
 }
 
-/** Take ownership of the message. If the queue is full, it replaces the oldest one. */
-static void video_queue_write(struct VideoQueue *_Nonnull q, struct RTPMessage *_Nonnull msg)
+static void video_queue_write(struct VideoQueue *_Nonnull q, struct RTPMessage *TOX_OWNED _Nonnull msg)
 {
-    const uint8_t num = q->next_write;
+    const uint8_t num = (uint8_t)(q->next_write % VIDEO_DECODE_BUFFER_SIZE);
 
     if (q->messages[num] != nullptr) {
-        free(q->messages[num]);
-        q->next_read = (num + 1) % VIDEO_DECODE_BUFFER_SIZE;
+        rtp_message_free(TOX_TAKE(q->messages[num]));
+        q->next_read = (uint8_t)((num + 1U) % VIDEO_DECODE_BUFFER_SIZE);
     }
 
     q->messages[num] = msg;
-    q->next_write = (num + 1) % VIDEO_DECODE_BUFFER_SIZE;
+    q->next_write = (uint8_t)((num + 1U) % VIDEO_DECODE_BUFFER_SIZE);
 }
 
-/** Take the oldest message out of the queue. The caller owns it. */
-static struct RTPMessage *_Nullable video_queue_read(struct VideoQueue *_Nonnull q)
+static struct RTPMessage *TOX_OWNED _Nullable video_queue_read(struct VideoQueue *_Nonnull q)
 {
-    const uint8_t num = q->next_read;
+    const uint8_t num = (uint8_t)(q->next_read % VIDEO_DECODE_BUFFER_SIZE);
 
     if (q->messages[num] == nullptr) {
         return nullptr;
     }
 
-    struct RTPMessage *msg = q->messages[num];
-    q->messages[num] = nullptr;
-    q->next_read = (num + 1) % VIDEO_DECODE_BUFFER_SIZE;
+    struct RTPMessage *msg = TOX_TAKE(q->messages[num]);
+    q->next_read = (uint8_t)((num + 1U) % VIDEO_DECODE_BUFFER_SIZE);
     return msg;
 }
 
 static void video_queue_clear(struct VideoQueue *_Nonnull q)
 {
     for (uint8_t i = 0; i < VIDEO_DECODE_BUFFER_SIZE; ++i) {
-        free(q->messages[i]);
-        q->messages[i] = nullptr;
+        rtp_message_free(TOX_TAKE(q->messages[i]));
     }
 }
 
 struct VCSession {
     /* encoding */
-    vpx_codec_ctx_t encoder[1];
-    vpx_codec_enc_cfg_t encoder_cfg; /* The settings that the encoder uses now */
+    vpx_codec_ctx_t *TOX_OWNED _Nullable encoder;
+    vpx_codec_enc_cfg_t encoder_cfg;
     uint32_t frame_counter;
 
     vpx_image_t raw_encoder_frame;
     bool raw_encoder_frame_allocated;
 
     /* decoding */
-    vpx_codec_ctx_t decoder[1];
+    vpx_codec_ctx_t *TOX_OWNED _Nullable decoder;
     struct VideoQueue queue;
 
-    uint32_t linfts; /* Last received frame time stamp */
-    uint32_t lcfd; /* Last calculated frame duration for incoming video payload */
+    uint32_t linfts;
+    uint32_t lcfd;
 
     uint32_t friend_number;
 
-    /* Video frame receive callback */
-    vc_video_receive_frame_cb *_Nullable vcb;
-    void *_Nullable user_data;
+    pthread_mutex_t queue_mutex;
 
-    pthread_mutex_t *_Nonnull queue_mutex;
-    const Logger *_Nonnull log;
-    const Memory *_Nonnull mem;
-
-    vpx_codec_iter_t iter;
+    vpx_codec_iter_t TOX_SINGLE _Nullable iter;
 };
 
-/**
- * Codec control function to set encoder internal speed settings. Changes in
- * this value influences, among others, the encoder's selection of motion
- * estimation methods. Values greater than 0 will increase encoder speed at the
- * expense of quality.
- *
- * Note Valid range for VP8: `-16..16`
- */
 #define VP8E_SET_CPUUSED_VALUE 16
-
-/**
- * Initialize encoder with this value.
- *
- * Target bandwidth to use for this stream, in kilobits per second.
- */
-#define VIDEO_BITRATE_INITIAL_VALUE 5000
-
-/**
- * Security limits to prevent resource exhaustion.
- */
-#define VIDEO_MAX_FRAME_SIZE (10 * 1024 * 1024)
-#define VIDEO_MAX_RESOLUTION_LIMIT 4096
+#define VIDEO_BITRATE_INITIAL_VALUE 5000U
+#define VIDEO_MAX_FRAME_SIZE (10U * 1024U * 1024U)
+#define VIDEO_MAX_RESOLUTION_LIMIT 4096U
 
 static vpx_codec_iface_t *_Nonnull video_codec_decoder_interface(void)
 {
@@ -136,18 +106,40 @@ static vpx_codec_iface_t *_Nonnull video_codec_encoder_interface(void)
     return vpx_codec_vp8_cx();
 }
 
-#define VIDEO_CODEC_DECODER_MAX_WIDTH  800 // its a dummy value, because the struct needs a value there
-#define VIDEO_CODEC_DECODER_MAX_HEIGHT 600 // its a dummy value, because the struct needs a value there
-
-#define VPX_MAX_DIST_START 40
-
-/**
- * Extra threads cost more CPU time than they save. The caller of `vc_encode`
- * spins in libvpx until every row is encoded.
- */
-#define VPX_MAX_ENCODER_THREADS 1
-#define VPX_MAX_DECODER_THREADS 4
+#define VIDEO_CODEC_DECODER_MAX_WIDTH  800U
+#define VIDEO_CODEC_DECODER_MAX_HEIGHT 600U
+#define VPX_MAX_DIST_START 40U
+#define VPX_MAX_ENCODER_THREADS 1U
+#define VPX_MAX_DECODER_THREADS 4U
 #define VIDEO_VP8_DECODER_POST_PROCESSING_ENABLED 0
+
+void vc_decoded_image_cleanup(VC_Decoded_Image *TOX_EMPTIES img)
+{
+    img->width = 0;
+    img->height = 0;
+    img->ystride = 0;
+    img->ustride = 0;
+    img->vstride = 0;
+
+    uint8_t *y = TOX_TAKE(img->y);
+    TOX_SET(img->y, img->y_size, nullptr, 0);
+    uint8_t *u = TOX_TAKE(img->u);
+    TOX_SET(img->u, img->u_size, nullptr, 0);
+    uint8_t *v = TOX_TAKE(img->v);
+    TOX_SET(img->v, img->v_size, nullptr, 0);
+
+    free(y);
+    free(u);
+    free(v);
+}
+
+void vc_encoded_packet_cleanup(VC_Encoded_Packet *TOX_EMPTIES pkt)
+{
+    pkt->is_keyframe = false;
+    uint8_t *d = TOX_TAKE(pkt->data);
+    TOX_SET(pkt->data, pkt->size, nullptr, 0);
+    free(d);
+}
 
 static vpx_codec_err_t vc_init_encoder_cfg(const Logger *_Nonnull log, vpx_codec_enc_cfg_t *_Nonnull cfg,
         int16_t kf_max_dist)
@@ -159,7 +151,6 @@ static vpx_codec_err_t vc_init_encoder_cfg(const Logger *_Nonnull log, vpx_codec
         return rc;
     }
 
-    /* Target bandwidth to use for this stream, in kilobits per second */
     cfg->rc_target_bitrate = VIDEO_BITRATE_INITIAL_VALUE;
     cfg->g_w = VIDEO_CODEC_DECODER_MAX_WIDTH;
     cfg->g_h = VIDEO_CODEC_DECODER_MAX_HEIGHT;
@@ -167,124 +158,80 @@ static vpx_codec_err_t vc_init_encoder_cfg(const Logger *_Nonnull log, vpx_codec
     cfg->g_error_resilient = VPX_ERROR_RESILIENT_DEFAULT | VPX_ERROR_RESILIENT_PARTITIONS;
     cfg->g_lag_in_frames = 0;
 
-    /* Allow lagged encoding
-     *
-     * If set, this value allows the encoder to consume a number of input
-     * frames before producing output frames. This allows the encoder to
-     * base decisions for the current frame on future frames. This does
-     * increase the latency of the encoding pipeline, so it is not appropriate
-     * in all situations (ex: realtime encoding).
-     *
-     * Note that this is a maximum value -- the encoder may produce frames
-     * sooner than the given limit. Set this value to 0 to disable this
-     * feature.
-     */
     cfg->kf_min_dist = 0;
-    cfg->kf_mode = VPX_KF_AUTO; // Encoder determines optimal placement automatically
-    cfg->rc_end_usage = VPX_VBR; // what quality mode?
+    cfg->kf_mode = VPX_KF_AUTO;
+    cfg->rc_end_usage = VPX_VBR;
 
-    /*
-     * VPX_VBR    Variable Bit Rate (VBR) mode
-     * VPX_CBR    Constant Bit Rate (CBR) mode
-     * VPX_CQ     Constrained Quality (CQ) mode -> give codec a hint that we may be on low bandwidth connection
-     * VPX_Q    Constant Quality (Q) mode
-     */
     if (kf_max_dist > 1) {
-        cfg->kf_max_dist = kf_max_dist; // a full frame every x frames minimum (can be more often, codec decides automatically)
+        cfg->kf_max_dist = (unsigned int)kf_max_dist;
         LOGGER_DEBUG(log, "kf_max_dist=%u (1)", cfg->kf_max_dist);
     } else {
         cfg->kf_max_dist = VPX_MAX_DIST_START;
         LOGGER_DEBUG(log, "kf_max_dist=%u (2)", cfg->kf_max_dist);
     }
 
-    cfg->g_threads = VPX_MAX_ENCODER_THREADS; // Maximum number of threads to use
-    /* TODO: set these to something reasonable */
-    // cfg->g_timebase.num = 1;
-    // cfg->g_timebase.den = 60; // 60 fps
-    cfg->rc_resize_allowed = 1; // allow encoder to resize to smaller resolution
+    cfg->g_threads = VPX_MAX_ENCODER_THREADS;
+    cfg->rc_resize_allowed = 1;
     cfg->rc_resize_up_thresh = 40;
     cfg->rc_resize_down_thresh = 5;
-
-    /* TODO: make quality setting an API call, but start with normal quality */
-#if 0
-    /* Highest-resolution encoder settings */
-    cfg->rc_dropframe_thresh = 0;
-    cfg->rc_resize_allowed = 0;
-    cfg->rc_min_quantizer = 2;
-    cfg->rc_max_quantizer = 56;
-    cfg->rc_undershoot_pct = 100;
-    cfg->rc_overshoot_pct = 15;
-    cfg->rc_buf_initial_sz = 500;
-    cfg->rc_buf_optimal_sz = 600;
-    cfg->rc_buf_sz = 1000;
-#endif /* 0 */
 
     return VPX_CODEC_OK;
 }
 
-VCSession *vc_new(const Memory *mem, const Logger *log, const Mono_Time *mono_time, uint32_t friend_number,
-                  vc_video_receive_frame_cb *cb, void *user_data)
+VCSession *TOX_OWNED vc_new(const Logger *log, const Mono_Time *mono_time, uint32_t friend_number)
 {
-    if (mono_time == nullptr) {
-        return nullptr;
-    }
-
     VCSession *vc = (VCSession *)calloc(1, sizeof(VCSession));
-    vpx_codec_err_t rc;
+    vpx_codec_err_t rc = VPX_CODEC_OK;
 
     if (vc == nullptr) {
         LOGGER_ERROR(log, "Allocation failed! Application might misbehave!");
         return nullptr;
     }
 
-    pthread_mutex_t *queue_mutex = (pthread_mutex_t *)mem_alloc(mem, sizeof(pthread_mutex_t));
+    vpx_codec_ctx_t *decoder = (vpx_codec_ctx_t *)calloc(1, sizeof(vpx_codec_ctx_t));
+    vpx_codec_ctx_t *encoder = (vpx_codec_ctx_t *)calloc(1, sizeof(vpx_codec_ctx_t));
 
-    if (queue_mutex == nullptr || create_recursive_mutex(queue_mutex) != 0) {
+    if (decoder == nullptr || encoder == nullptr || create_recursive_mutex(&vc->queue_mutex) != 0) {
         LOGGER_ERROR(log, "Failed to create the video session");
-        mem_delete(mem, queue_mutex);
+        free(decoder);
+        free(encoder);
         free(vc);
         return nullptr;
     }
 
-    vc->mem = mem;
-    vc->queue_mutex = queue_mutex;
-
     const int cpu_used_value = VP8E_SET_CPUUSED_VALUE;
 
-    /*
-     * VPX_CODEC_USE_FRAME_THREADING
-     *    Enable frame-based multi-threading
-     *
-     * VPX_CODEC_USE_ERROR_CONCEALMENT
-     *    Conceal errors in decoded frames
-     */
-    vpx_codec_dec_cfg_t  dec_cfg;
-    dec_cfg.threads = VPX_MAX_DECODER_THREADS; // Maximum number of threads to use
+    vpx_codec_dec_cfg_t dec_cfg = {0};
+    dec_cfg.threads = VPX_MAX_DECODER_THREADS;
     dec_cfg.w = VIDEO_CODEC_DECODER_MAX_WIDTH;
     dec_cfg.h = VIDEO_CODEC_DECODER_MAX_HEIGHT;
 
     LOGGER_DEBUG(log, "Using VP8 codec for decoder (0)");
-    rc = vpx_codec_dec_init(vc->decoder, video_codec_decoder_interface(), &dec_cfg,
+    rc = vpx_codec_dec_init(decoder, video_codec_decoder_interface(), &dec_cfg,
                             VPX_CODEC_USE_FRAME_THREADING | VPX_CODEC_USE_POSTPROC);
 
     if (rc == VPX_CODEC_INCAPABLE) {
         LOGGER_WARNING(log, "Codec incapable of requested features, trying without postproc (0)");
-        rc = vpx_codec_dec_init(vc->decoder, video_codec_decoder_interface(), &dec_cfg, VPX_CODEC_USE_FRAME_THREADING);
+        rc = vpx_codec_dec_init(decoder, video_codec_decoder_interface(), &dec_cfg, VPX_CODEC_USE_FRAME_THREADING);
     }
 
     if (rc == VPX_CODEC_INCAPABLE) {
         LOGGER_WARNING(log, "Threading not supported by this decoder, trying without (0)");
-        rc = vpx_codec_dec_init(vc->decoder, video_codec_decoder_interface(), &dec_cfg, 0);
+        rc = vpx_codec_dec_init(decoder, video_codec_decoder_interface(), &dec_cfg, 0);
     }
 
     if (rc != VPX_CODEC_OK) {
         LOGGER_ERROR(log, "Init video_decoder failed (rc=%d): %s", (int)rc, vpx_codec_err_to_string(rc));
-        goto BASE_CLEANUP;
+        free(decoder);
+        free(encoder);
+        pthread_mutex_destroy(&vc->queue_mutex);
+        free(vc);
+        return nullptr;
     }
 
     if (VIDEO_VP8_DECODER_POST_PROCESSING_ENABLED == 1) {
         vp8_postproc_cfg_t pp = {VP8_DEBLOCK, 1, 0};
-        const vpx_codec_err_t cc_res = vpx_codec_control(vc->decoder, VP8_SET_POSTPROC, &pp);
+        const vpx_codec_err_t cc_res = vpx_codec_control(decoder, VP8_SET_POSTPROC, &pp);
 
         if (cc_res != VPX_CODEC_OK) {
             LOGGER_WARNING(log, "Failed to turn on postproc");
@@ -293,7 +240,7 @@ VCSession *vc_new(const Memory *mem, const Logger *log, const Mono_Time *mono_ti
         }
     } else {
         vp8_postproc_cfg_t pp = {0, 0, 0};
-        const vpx_codec_err_t cc_res = vpx_codec_control(vc->decoder, VP8_SET_POSTPROC, &pp);
+        const vpx_codec_err_t cc_res = vpx_codec_control(decoder, VP8_SET_POSTPROC, &pp);
 
         if (cc_res != VPX_CODEC_OK) {
             LOGGER_WARNING(log, "Failed to turn OFF postproc");
@@ -302,73 +249,60 @@ VCSession *vc_new(const Memory *mem, const Logger *log, const Mono_Time *mono_ti
         }
     }
 
-    /* Set encoder to some initial values
-     */
-    vpx_codec_enc_cfg_t cfg;
+    vpx_codec_enc_cfg_t cfg = {0};
     rc = vc_init_encoder_cfg(log, &cfg, 1);
 
     if (rc != VPX_CODEC_OK) {
         LOGGER_ERROR(log, "Failed to initialize encoder config (rc=%d): %s", (int)rc, vpx_codec_err_to_string(rc));
-        goto BASE_CLEANUP_1;
+        vpx_codec_destroy(decoder);
+        free(decoder);
+        free(encoder);
+        pthread_mutex_destroy(&vc->queue_mutex);
+        free(vc);
+        return nullptr;
     }
 
     LOGGER_DEBUG(log, "Using VP8 codec for encoder (0.1)");
-    rc = vpx_codec_enc_init(vc->encoder, video_codec_encoder_interface(), &cfg, VPX_CODEC_USE_FRAME_THREADING);
+    rc = vpx_codec_enc_init(encoder, video_codec_encoder_interface(), &cfg, VPX_CODEC_USE_FRAME_THREADING);
 
     if (rc == VPX_CODEC_INCAPABLE) {
         LOGGER_WARNING(log, "Threading not supported by this encoder, trying without (0.1)");
-        rc = vpx_codec_enc_init(vc->encoder, video_codec_encoder_interface(), &cfg, 0);
+        rc = vpx_codec_enc_init(encoder, video_codec_encoder_interface(), &cfg, 0);
     }
 
     if (rc != VPX_CODEC_OK) {
         LOGGER_ERROR(log, "Failed to initialize encoder (rc=%d): %s", (int)rc, vpx_codec_err_to_string(rc));
-        goto BASE_CLEANUP_1;
+        vpx_codec_destroy(decoder);
+        free(decoder);
+        free(encoder);
+        pthread_mutex_destroy(&vc->queue_mutex);
+        free(vc);
+        return nullptr;
     }
 
-    rc = vpx_codec_control(vc->encoder, VP8E_SET_CPUUSED, cpu_used_value);
+    rc = vpx_codec_control(encoder, VP8E_SET_CPUUSED, cpu_used_value);
 
     if (rc != VPX_CODEC_OK) {
         LOGGER_ERROR(log, "Failed to set encoder control setting: %s", vpx_codec_err_to_string(rc));
-        vpx_codec_destroy(vc->encoder);
-        goto BASE_CLEANUP_1;
+        vpx_codec_destroy(encoder);
+        vpx_codec_destroy(decoder);
+        free(decoder);
+        free(encoder);
+        pthread_mutex_destroy(&vc->queue_mutex);
+        free(vc);
+        return nullptr;
     }
 
-    /*
-     * VPX_CTRL_USE_TYPE(VP8E_SET_NOISE_SENSITIVITY, unsigned int)
-     * control function to set noise sensitivity
-     *   0: off, 1: OnYOnly, 2: OnYUV, 3: OnYUVAggressive, 4: Adaptive
-     */
-#if 0
-    rc = vpx_codec_control(vc->encoder, VP8E_SET_NOISE_SENSITIVITY, 2);
-
-    if (rc != VPX_CODEC_OK) {
-        LOGGER_ERROR(log, "Failed to set encoder control setting: %s", vpx_codec_err_to_string(rc));
-        vpx_codec_destroy(vc->encoder);
-        goto BASE_CLEANUP_1;
-    }
-
-#endif /* 0 */
-
+    vc->decoder = decoder;
+    vc->encoder = encoder;
     vc->encoder_cfg = cfg;
-    vc->linfts = current_time_monotonic(mono_time);
+    vc->linfts = (uint32_t)current_time_monotonic(mono_time);
     vc->lcfd = 60;
-    vc->vcb = cb;
-    vc->user_data = user_data;
     vc->friend_number = friend_number;
-    vc->log = log;
     return vc;
-
-BASE_CLEANUP_1:
-    vpx_codec_destroy(vc->decoder);
-BASE_CLEANUP:
-    pthread_mutex_destroy(vc->queue_mutex);
-    mem_delete(vc->mem, vc->queue_mutex);
-    free(vc);
-
-    return nullptr;
 }
 
-void vc_kill(VCSession *vc)
+void vc_kill(VCSession *TOX_OWNED vc, const Logger *_Nullable log)
 {
     if (vc == nullptr) {
         return;
@@ -378,170 +312,213 @@ void vc_kill(VCSession *vc)
         vpx_img_free(&vc->raw_encoder_frame);
     }
 
-    vpx_codec_destroy(vc->encoder);
-    vpx_codec_destroy(vc->decoder);
+    vpx_codec_ctx_t *enc = TOX_TAKE(vc->encoder);
+    if (enc != nullptr) {
+        vpx_codec_destroy(enc);
+        free(enc);
+    }
 
-    pthread_mutex_lock(vc->queue_mutex);
+    vpx_codec_ctx_t *dec = TOX_TAKE(vc->decoder);
+    if (dec != nullptr) {
+        vpx_codec_destroy(dec);
+        free(dec);
+    }
 
+    pthread_mutex_lock(&vc->queue_mutex);
     video_queue_clear(&vc->queue);
-    pthread_mutex_unlock(vc->queue_mutex);
-    pthread_mutex_destroy(vc->queue_mutex);
-    mem_delete(vc->mem, vc->queue_mutex);
-    LOGGER_DEBUG(vc->log, "Terminated video handler: %p", (void *)vc);
+    pthread_mutex_unlock(&vc->queue_mutex);
+    pthread_mutex_destroy(&vc->queue_mutex);
+    if (log != nullptr) {
+        LOGGER_DEBUG(log, "Terminated video handler for friend %u", vc->friend_number);
+    }
     free(vc);
 }
 
-void vc_iterate(VCSession *vc)
+bool vc_decode_next(VCSession *vc, const Logger *log, VC_Decoded_Image *out_img)
 {
-    if (vc == nullptr) {
-        return;
-    }
+    vc_decoded_image_cleanup(out_img);
 
-    pthread_mutex_lock(vc->queue_mutex);
-
+    pthread_mutex_lock(&vc->queue_mutex);
     struct RTPMessage *p = video_queue_read(&vc->queue);
+    pthread_mutex_unlock(&vc->queue_mutex);
 
     if (p == nullptr) {
-        LOGGER_TRACE(vc->log, "no Video frame data available");
-        pthread_mutex_unlock(vc->queue_mutex);
-        return;
+        LOGGER_TRACE(log, "no Video frame data available");
+        return false;
     }
 
-    pthread_mutex_unlock(vc->queue_mutex);
-
-    uint32_t full_data_len;
+    uint32_t full_data_len = 0;
 
     if ((rtp_message_flags(p) & RTP_LARGE_FRAME) != 0) {
         full_data_len = rtp_message_data_length_full(p);
-        LOGGER_DEBUG(vc->log, "vc_iterate:001:full_data_len=%u", full_data_len);
+        LOGGER_DEBUG(log, "vc_iterate:001:full_data_len=%u", full_data_len);
     } else {
         full_data_len = rtp_message_len(p);
-        LOGGER_DEBUG(vc->log, "vc_iterate:002");
+        LOGGER_DEBUG(log, "vc_iterate:002");
     }
 
-    /* Security check: Ensure the reported full data length does not exceed the actual buffer size.
-     * rtp_message_data_size(p) returns the actual allocated payload size.
-     */
-    if (full_data_len > rtp_message_data_size(p)) {
-        LOGGER_ERROR(vc->log, "vc_iterate: Malicious packet detected! Lying length: %u actual: %u",
-                     full_data_len, rtp_message_data_size(p));
-        free(p);
-        return;
+    uint32_t data_size = 0;
+    const uint8_t *data = rtp_message_data(p, &data_size);
+
+    if (data == nullptr || full_data_len > data_size) {
+        LOGGER_ERROR(log, "vc_iterate: Malicious packet detected! Lying length: %u actual: %u",
+                     full_data_len, data_size);
+        rtp_message_free(p);
+        return false;
     }
 
-    LOGGER_DEBUG(vc->log, "vc_iterate: p->len=%u", full_data_len);
-    const vpx_codec_err_t rc = vpx_codec_decode(vc->decoder, rtp_message_data(p), full_data_len, nullptr, 0);
-    free(p);
+    if (vc->decoder == nullptr) {
+        rtp_message_free(p);
+        return false;
+    }
+
+    LOGGER_DEBUG(log, "vc_iterate: p->len=%u", full_data_len);
+    const vpx_codec_err_t rc = vpx_codec_decode(vc->decoder, data, full_data_len, nullptr, 0);
+    rtp_message_free(p);
 
     if (rc != VPX_CODEC_OK) {
-        LOGGER_ERROR(vc->log, "Error decoding video: %d %s", (int)rc, vpx_codec_err_to_string(rc));
-        return;
+        LOGGER_ERROR(log, "Error decoding video: %d %s", (int)rc, vpx_codec_err_to_string(rc));
+        return false;
     }
 
-    /* Play decoded images */
-    vpx_codec_iter_t iter = nullptr;
+    vpx_codec_iter_t TOX_SINGLE _Nullable iter = nullptr;
+    const vpx_image_t *dest = vpx_codec_get_frame(vc->decoder, &iter);
 
-    for (vpx_image_t *dest = vpx_codec_get_frame(vc->decoder, &iter);
-            dest != nullptr;
-            dest = vpx_codec_get_frame(vc->decoder, &iter)) {
-        if (vc->vcb != nullptr) {
-            vc->vcb(vc->friend_number, dest->d_w, dest->d_h,
-                    dest->planes[0], dest->planes[1], dest->planes[2],
-                    dest->stride[0], dest->stride[1], dest->stride[2], vc->user_data);
-        }
+    if (dest == nullptr || dest->d_w > UINT16_MAX || dest->d_h > UINT16_MAX) {
+        return false;
     }
+
+    const uint16_t w = (uint16_t)dest->d_w;
+    const uint16_t h = (uint16_t)dest->d_h;
+    const int32_t ys = dest->stride[0];
+    const int32_t us = dest->stride[1];
+    const int32_t vs = dest->stride[2];
+
+    if (ys < 0 || us < 0 || vs < 0 || dest->planes[0] == nullptr || dest->planes[1] == nullptr || dest->planes[2] == nullptr) {
+        return false;
+    }
+
+    const uint32_t y_stride_u = (uint32_t)ys > w ? (uint32_t)ys : w;
+    const uint32_t ch_w = (uint32_t)((w + 1U) / 2U);
+    const uint32_t ch_h = (uint32_t)((h + 1U) / 2U);
+    const uint32_t u_stride_u = (uint32_t)us > ch_w ? (uint32_t)us : ch_w;
+    const uint32_t v_stride_u = (uint32_t)vs > ch_w ? (uint32_t)vs : ch_w;
+
+    const uint32_t y_size = y_stride_u * h;
+    const uint32_t u_size = u_stride_u * ch_h;
+    const uint32_t v_size = v_stride_u * ch_h;
+
+    if (y_size == 0 || u_size == 0 || v_size == 0) {
+        return false;
+    }
+
+    uint8_t *y_buf = (uint8_t *)calloc(y_size, 1);
+    uint8_t *u_buf = (uint8_t *)calloc(u_size, 1);
+    uint8_t *v_buf = (uint8_t *)calloc(v_size, 1);
+
+    if (y_buf == nullptr || u_buf == nullptr || v_buf == nullptr) {
+        free(y_buf);
+        free(u_buf);
+        free(v_buf);
+        return false;
+    }
+
+    memcpy(y_buf, dest->planes[0], y_size);
+    memcpy(u_buf, dest->planes[1], u_size);
+    memcpy(v_buf, dest->planes[2], v_size);
+
+    out_img->width = w;
+    out_img->height = h;
+    out_img->ystride = ys;
+    out_img->ustride = us;
+    out_img->vstride = vs;
+    TOX_SET(out_img->y, out_img->y_size, y_buf, y_size);
+    TOX_SET(out_img->u, out_img->u_size, u_buf, u_size);
+    TOX_SET(out_img->v, out_img->v_size, v_buf, v_size);
+    return true;
 }
 
-int vc_queue_message(const Mono_Time *mono_time, void *cs, struct RTPMessage *msg)
+int vc_queue_message(VCSession *vc, const Logger *log, struct RTPMessage *TOX_OWNED msg)
 {
-    VCSession *vc = (VCSession *)cs;
-
-    /* This function is called with complete messages
-     * they have already been assembled.
-     * this function gets called from handle_rtp_packet()
-     */
     if (vc == nullptr || msg == nullptr) {
-        free(msg);
-
+        rtp_message_free(msg);
         return -1;
     }
 
-    if (rtp_message_pt(msg) == (RTP_TYPE_VIDEO + 2) % 128) {
-        LOGGER_WARNING(vc->log, "Got dummy!");
-        free(msg);
+    if (rtp_message_pt(msg) == (RTP_TYPE_VIDEO + 2U) % 128U) {
+        LOGGER_WARNING(log, "Got dummy!");
+        rtp_message_free(msg);
         return 0;
     }
 
-    if (rtp_message_pt(msg) != RTP_TYPE_VIDEO % 128) {
-        LOGGER_WARNING(vc->log, "Invalid payload type! pt=%d", (int)rtp_message_pt(msg));
-        free(msg);
+    if (rtp_message_pt(msg) != RTP_TYPE_VIDEO % 128U) {
+        LOGGER_WARNING(log, "Invalid payload type! pt=%d", (int)rtp_message_pt(msg));
+        rtp_message_free(msg);
         return -1;
     }
 
-    /* Security check: Sanitize message size to prevent memory exhaustion */
     if (rtp_message_data_length_full(msg) > VIDEO_MAX_FRAME_SIZE) {
-        LOGGER_ERROR(vc->log, "Message too large! size=%u", (uint32_t)rtp_message_data_length_full(msg));
-        free(msg);
+        LOGGER_ERROR(log, "Message too large! size=%u", (uint32_t)rtp_message_data_length_full(msg));
+        rtp_message_free(msg);
         return -1;
     }
 
-    pthread_mutex_lock(vc->queue_mutex);
+    pthread_mutex_lock(&vc->queue_mutex);
 
-    if ((rtp_message_flags(msg) & RTP_LARGE_FRAME) != 0 && rtp_message_pt(msg) == RTP_TYPE_VIDEO % 128) {
-        LOGGER_DEBUG(vc->log, "vc_queue_message: msg->len=%u", rtp_message_len(msg));
+    if ((rtp_message_flags(msg) & RTP_LARGE_FRAME) != 0 && rtp_message_pt(msg) == RTP_TYPE_VIDEO % 128U) {
+        LOGGER_DEBUG(log, "vc_queue_message: msg->len=%u", rtp_message_len(msg));
     }
 
     const uint32_t sent = rtp_message_timestamp(msg);
     video_queue_write(&vc->queue, msg);
 
-    /* Calculate time it took for peer to send us this frame */
     const uint32_t t_lcfd = sent - vc->linfts;
-    vc->lcfd = t_lcfd > 100 ? vc->lcfd : t_lcfd;
+    vc->lcfd = t_lcfd > 100U ? vc->lcfd : t_lcfd;
     vc->linfts = sent;
-    pthread_mutex_unlock(vc->queue_mutex);
+    pthread_mutex_unlock(&vc->queue_mutex);
     return 0;
 }
 
-int vc_reconfigure_encoder(VCSession *vc, uint32_t bit_rate, uint16_t width, uint16_t height, int16_t kf_max_dist)
+int vc_reconfigure_encoder(VCSession *vc, const Logger *log,
+                           uint32_t bit_rate, uint16_t width, uint16_t height, int16_t kf_max_dist)
 {
     if (vc == nullptr) {
         return -1;
     }
 
-    /* Security check: Sanitize resolution to prevent resource exhaustion */
     if (width == 0 || height == 0 || width > VIDEO_MAX_RESOLUTION_LIMIT || height > VIDEO_MAX_RESOLUTION_LIMIT) {
-        LOGGER_ERROR(vc->log, "Invalid resolution requested: %ux%u", (uint32_t)width, (uint32_t)height);
+        LOGGER_ERROR(log, "Invalid resolution requested: %ux%u", (uint32_t)width, (uint32_t)height);
         return -1;
     }
 
     vpx_codec_enc_cfg_t cfg2 = vc->encoder_cfg;
 
     if (cfg2.rc_target_bitrate == bit_rate && cfg2.g_w == width && cfg2.g_h == height && kf_max_dist == -1) {
-        return 0; /* Nothing changed */
+        return 0;
+    }
+
+    if (vc->encoder == nullptr) {
+        return -1;
     }
 
     if (cfg2.g_w == width && cfg2.g_h == height && kf_max_dist == -1) {
-        /* Only bit rate changed */
-        LOGGER_INFO(vc->log, "bitrate change from: %u to: %u", (uint32_t)cfg2.rc_target_bitrate, (uint32_t)bit_rate);
+        LOGGER_INFO(log, "bitrate change from: %u to: %u", (uint32_t)cfg2.rc_target_bitrate, (uint32_t)bit_rate);
         cfg2.rc_target_bitrate = bit_rate;
         const vpx_codec_err_t rc = vpx_codec_enc_config_set(vc->encoder, &cfg2);
 
         if (rc != VPX_CODEC_OK) {
-            LOGGER_ERROR(vc->log, "Failed to set encoder control setting: %s", vpx_codec_err_to_string(rc));
+            LOGGER_ERROR(log, "Failed to set encoder control setting: %s", vpx_codec_err_to_string(rc));
             return -1;
         }
 
         vc->encoder_cfg = cfg2;
     } else {
-        /* Resolution is changed, must reinitialize encoder since libvpx v1.4 doesn't support
-         * reconfiguring encoder to use resolutions greater than initially set.
-         */
-        LOGGER_DEBUG(vc->log, "Have to reinitialize vpx encoder on session %p", (void *)vc);
-        vpx_codec_enc_cfg_t  cfg;
-        vpx_codec_err_t rc = vc_init_encoder_cfg(vc->log, &cfg, kf_max_dist);
+        LOGGER_DEBUG(log, "Have to reinitialize vpx encoder for friend %u", vc->friend_number);
+        vpx_codec_enc_cfg_t cfg = {0};
+        vpx_codec_err_t rc = vc_init_encoder_cfg(log, &cfg, kf_max_dist);
 
         if (rc != VPX_CODEC_OK) {
-            LOGGER_ERROR(vc->log, "Failed to initialize encoder config: %s", vpx_codec_err_to_string(rc));
+            LOGGER_ERROR(log, "Failed to initialize encoder config: %s", vpx_codec_err_to_string(rc));
             return -1;
         }
 
@@ -549,34 +526,42 @@ int vc_reconfigure_encoder(VCSession *vc, uint32_t bit_rate, uint16_t width, uin
         cfg.g_w = width;
         cfg.g_h = height;
 
-        /* Atomic reconfiguration: Initialize new encoder first */
-        vpx_codec_ctx_t new_encoder;
-        LOGGER_DEBUG(vc->log, "Using VP8 codec for encoder");
-        rc = vpx_codec_enc_init(&new_encoder, video_codec_encoder_interface(), &cfg, VPX_CODEC_USE_FRAME_THREADING);
+        vpx_codec_ctx_t *new_encoder = (vpx_codec_ctx_t *)calloc(1, sizeof(vpx_codec_ctx_t));
+        if (new_encoder == nullptr) {
+            return -1;
+        }
+
+        LOGGER_DEBUG(log, "Using VP8 codec for encoder");
+        rc = vpx_codec_enc_init(new_encoder, video_codec_encoder_interface(), &cfg, VPX_CODEC_USE_FRAME_THREADING);
 
         if (rc == VPX_CODEC_INCAPABLE) {
-            LOGGER_WARNING(vc->log, "Threading not supported by this encoder, trying without");
-            rc = vpx_codec_enc_init(&new_encoder, video_codec_encoder_interface(), &cfg, 0);
+            LOGGER_WARNING(log, "Threading not supported by this encoder, trying without");
+            rc = vpx_codec_enc_init(new_encoder, video_codec_encoder_interface(), &cfg, 0);
         }
 
         if (rc != VPX_CODEC_OK) {
-            LOGGER_ERROR(vc->log, "Failed to initialize encoder: %s", vpx_codec_err_to_string(rc));
+            LOGGER_ERROR(log, "Failed to initialize encoder: %s", vpx_codec_err_to_string(rc));
+            free(new_encoder);
             return -1;
         }
 
         const int cpu_used_value = VP8E_SET_CPUUSED_VALUE;
 
-        rc = vpx_codec_control(&new_encoder, VP8E_SET_CPUUSED, cpu_used_value);
+        rc = vpx_codec_control(new_encoder, VP8E_SET_CPUUSED, cpu_used_value);
 
         if (rc != VPX_CODEC_OK) {
-            LOGGER_ERROR(vc->log, "Failed to set encoder control setting: %s", vpx_codec_err_to_string(rc));
-            vpx_codec_destroy(&new_encoder);
+            LOGGER_ERROR(log, "Failed to set encoder control setting: %s", vpx_codec_err_to_string(rc));
+            vpx_codec_destroy(new_encoder);
+            free(new_encoder);
             return -1;
         }
 
-        /* Swap only on success */
-        vpx_codec_destroy(vc->encoder);
-        *vc->encoder = new_encoder;
+        vpx_codec_ctx_t *old = TOX_TAKE(vc->encoder);
+        vc->encoder = new_encoder;
+        if (old != nullptr) {
+            vpx_codec_destroy(old);
+            free(old);
+        }
         vc->encoder_cfg = cfg;
         return 0;
     }
@@ -584,33 +569,33 @@ int vc_reconfigure_encoder(VCSession *vc, uint32_t bit_rate, uint16_t width, uin
     return 0;
 }
 
-/**
- * Copy a packed plane into an image plane, which may be larger. The last
- * column and row are repeated to fill the rest.
- */
-static void copy_plane(uint8_t *_Nonnull dst, int dst_stride, uint16_t width, uint16_t height,
-                       const uint8_t *_Nonnull src, uint16_t src_width, uint16_t src_height)
+static void copy_plane(uint8_t *_Nonnull TOX_COUNTED_BY((size_t)height * (size_t)dst_stride) dst,
+                       int dst_stride, uint16_t width, uint16_t height,
+                       const uint8_t *_Nonnull TOX_COUNTED_BY((size_t)src_width * src_height) src,
+                       uint16_t src_width, uint16_t src_height)
 {
     for (uint16_t row = 0; row < height; ++row) {
-        uint8_t *line = &dst[(size_t)row * (size_t)dst_stride];
+        const size_t row_off = (size_t)row * (size_t)dst_stride;
 
         if (src_width == 0 || src_height == 0) {
-            // A 1 pixel wide or high picture has no chroma, so we make it grey.
-            memset(line, 128, width);
+            memset(&dst[row_off], 128, width);
             continue;
         }
 
-        const uint16_t src_row = min_u16(row, (uint16_t)(src_height - 1));
-        memcpy(line, &src[(size_t)src_row * src_width], src_width);
+        const uint16_t src_row = min_u16(row, (uint16_t)(src_height - 1U));
+        memcpy(&dst[row_off], &src[(size_t)src_row * src_width], src_width);
 
         for (uint16_t col = src_width; col < width; ++col) {
-            line[col] = line[src_width - 1];
+            dst[row_off + col] = dst[row_off + src_width - 1U];
         }
     }
 }
 
-int vc_encode(VCSession *vc, uint16_t width, uint16_t height, const uint8_t *y,
-              const uint8_t *u, const uint8_t *v, int encode_flags)
+int vc_encode(VCSession *vc, const Logger *log, uint16_t width, uint16_t height,
+              const uint8_t *TOX_COUNTED_BY((size_t)width * height) y,
+              const uint8_t *TOX_COUNTED_BY((size_t)(width / 2U) * (height / 2U)) u,
+              const uint8_t *TOX_COUNTED_BY((size_t)(width / 2U) * (height / 2U)) v,
+              int encode_flags)
 {
     if (vc->raw_encoder_frame_allocated && (vc->raw_encoder_frame.d_w != width || vc->raw_encoder_frame.d_h != height)) {
         vpx_img_free(&vc->raw_encoder_frame);
@@ -619,7 +604,7 @@ int vc_encode(VCSession *vc, uint16_t width, uint16_t height, const uint8_t *y,
 
     if (!vc->raw_encoder_frame_allocated) {
         if (vpx_img_alloc(&vc->raw_encoder_frame, VPX_IMG_FMT_I420, width, height, 1) == nullptr) {
-            LOGGER_ERROR(vc->log, "Could not allocate image for frame");
+            LOGGER_ERROR(log, "Could not allocate image for frame");
             return -1;
         }
 
@@ -628,11 +613,11 @@ int vc_encode(VCSession *vc, uint16_t width, uint16_t height, const uint8_t *y,
 
     vpx_image_t *img = &vc->raw_encoder_frame;
 
-    const uint16_t chroma_width = (uint16_t)((width + 1) / 2);
-    const uint16_t chroma_height = (uint16_t)((height + 1) / 2);
+    const uint16_t chroma_width = (uint16_t)((width + 1U) / 2U);
+    const uint16_t chroma_height = (uint16_t)((height + 1U) / 2U);
     copy_plane(img->planes[VPX_PLANE_Y], img->stride[VPX_PLANE_Y], width, height, y, width, height);
-    copy_plane(img->planes[VPX_PLANE_U], img->stride[VPX_PLANE_U], chroma_width, chroma_height, u, width / 2, height / 2);
-    copy_plane(img->planes[VPX_PLANE_V], img->stride[VPX_PLANE_V], chroma_width, chroma_height, v, width / 2, height / 2);
+    copy_plane(img->planes[VPX_PLANE_U], img->stride[VPX_PLANE_U], chroma_width, chroma_height, u, (uint16_t)(width / 2U), (uint16_t)(height / 2U));
+    copy_plane(img->planes[VPX_PLANE_V], img->stride[VPX_PLANE_V], chroma_width, chroma_height, v, (uint16_t)(width / 2U), (uint16_t)(height / 2U));
 
     int vpx_flags = 0;
 
@@ -640,11 +625,15 @@ int vc_encode(VCSession *vc, uint16_t width, uint16_t height, const uint8_t *y,
         vpx_flags |= VPX_EFLAG_FORCE_KF;
     }
 
+    if (vc->encoder == nullptr) {
+        return -1;
+    }
+
     const vpx_codec_err_t vrc = vpx_codec_encode(vc->encoder, img,
                                 vc->frame_counter, 1, vpx_flags, VPX_DL_REALTIME);
 
     if (vrc != VPX_CODEC_OK) {
-        LOGGER_ERROR(vc->log, "Could not encode video frame: %s", vpx_codec_err_to_string(vrc));
+        LOGGER_ERROR(log, "Could not encode video frame: %s", vpx_codec_err_to_string(vrc));
         return -1;
     }
 
@@ -652,46 +641,66 @@ int vc_encode(VCSession *vc, uint16_t width, uint16_t height, const uint8_t *y,
     return 0;
 }
 
-int vc_get_cx_data(VCSession *vc, uint8_t **data, uint32_t *size, bool *is_keyframe)
+int vc_get_cx_data(VCSession *vc, VC_Encoded_Packet *out_pkt)
 {
+    vc_encoded_packet_cleanup(out_pkt);
+
+    if (vc->encoder == nullptr) {
+        return 0;
+    }
+
     const vpx_codec_cx_pkt_t *pkt = vpx_codec_get_cx_data(vc->encoder, &vc->iter);
 
     while (pkt != nullptr && pkt->kind != VPX_CODEC_CX_FRAME_PKT) {
         pkt = vpx_codec_get_cx_data(vc->encoder, &vc->iter);
     }
 
-    if (pkt == nullptr || pkt->data.frame.buf == nullptr) {
+    if (pkt == nullptr || pkt->data.frame.buf == nullptr || pkt->data.frame.sz > UINT32_MAX) {
         return 0;
     }
 
-    *data = (uint8_t *)pkt->data.frame.buf;
-    *size = (uint32_t)pkt->data.frame.sz;
-    *is_keyframe = (pkt->data.frame.flags & VPX_FRAME_IS_KEY) != 0;
+    const uint32_t sz = (uint32_t)pkt->data.frame.sz;
+    uint8_t *buf = (uint8_t *)calloc(sz > 0 ? sz : 1U, 1);
+
+    if (buf == nullptr) {
+        return 0;
+    }
+
+    if (sz > 0) {
+        memcpy(buf, pkt->data.frame.buf, sz);
+    }
+
+    TOX_SET(out_pkt->data, out_pkt->size, buf, sz);
+    out_pkt->is_keyframe = (pkt->data.frame.flags & VPX_FRAME_IS_KEY) != 0;
 
     return 1;
 }
 
-uint32_t vc_get_lcfd(const VCSession *vc)
+uint32_t vc_get_lcfd(VCSession *vc)
 {
-    uint32_t lcfd;
-    pthread_mutex_lock(vc->queue_mutex);
-    lcfd = vc->lcfd;
-    pthread_mutex_unlock(vc->queue_mutex);
+    pthread_mutex_lock(&vc->queue_mutex);
+    const uint32_t lcfd = vc->lcfd;
+    pthread_mutex_unlock(&vc->queue_mutex);
     return lcfd;
 }
 
-bool vc_has_frame(const VCSession *vc)
+bool vc_has_frame(VCSession *vc)
 {
-    pthread_mutex_lock(vc->queue_mutex);
+    pthread_mutex_lock(&vc->queue_mutex);
     const bool has_frame = !video_queue_empty(&vc->queue);
-    pthread_mutex_unlock(vc->queue_mutex);
+    pthread_mutex_unlock(&vc->queue_mutex);
 
     return has_frame;
 }
 
-pthread_mutex_t *vc_get_queue_mutex(VCSession *vc)
+void vc_lock_queue(VCSession *vc)
 {
-    return vc->queue_mutex;
+    pthread_mutex_lock(&vc->queue_mutex);
+}
+
+void vc_unlock_queue(VCSession *vc)
+{
+    pthread_mutex_unlock(&vc->queue_mutex);
 }
 
 void vc_increment_frame_counter(VCSession *vc)

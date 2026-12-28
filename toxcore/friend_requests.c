@@ -8,27 +8,22 @@
  */
 #include "friend_requests.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #include "attributes.h"
 #include "ccompat.h"
 #include "crypto_core.h"
-#include "friend_connection.h"
 #include "mem.h"
 #include "network.h"
 #include "onion.h"
 #include "onion_announce.h"
-#include "onion_client.h"
 
 static_assert(ONION_CLIENT_MAX_DATA_SIZE <= MAX_DATA_REQUEST_SIZE, "ONION_CLIENT_MAX_DATA_SIZE is too big");
 static_assert(MAX_DATA_REQUEST_SIZE <= ONION_MAX_DATA_SIZE, "MAX_DATA_REQUEST_SIZE is too big");
 static_assert(SIZE_IPPORT <= ONION_SEND_BASE, "IP_Port does not fit in the onion packet");
 
-/**
- * NOTE: The following is just a temporary fix for the multiple friend requests received at the same time problem.
- * TODO(irungentoo): Make this better (This will most likely tie in with the way we will handle spam).
- */
-#define MAX_RECEIVED_STORED 32
+#define MAX_RECEIVED_STORED 32U
 
 struct Received_Requests {
     uint8_t requests[MAX_RECEIVED_STORED][CRYPTO_PUBLIC_KEY_SIZE];
@@ -36,19 +31,10 @@ struct Received_Requests {
 };
 
 struct Friend_Requests {
-    const Memory *_Nonnull mem;
-
     uint32_t nospam;
-    fr_friend_request_cb *_Nullable handle_friendrequest;
-    void *_Nullable handle_friendrequest_object;
-
-    filter_function_cb *_Nullable filter_function;
-    void *_Nullable filter_function_userdata;
-
     struct Received_Requests received;
 };
 
-/** Set and get the nospam variable used to prevent one type of friend request spam. */
 void set_nospam(Friend_Requests *fr, uint32_t num)
 {
     fr->nospam = num;
@@ -59,23 +45,6 @@ uint32_t get_nospam(const Friend_Requests *fr)
     return fr->nospam;
 }
 
-/** Set the function that will be executed when a friend request for us is received. */
-void callback_friendrequest(Friend_Requests *fr, fr_friend_request_cb *function, void *object)
-{
-    fr->handle_friendrequest = function;
-    fr->handle_friendrequest_object = object;
-}
-
-/** @brief Set the function used to check if a friend request should be displayed to the user or not.
- * It must return 0 if the request is ok (anything else if it is bad).
- */
-void set_filter_function(Friend_Requests *fr, filter_function_cb *function, void *userdata)
-{
-    fr->filter_function = function;
-    fr->filter_function_userdata = userdata;
-}
-
-/** Add to list of received friend requests. */
 static void addto_receivedlist(Friend_Requests *_Nonnull fr, const uint8_t real_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE])
 {
     if (fr->received.requests_index >= MAX_RECEIVED_STORED) {
@@ -86,11 +55,6 @@ static void addto_receivedlist(Friend_Requests *_Nonnull fr, const uint8_t real_
     ++fr->received.requests_index;
 }
 
-/** @brief Check if a friend request was already received.
- *
- * @retval false if it did not.
- * @retval true if it did.
- */
 static bool request_received(const Friend_Requests *_Nonnull fr, const uint8_t real_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE])
 {
     for (uint32_t i = 0; i < MAX_RECEIVED_STORED; ++i) {
@@ -102,11 +66,6 @@ static bool request_received(const Friend_Requests *_Nonnull fr, const uint8_t r
     return false;
 }
 
-/** @brief Remove real_pk from received_requests list.
- *
- * @retval 0 if it removed it successfully.
- * @retval -1 if it didn't find it.
- */
 int remove_request_received(Friend_Requests *fr, const uint8_t real_pk[CRYPTO_PUBLIC_KEY_SIZE])
 {
     for (uint32_t i = 0; i < MAX_RECEIVED_STORED; ++i) {
@@ -119,20 +78,12 @@ int remove_request_received(Friend_Requests *fr, const uint8_t real_pk[CRYPTO_PU
     return -1;
 }
 
-static int friendreq_handlepacket(void *_Nonnull object, const uint8_t source_pubkey[_Nonnull CRYPTO_PUBLIC_KEY_SIZE], const uint8_t *_Nonnull data, uint16_t length, void *_Nonnull userdata)
+int friendreq_handle_packet(Friend_Requests *fr,
+                            const uint8_t source_pubkey[CRYPTO_PUBLIC_KEY_SIZE],
+                            const uint8_t *TOX_COUNTED_BY(length) data, uint16_t length,
+                            bool filtered_out, Friend_Request_Event *out)
 {
-    Friend_Requests *const fr = (Friend_Requests *)object;
-
-    if (length <= 1 + sizeof(fr->nospam) || length > ONION_CLIENT_MAX_DATA_SIZE) {
-        return 1;
-    }
-
-    ++data;
-    --length;
-
-    fr_friend_request_cb *const handle_friendrequest = fr->handle_friendrequest;
-
-    if (handle_friendrequest == nullptr) {
+    if (length <= 1U + sizeof(fr->nospam) || length > ONION_CLIENT_MAX_DATA_SIZE) {
         return 1;
     }
 
@@ -140,50 +91,36 @@ static int friendreq_handlepacket(void *_Nonnull object, const uint8_t source_pu
         return 1;
     }
 
-    if (memcmp(data, &fr->nospam, sizeof(fr->nospam)) != 0) {
+    if (memcmp(data + 1, &fr->nospam, sizeof(fr->nospam)) != 0) {
         return 1;
     }
 
-    if (fr->filter_function != nullptr) {
-        if (fr->filter_function(fr->filter_function_userdata, source_pubkey) != 0) {
-            return 1;
-        }
+    if (filtered_out) {
+        return 1;
     }
 
     addto_receivedlist(fr, source_pubkey);
 
-    const uint16_t message_len = length - sizeof(fr->nospam);
-    VLA(uint8_t, message, message_len + 1);
-    memcpy(message, data + sizeof(fr->nospam), message_len);
-    message[message_len] = 0; /* Be sure the message is null terminated. TODO(iphydf): But why? */
+    const uint16_t message_len = (uint16_t)(length - 1U - sizeof(fr->nospam));
 
-    handle_friendrequest(fr->handle_friendrequest_object, source_pubkey, message, message_len, userdata);
+    if (message_len >= sizeof(out->message)) {
+        return 1;
+    }
+
+    memcpy(out->source_pubkey, source_pubkey, CRYPTO_PUBLIC_KEY_SIZE);
+    memcpy(out->message, data + 1 + sizeof(fr->nospam), message_len);
+    out->message[message_len] = 0;
+    out->message_len = message_len;
     return 0;
 }
 
-void friendreq_init(Friend_Requests *fr, Friend_Connections *fr_c)
+Friend_Requests *TOX_OWNED _Nullable friendreq_new(const Memory *mem)
 {
-    set_friend_request_callback(fr_c, &friendreq_handlepacket, fr);
+    (void)mem;
+    return (Friend_Requests *)calloc(1, sizeof(Friend_Requests));
 }
 
-Friend_Requests *friendreq_new(const Memory *mem)
+void friendreq_kill(Friend_Requests *TOX_OWNED _Nullable fr)
 {
-    Friend_Requests *fr = (Friend_Requests *)mem_alloc(mem, sizeof(Friend_Requests));
-
-    if (fr == nullptr) {
-        return nullptr;
-    }
-
-    fr->mem = mem;
-
-    return fr;
-}
-
-void friendreq_kill(Friend_Requests *fr)
-{
-    if (fr == nullptr) {
-        return;
-    }
-
-    mem_delete(fr->mem, fr);
+    free(fr);
 }

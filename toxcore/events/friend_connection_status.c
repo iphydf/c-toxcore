@@ -5,6 +5,7 @@
 #include "events_alloc.h"
 
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../attributes.h"
@@ -12,6 +13,7 @@
 #include "../bin_unpack.h"
 #include "../ccompat.h"
 #include "../mem.h"
+#include "../os_memory.h"
 #include "../tox.h"
 #include "../tox_event.h"
 #include "../tox_event_struct.h"
@@ -68,11 +70,9 @@ Tox_Connection tox_event_friend_connection_status_get_connection_status(const To
 
 static void tox_event_friend_connection_status_construct(Tox_Event_Friend_Connection_Status *_Nonnull friend_connection_status)
 {
-    *friend_connection_status = (Tox_Event_Friend_Connection_Status) {
-        0
-    };
+    (void)friend_connection_status;
 }
-static void tox_event_friend_connection_status_destruct(Tox_Event_Friend_Connection_Status *_Nonnull friend_connection_status, const Memory *_Nonnull mem)
+static void tox_event_friend_connection_status_destruct(Tox_Event_Friend_Connection_Status *TOX_EMPTIES _Nonnull friend_connection_status, const Memory *_Nonnull mem)
 {
     return;
 }
@@ -109,10 +109,10 @@ const Tox_Event_Friend_Connection_Status *tox_event_get_friend_connection_status
     return event->type == TOX_EVENT_TYPE_FRIEND_CONNECTION_STATUS ? event->data.friend_connection_status : nullptr;
 }
 
-Tox_Event_Friend_Connection_Status *tox_event_friend_connection_status_new(const Memory *mem)
+Tox_Event_Friend_Connection_Status *TOX_OWNED _Nullable tox_event_friend_connection_status_new(const Memory *mem)
 {
     Tox_Event_Friend_Connection_Status *const friend_connection_status =
-        (Tox_Event_Friend_Connection_Status *)mem_alloc(mem, sizeof(Tox_Event_Friend_Connection_Status));
+        (Tox_Event_Friend_Connection_Status *)calloc(1, sizeof(Tox_Event_Friend_Connection_Status));
 
     if (friend_connection_status == nullptr) {
         return nullptr;
@@ -122,48 +122,46 @@ Tox_Event_Friend_Connection_Status *tox_event_friend_connection_status_new(const
     return friend_connection_status;
 }
 
-void tox_event_friend_connection_status_free(Tox_Event_Friend_Connection_Status *friend_connection_status, const Memory *mem)
+void tox_event_friend_connection_status_free(Tox_Event_Friend_Connection_Status *TOX_OWNED _Nullable friend_connection_status, const Memory *mem)
 {
+    (void)mem;
     if (friend_connection_status != nullptr) {
         tox_event_friend_connection_status_destruct(friend_connection_status, mem);
+        free(friend_connection_status);
     }
-    mem_delete(mem, friend_connection_status);
 }
 
-static void tox_events_add_friend_connection_status(Tox_Events_State *_Nonnull state, Tox_Event_Friend_Connection_Status *_Nonnull friend_connection_status)
+static void tox_events_add_friend_connection_status(Tox_Events_State *_Nonnull state, Tox_Event_Friend_Connection_Status *TOX_OWNED _Nonnull friend_connection_status)
 {
+    const Memory *mem = os_memory();
     if (state->events == nullptr) {
-        tox_event_friend_connection_status_free(friend_connection_status, state->mem);
+        tox_event_friend_connection_status_free(friend_connection_status, mem);
         return;
     }
 
-    Tox_Event event;
+    Tox_Event event = {0};
     event.type = TOX_EVENT_TYPE_FRIEND_CONNECTION_STATUS;
     event.data.friend_connection_status = friend_connection_status;
 
     if (!tox_events_add(state->events, &event)) {
-        tox_event_friend_connection_status_free(friend_connection_status, state->mem);
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
     }
 }
 
-bool tox_event_friend_connection_status_unpack(
-    Tox_Event_Friend_Connection_Status **event, Bin_Unpack *bu, const Memory *mem)
+Tox_Event_Friend_Connection_Status *TOX_OWNED _Nullable tox_event_friend_connection_status_unpack(Bin_Unpack *bu, const Memory *mem)
 {
-    assert(event != nullptr);
-    Tox_Event_Friend_Connection_Status *const unpacked = tox_event_friend_connection_status_new(mem);
+    Tox_Event_Friend_Connection_Status *TOX_SINGLE const unpacked = tox_event_friend_connection_status_new(mem);
 
     if (unpacked == nullptr) {
-        return false;
+        return nullptr;
     }
 
     if (!tox_event_friend_connection_status_unpack_into(unpacked, bu)) {
         tox_event_friend_connection_status_free(unpacked, mem);
-        return false;
+        return nullptr;
     }
 
-    *event = unpacked;
-    return true;
+    return unpacked;
 }
 
 /*****************************************************
@@ -178,7 +176,7 @@ void tox_events_handle_friend_connection_status(
     Tox_Connection connection_status,
     Tox_Events_State *state)
 {
-    Tox_Event_Friend_Connection_Status *friend_connection_status = tox_event_friend_connection_status_new(state->mem);
+    Tox_Event_Friend_Connection_Status *TOX_SINGLE friend_connection_status = tox_event_friend_connection_status_new(os_memory());
 
     if (friend_connection_status == nullptr) {
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;

@@ -22,6 +22,14 @@
 #define _Nullable
 #endif
 
+#if defined(__SAFE_C__) && !defined(__cplusplus)
+#define TOX_ENC_COUNTED_BY_OR_NULL(n) __counted_by_or_null(n)
+#define TOX_ENC_OWNED _Owned
+#else
+#define TOX_ENC_COUNTED_BY_OR_NULL(n)
+#define TOX_ENC_OWNED
+#endif
+
 //!TOKSTYLE+
 
 #ifdef __cplusplus
@@ -195,8 +203,8 @@ const char *_Nonnull tox_err_decryption_to_string(Tox_Err_Decryption value);
  *
  * @return true on success.
  */
-bool tox_pass_encrypt(const uint8_t plaintext[_Nullable], size_t plaintext_len, const uint8_t passphrase[_Nullable], size_t passphrase_len,
-                      uint8_t ciphertext[_Nullable /*! plaintext_len + TOX_PASS_ENCRYPTION_EXTRA_SIZE */], Tox_Err_Encryption *_Nullable error);
+bool tox_pass_encrypt(const uint8_t plaintext[_Nullable TOX_ENC_COUNTED_BY_OR_NULL(plaintext_len)], size_t plaintext_len, const uint8_t passphrase[_Nullable TOX_ENC_COUNTED_BY_OR_NULL(passphrase_len)], size_t passphrase_len,
+                      uint8_t ciphertext[_Nullable TOX_ENC_COUNTED_BY_OR_NULL(plaintext_len + TOX_PASS_ENCRYPTION_EXTRA_SIZE)], Tox_Err_Encryption *_Nullable error);
 
 /**
  * Decrypts the given data with the given passphrase.
@@ -214,8 +222,8 @@ bool tox_pass_encrypt(const uint8_t plaintext[_Nullable], size_t plaintext_len, 
  *
  * @return true on success.
  */
-bool tox_pass_decrypt(const uint8_t ciphertext[_Nullable], size_t ciphertext_len, const uint8_t passphrase[_Nullable],
-                      size_t passphrase_len, uint8_t plaintext[_Nullable /*! ciphertext_len - TOX_PASS_ENCRYPTION_EXTRA_SIZE */], Tox_Err_Decryption *_Nullable error);
+bool tox_pass_decrypt(const uint8_t ciphertext[_Nullable TOX_ENC_COUNTED_BY_OR_NULL(ciphertext_len)], size_t ciphertext_len, const uint8_t passphrase[_Nullable TOX_ENC_COUNTED_BY_OR_NULL(passphrase_len)],
+                      size_t passphrase_len, uint8_t plaintext[_Nullable TOX_ENC_COUNTED_BY_OR_NULL(ciphertext_len - TOX_PASS_ENCRYPTION_EXTRA_SIZE)], Tox_Err_Decryption *_Nullable error);
 
 /*******************************************************************************
  *
@@ -244,7 +252,7 @@ typedef struct Tox_Pass_Key Tox_Pass_Key;
  * Deallocate a Tox_Pass_Key. This function behaves like `free()`, so NULL is an
  * acceptable argument value.
  */
-void tox_pass_key_free(Tox_Pass_Key *_Nullable key);
+void tox_pass_key_free(Tox_Pass_Key *TOX_ENC_OWNED _Nullable key);
 
 /**
  * Generates a secret symmetric key from the given passphrase.
@@ -261,8 +269,8 @@ void tox_pass_key_free(Tox_Pass_Key *_Nullable key);
  *
  * @return new symmetric key on success, NULL on failure.
  */
-Tox_Pass_Key *_Nullable tox_pass_key_derive(
-    const uint8_t passphrase[_Nullable], size_t passphrase_len,
+Tox_Pass_Key *TOX_ENC_OWNED _Nullable tox_pass_key_derive(
+    const uint8_t passphrase[_Nullable TOX_ENC_COUNTED_BY_OR_NULL(passphrase_len)], size_t passphrase_len,
     Tox_Err_Key_Derivation *_Nullable error);
 
 /**
@@ -274,8 +282,8 @@ Tox_Pass_Key *_Nullable tox_pass_key_derive(
  *
  * @return new symmetric key on success, NULL on failure.
  */
-Tox_Pass_Key *_Nullable tox_pass_key_derive_with_salt(
-    const uint8_t passphrase[_Nullable], size_t passphrase_len,
+Tox_Pass_Key *TOX_ENC_OWNED _Nullable tox_pass_key_derive_with_salt(
+    const uint8_t passphrase[_Nullable TOX_ENC_COUNTED_BY_OR_NULL(passphrase_len)], size_t passphrase_len,
     const Tox_Pass_Salt _Nullable salt, Tox_Err_Key_Derivation *_Nullable error);
 
 /**
@@ -291,8 +299,8 @@ Tox_Pass_Key *_Nullable tox_pass_key_derive_with_salt(
  *
  * @return true on success.
  */
-bool tox_pass_key_encrypt(const Tox_Pass_Key *_Nullable key, const uint8_t plaintext[_Nullable], size_t plaintext_len,
-                          uint8_t ciphertext[_Nullable /*! plaintext_len + TOX_PASS_ENCRYPTION_EXTRA_SIZE */], Tox_Err_Encryption *_Nullable error);
+bool tox_pass_key_encrypt(const Tox_Pass_Key *_Nullable key, const uint8_t plaintext[_Nullable TOX_ENC_COUNTED_BY_OR_NULL(plaintext_len)], size_t plaintext_len,
+                          uint8_t ciphertext[_Nullable TOX_ENC_COUNTED_BY_OR_NULL(plaintext_len + TOX_PASS_ENCRYPTION_EXTRA_SIZE)], Tox_Err_Encryption *_Nullable error);
 
 /**
  * This is the inverse of tox_pass_key_encrypt, also using only keys produced by
@@ -305,8 +313,8 @@ bool tox_pass_key_encrypt(const Tox_Pass_Key *_Nullable key, const uint8_t plain
  *
  * @return true on success.
  */
-bool tox_pass_key_decrypt(const Tox_Pass_Key *_Nullable key, const uint8_t ciphertext[_Nullable], size_t ciphertext_len,
-                          uint8_t plaintext[_Nullable /*! ciphertext_len - TOX_PASS_ENCRYPTION_EXTRA_SIZE */], Tox_Err_Decryption *_Nullable error);
+bool tox_pass_key_decrypt(const Tox_Pass_Key *_Nullable key, const uint8_t ciphertext[_Nullable TOX_ENC_COUNTED_BY_OR_NULL(ciphertext_len)], size_t ciphertext_len,
+                          uint8_t plaintext[_Nullable TOX_ENC_COUNTED_BY_OR_NULL(ciphertext_len - TOX_PASS_ENCRYPTION_EXTRA_SIZE)], Tox_Err_Decryption *_Nullable error);
 
 typedef enum Tox_Err_Get_Salt {
 

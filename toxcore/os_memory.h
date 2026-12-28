@@ -13,11 +13,10 @@ extern "C" {
 
 extern const Memory os_memory_obj;
 
-const Memory *_Nonnull os_memory(void);
+const Memory *TOX_STATIC _Nonnull os_memory(void);
 
 #ifdef __cplusplus
 } /* extern "C" */
 #endif
 
 #endif /* C_TOXCORE_TOXCORE_OS_MEMORY_H */
-

@@ -10,6 +10,7 @@
 
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "TCP_common.h"
@@ -25,7 +26,6 @@
 #include "util.h"
 
 typedef struct TCP_Client_Conn {
-    // TODO(iphydf): Add an enum for this.
     uint8_t status; /* 0 if not used, 1 if other is offline, 2 if other is online. */
     uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE];
     int number;
@@ -33,8 +33,7 @@ typedef struct TCP_Client_Conn {
 
 struct TCP_Client_Connection {
     TCP_Connection con;
-    Ev *_Nonnull ev;
-    Ev_Watch *_Nullable watch;
+    Ev_Watch_Id watch;
     TCP_Client_Status status;
     uint8_t self_public_key[CRYPTO_PUBLIC_KEY_SIZE]; /* our public key */
     uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE]; /* public key of the server */
@@ -55,27 +54,10 @@ struct TCP_Client_Connection {
     uint64_t ping_request_id;
 
     TCP_Client_Conn connections[NUM_CLIENT_CONNECTIONS];
-    tcp_routing_response_cb *_Nullable response_callback;
-    void *_Nullable response_callback_object;
-    tcp_routing_status_cb *_Nullable status_callback;
-    void *_Nullable status_callback_object;
-    tcp_routing_data_cb *_Nullable data_callback;
-    void *_Nullable data_callback_object;
-    tcp_oob_data_cb *_Nullable oob_data_callback;
-    void *_Nullable oob_data_callback_object;
-
-    tcp_onion_response_cb *_Nullable onion_callback;
-    void *_Nullable onion_callback_object;
-
-    forwarded_response_cb *_Nullable forwarded_response_callback;
-    void *_Nullable forwarded_response_callback_object;
-
-    /* Can be used by user. */
-    void *_Nonnull custom_object;
     int custom_number;
 };
 
-const uint8_t *tcp_con_public_key(const TCP_Client_Connection *con)
+const uint8_t *TOX_COUNTED_BY(CRYPTO_PUBLIC_KEY_SIZE) tcp_con_public_key(const TCP_Client_Connection *con)
 {
     return con->public_key;
 }
@@ -89,20 +71,27 @@ TCP_Client_Status tcp_con_status(const TCP_Client_Connection *con)
 {
     return con->status;
 }
-void *tcp_con_custom_object(const TCP_Client_Connection *con)
-{
-    return con->custom_object;
-}
+
 int tcp_con_custom_number(const TCP_Client_Connection *con)
 {
     return con->custom_number;
 }
 
-/**
- * @retval true on success
- * @retval false on failure
- */
-static bool connect_sock_to(const Network *_Nonnull ns, const Logger *_Nonnull logger, const Memory *_Nonnull mem, Socket sock, const IP_Port *_Nonnull ip_port,
+Ev_Watch_Id tcp_con_watch(const TCP_Client_Connection *con)
+{
+    return con->watch;
+}
+
+void tcp_client_handle_ev_error(TCP_Client_Connection *conn, Ev *ev, const Logger *logger)
+{
+    if (conn->watch != EV_WATCH_INVALID) {
+        ev_del(ev, logger, conn->watch);
+        conn->watch = EV_WATCH_INVALID;
+    }
+}
+
+static bool connect_sock_to(const Network *_Nonnull ns, const Logger *_Nonnull logger, const Memory *_Nonnull mem,
+                            Socket sock, const IP_Port *_Nonnull ip_port,
                             const TCP_Proxy_Info *_Nonnull proxy_info, Net_Err_Connect *_Nonnull err)
 {
     if (proxy_info->proxy_type != TCP_PROXY_NONE) {
@@ -123,41 +112,35 @@ static bool connect_sock_to(const Network *_Nonnull ns, const Logger *_Nonnull l
     return false;
 }
 
-/**
- * @retval 1 on success.
- * @retval 0 on failure.
- */
 static int proxy_http_generate_connection_request(TCP_Client_Connection *_Nonnull tcp_conn)
 {
-    char ip[TOX_INET6_ADDRSTRLEN];
+    char ip[TOX_INET6_ADDRSTRLEN] = {0};
 
     if (!ip_parse_addr(&tcp_conn->ip_port.ip, ip, sizeof(ip))) {
         return 0;
     }
 
     const bool is_ipv6 = tcp_conn->ip_port.ip.type == IP_TYPE_V6;
-    const char *const begin = is_ipv6 ? "[" : "";
-    const char *const end = is_ipv6 ? "]" : "";
     const uint16_t port = net_ntohs(tcp_conn->ip_port.port);
-    const int written = snprintf((char *)tcp_conn->con.last_packet, MAX_PACKET_SIZE,
-                                 "CONNECT %s%s%s:%hu HTTP/1.1\r\nHost: %s%s%s:%hu\r\n\r\n",
-                                 begin, ip, end, port, begin, ip, end, port);
+    char req[MAX_PACKET_SIZE] = {0};
+    const int written = is_ipv6
+                        ? snprintf(req, sizeof(req),
+                                   "CONNECT [%s]:%hu HTTP/1.1\r\nHost: [%s]:%hu\r\n\r\n",
+                                   ip, port, ip, port)
+                        : snprintf(req, sizeof(req),
+                                   "CONNECT %s:%hu HTTP/1.1\r\nHost: %s:%hu\r\n\r\n",
+                                   ip, port, ip, port);
 
-    if (written < 0 || MAX_PACKET_SIZE < written) {
+    if (written < 0 || (size_t)written >= sizeof(req)) {
         return 0;
     }
 
-    tcp_conn->con.last_packet_length = written;
+    memcpy(tcp_conn->con.last_packet, req, (size_t)written);
+    tcp_conn->con.last_packet_length = (uint16_t)written;
     tcp_conn->con.last_packet_sent = 0;
     return 1;
 }
 
-/** @brief Read another byte of the proxy's answer into `last_packet`.
- *
- * We don't know its length in advance. After sending our request, we don't need that packet any more.
- *
- * @return true if there was one.
- */
 static bool proxy_read_byte(const Logger *_Nonnull logger, TCP_Client_Connection *_Nonnull tcp_conn)
 {
     TCP_Connection *const con = &tcp_conn->con;
@@ -166,19 +149,17 @@ static bool proxy_read_byte(const Logger *_Nonnull logger, TCP_Client_Connection
         return false;
     }
 
-    if (read_tcp_packet(logger, con, con->last_packet + tcp_conn->proxy_answer_length, 1) == -1) {
+    uint8_t byte = 0;
+    if (read_tcp_packet(logger, con, &byte, 1) == -1) {
         return false;
     }
 
+    con->last_packet[tcp_conn->proxy_answer_length] = byte;
     ++tcp_conn->proxy_answer_length;
     return true;
 }
 
-/** @brief Check whether we have the whole header of an HTTP answer.
- *
- * It ends with an empty line. Some proxies don't send the carriage return.
- */
-static bool http_header_is_complete(const uint8_t *_Nonnull answer, uint16_t length)
+static bool http_header_is_complete(const uint8_t *_Nonnull TOX_COUNTED_BY(length) answer, uint16_t length)
 {
     if (length < 3 || answer[length - 1] != '\n') {
         return false;
@@ -187,24 +168,21 @@ static bool http_header_is_complete(const uint8_t *_Nonnull answer, uint16_t len
     return answer[length - 2] == '\n' || (answer[length - 2] == '\r' && answer[length - 3] == '\n');
 }
 
-/** The position of the status code in an HTTP answer. It comes after "HTTP/1.1 ". */
-#define HTTP_STATUS_POS 9
-#define HTTP_STATUS_SIZE 3
+#define HTTP_STATUS_POS 9U
+#define HTTP_STATUS_SIZE 3U
 
-/**
- * @retval 1 on success.
- * @retval 0 if the answer isn't complete yet.
- * @retval -1 on failure (connection refused).
- */
 static int proxy_http_read_connection_response(const Logger *_Nonnull logger, TCP_Client_Connection *_Nonnull tcp_conn)
 {
     while (proxy_read_byte(logger, tcp_conn)) {
-        const uint8_t *const answer = tcp_conn->con.last_packet;
         const uint16_t length = tcp_conn->proxy_answer_length;
 
-        if (http_header_is_complete(answer, length)) {
+        if (length > sizeof(tcp_conn->con.last_packet)) {
+            return -1;
+        }
+
+        if (http_header_is_complete(tcp_conn->con.last_packet, length)) {
             return length >= HTTP_STATUS_POS + HTTP_STATUS_SIZE
-                   && memcmp(&answer[HTTP_STATUS_POS], "200", HTTP_STATUS_SIZE) == 0 ? 1 : -1;
+                   && memcmp(&tcp_conn->con.last_packet[HTTP_STATUS_POS], "200", HTTP_STATUS_SIZE) == 0 ? 1 : -1;
         }
     }
 
@@ -233,14 +211,9 @@ static void proxy_socks5_generate_greetings(TCP_Client_Connection *_Nonnull tcp_
     tcp_conn->con.last_packet_sent = 0;
 }
 
-/**
- * @retval 1 on success.
- * @retval 0 if no data received.
- * @retval -1 on failure (connection refused).
- */
 static int socks5_read_handshake_response(const Logger *_Nonnull logger, TCP_Client_Connection *_Nonnull tcp_conn)
 {
-    uint8_t data[2];
+    uint8_t data[2] = {0};
     const int ret = read_tcp_packet(logger, &tcp_conn->con, data, sizeof(data));
 
     if (ret == -1) {
@@ -262,15 +235,19 @@ static void proxy_socks5_generate_connection_request(TCP_Client_Connection *_Non
     uint16_t length = 3;
 
     if (tcp_conn->ip_port.ip.type == IP_TYPE_V4) {
+        const IP4 v4 = tcp_conn->ip_port.ip.value.v4;
+        uint8_t v4_bytes[SIZE_IP4] = {0};
+        ip4_to_bytes(v4, v4_bytes);
         tcp_conn->con.last_packet[3] = TCP_SOCKS5_PROXY_HS_ADDR_TYPE_IPV4;
         ++length;
-        memcpy(tcp_conn->con.last_packet + length, tcp_conn->ip_port.ip.value.v4.uint8, sizeof(IP4));
-        length += sizeof(IP4);
+        memcpy(tcp_conn->con.last_packet + length, v4_bytes, SIZE_IP4);
+        length += SIZE_IP4;
     } else if (tcp_conn->ip_port.ip.type == IP_TYPE_V6) {
+        const IP6 v6 = tcp_conn->ip_port.ip.value.v6;
         tcp_conn->con.last_packet[3] = TCP_SOCKS5_PROXY_HS_ADDR_TYPE_IPV6;
         ++length;
-        memcpy(tcp_conn->con.last_packet + length, tcp_conn->ip_port.ip.value.v6.uint8, sizeof(IP6));
-        length += sizeof(IP6);
+        memcpy(tcp_conn->con.last_packet + length, v6.uint8, SIZE_IP6);
+        length += SIZE_IP6;
     }
 
     memcpy(tcp_conn->con.last_packet + length, &tcp_conn->ip_port.port, sizeof(uint16_t));
@@ -280,91 +257,76 @@ static void proxy_socks5_generate_connection_request(TCP_Client_Connection *_Non
     tcp_conn->con.last_packet_sent = 0;
 }
 
-/** @brief Get the size of a SOCKS5 answer.
- *
- * It depends on the type of address in there. If we can't know that yet, this is more than `length`.
- */
-static uint16_t socks5_answer_size(const uint8_t *_Nonnull answer, uint16_t length)
+static uint16_t socks5_answer_size(const uint8_t *_Nonnull TOX_COUNTED_BY(length) answer, uint16_t length)
 {
     const uint16_t head_size = 4;
 
-    // Names start with their length.
     if (length <= head_size) {
         return head_size + 1;
     }
 
     switch (answer[3]) {
         case TCP_SOCKS5_PROXY_HS_ADDR_TYPE_NAME: {
-            return head_size + 1 + answer[head_size] + sizeof(uint16_t);
+            return (uint16_t)(head_size + 1 + answer[head_size] + sizeof(uint16_t));
         }
 
         case TCP_SOCKS5_PROXY_HS_ADDR_TYPE_IPV6: {
-            return head_size + sizeof(IP6) + sizeof(uint16_t);
+            return (uint16_t)(head_size + sizeof(IP6) + sizeof(uint16_t));
         }
 
         default: {
-            return head_size + sizeof(IP4) + sizeof(uint16_t);
+            return (uint16_t)(head_size + sizeof(IP4) + sizeof(uint16_t));
         }
     }
 }
 
-/**
- * @retval 1 on success.
- * @retval 0 if the answer isn't complete yet.
- * @retval -1 on failure (connection refused).
- */
 static int proxy_socks5_read_connection_response(const Logger *_Nonnull logger, TCP_Client_Connection *_Nonnull tcp_conn)
 {
     while (proxy_read_byte(logger, tcp_conn)) {
-        const uint8_t *const answer = tcp_conn->con.last_packet;
         const uint16_t length = tcp_conn->proxy_answer_length;
 
-        if (length == socks5_answer_size(answer, length)) {
-            return answer[0] == TCP_SOCKS5_PROXY_HS_VERSION_SOCKS5
-                   && answer[1] == TCP_SOCKS5_PROXY_HS_COMM_REQUEST_GRANTED ? 1 : -1;
+        if (length > sizeof(tcp_conn->con.last_packet)) {
+            return -1;
+        }
+
+        if (length == socks5_answer_size(tcp_conn->con.last_packet, length)) {
+            return tcp_conn->con.last_packet[0] == TCP_SOCKS5_PROXY_HS_VERSION_SOCKS5
+                   && tcp_conn->con.last_packet[1] == TCP_SOCKS5_PROXY_HS_COMM_REQUEST_GRANTED ? 1 : -1;
         }
     }
 
     return 0;
 }
 
-/**
- * @retval 0 on success.
- * @retval -1 on failure.
- */
 static int generate_handshake(TCP_Client_Connection *_Nonnull tcp_conn)
 {
-    uint8_t plain[CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_NONCE_SIZE];
+    uint8_t plain[CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_NONCE_SIZE] = {0};
     crypto_new_keypair(tcp_conn->con.rng, plain, tcp_conn->temp_secret_key);
     random_nonce(tcp_conn->con.rng, tcp_conn->con.sent_nonce);
     memcpy(plain + CRYPTO_PUBLIC_KEY_SIZE, tcp_conn->con.sent_nonce, CRYPTO_NONCE_SIZE);
     memcpy(tcp_conn->con.last_packet, tcp_conn->self_public_key, CRYPTO_PUBLIC_KEY_SIZE);
     random_nonce(tcp_conn->con.rng, tcp_conn->con.last_packet + CRYPTO_PUBLIC_KEY_SIZE);
-    const int len = encrypt_data_symmetric(tcp_conn->con.mem, tcp_conn->con.shared_key, tcp_conn->con.last_packet + CRYPTO_PUBLIC_KEY_SIZE, plain,
-                                           sizeof(plain), tcp_conn->con.last_packet + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_NONCE_SIZE);
+    const int len = encrypt_data_symmetric(
+                        tcp_conn->con.mem, tcp_conn->con.shared_key,
+                        tcp_conn->con.last_packet + CRYPTO_PUBLIC_KEY_SIZE, plain, sizeof(plain),
+                        tcp_conn->con.last_packet + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_NONCE_SIZE);
 
-    if (len != sizeof(plain) + CRYPTO_MAC_SIZE) {
+    if (len != (int)(sizeof(plain) + CRYPTO_MAC_SIZE)) {
         return -1;
     }
 
-    tcp_conn->con.last_packet_length = CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_NONCE_SIZE + sizeof(plain) + CRYPTO_MAC_SIZE;
+    tcp_conn->con.last_packet_length = (uint16_t)(CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_NONCE_SIZE + sizeof(plain) + CRYPTO_MAC_SIZE);
     tcp_conn->con.last_packet_sent = 0;
     return 0;
 }
 
-/**
- * @param data must be of length TCP_SERVER_HANDSHAKE_SIZE
- *
- * @retval 0 on success.
- * @retval -1 on failure.
- */
 static int handle_handshake(TCP_Client_Connection *_Nonnull tcp_conn, const uint8_t data[_Nonnull TCP_SERVER_HANDSHAKE_SIZE])
 {
-    uint8_t plain[CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_NONCE_SIZE];
+    uint8_t plain[CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_NONCE_SIZE] = {0};
     const int len = decrypt_data_symmetric(tcp_conn->con.mem, tcp_conn->con.shared_key, data, data + CRYPTO_NONCE_SIZE,
                                            TCP_SERVER_HANDSHAKE_SIZE - CRYPTO_NONCE_SIZE, plain);
 
-    if (len != sizeof(plain)) {
+    if (len != (int)sizeof(plain)) {
         return -1;
     }
 
@@ -374,40 +336,20 @@ static int handle_handshake(TCP_Client_Connection *_Nonnull tcp_conn, const uint
     return ret;
 }
 
-/**
- * @retval 1 on success.
- * @retval 0 if could not send packet.
- * @retval -1 on failure (connection must be killed).
- */
-int send_routing_request(const Logger *logger, TCP_Client_Connection *con, const uint8_t *public_key)
+int send_routing_request(const Logger *logger, TCP_Client_Connection *con, Net_Profile *net_profile,
+                         const uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE])
 {
-    uint8_t packet[1 + CRYPTO_PUBLIC_KEY_SIZE];
+    uint8_t packet[1 + CRYPTO_PUBLIC_KEY_SIZE] = {0};
     packet[0] = TCP_PACKET_ROUTING_REQUEST;
     memcpy(packet + 1, public_key, CRYPTO_PUBLIC_KEY_SIZE);
-    return write_packet_tcp_secure_connection(logger, &con->con, packet, sizeof(packet), true);
+    return write_packet_tcp_secure_connection(logger, &con->con, net_profile, packet, sizeof(packet), true);
 }
 
-void routing_response_handler(TCP_Client_Connection *con, tcp_routing_response_cb *response_callback, void *object)
-{
-    con->response_callback = response_callback;
-    con->response_callback_object = object;
-}
+static int tcp_send_ping_response(const Logger *_Nonnull logger, TCP_Client_Connection *_Nonnull con, Net_Profile *_Nullable net_profile);
+static int tcp_send_ping_request(const Logger *_Nonnull logger, TCP_Client_Connection *_Nonnull con, Net_Profile *_Nullable net_profile);
 
-void routing_status_handler(TCP_Client_Connection *con, tcp_routing_status_cb *status_callback, void *object)
-{
-    con->status_callback = status_callback;
-    con->status_callback_object = object;
-}
-
-static int tcp_send_ping_response(const Logger *_Nonnull logger, TCP_Client_Connection *_Nonnull con);
-static int tcp_send_ping_request(const Logger *_Nonnull logger, TCP_Client_Connection *_Nonnull con);
-
-/**
- * @retval 1 on success.
- * @retval 0 if could not send packet.
- * @retval -1 on failure.
- */
-int send_data(const Logger *logger, TCP_Client_Connection *con, uint8_t con_id, const uint8_t *data, uint16_t length)
+int send_data(const Logger *logger, TCP_Client_Connection *con, Net_Profile *net_profile,
+              uint8_t con_id, const uint8_t *TOX_COUNTED_BY(length) data, uint16_t length)
 {
     if (con_id >= NUM_CLIENT_CONNECTIONS) {
         return -1;
@@ -417,49 +359,40 @@ int send_data(const Logger *logger, TCP_Client_Connection *con, uint8_t con_id, 
         return -1;
     }
 
-    if (tcp_send_ping_response(logger, con) == 0 || tcp_send_ping_request(logger, con) == 0) {
+    if (tcp_send_ping_response(logger, con, net_profile) == 0 || tcp_send_ping_request(logger, con, net_profile) == 0) {
         return 0;
     }
 
-    if (1 + length > MAX_PACKET_SIZE) {
+    if (1U + length > MAX_PACKET_SIZE) {
         LOGGER_ERROR(logger, "Packet length too long: %u", length);
         return -1;
     }
 
-    const uint16_t packet_size = 1 + length;
-    VLA(uint8_t, packet, packet_size);
-    packet[0] = con_id + NUM_RESERVED_PORTS;
-    memcpy(packet + 1, data, length);
-    return write_packet_tcp_secure_connection(logger, &con->con, packet, packet_size, false);
+    const uint16_t packet_size = (uint16_t)(1U + length);
+    uint8_t packet[MAX_PACKET_SIZE] = {0};
+    packet[0] = (uint8_t)(con_id + NUM_RESERVED_PORTS);
+    if (length > 0) {
+        memcpy(packet + 1, data, length);
+    }
+    return write_packet_tcp_secure_connection(logger, &con->con, net_profile, packet, packet_size, false);
 }
 
-/**
- * @retval 1 on success.
- * @retval 0 if could not send packet.
- * @retval -1 on failure.
- */
-int send_oob_packet(const Logger *logger, TCP_Client_Connection *con, const uint8_t *public_key, const uint8_t *data,
-                    uint16_t length)
+int send_oob_packet(const Logger *logger, TCP_Client_Connection *con, Net_Profile *net_profile,
+                    const uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE],
+                    const uint8_t *TOX_COUNTED_BY(length) data, uint16_t length)
 {
     if (length == 0 || length > TCP_MAX_OOB_DATA_LENGTH) {
         return -1;
     }
 
-    const uint16_t packet_size = 1 + CRYPTO_PUBLIC_KEY_SIZE + length;
-    VLA(uint8_t, packet, packet_size);
+    const uint16_t packet_size = (uint16_t)(1U + CRYPTO_PUBLIC_KEY_SIZE + length);
+    uint8_t packet[1 + CRYPTO_PUBLIC_KEY_SIZE + TCP_MAX_OOB_DATA_LENGTH] = {0};
     packet[0] = TCP_PACKET_OOB_SEND;
     memcpy(packet + 1, public_key, CRYPTO_PUBLIC_KEY_SIZE);
     memcpy(packet + 1 + CRYPTO_PUBLIC_KEY_SIZE, data, length);
-    return write_packet_tcp_secure_connection(logger, &con->con, packet, packet_size, false);
+    return write_packet_tcp_secure_connection(logger, &con->con, net_profile, packet, packet_size, false);
 }
 
-/** @brief Set the number that will be used as an argument in the callbacks related to con_id.
- *
- * When not set by this function, the number is -1.
- *
- * return 0 on success.
- * return -1 on failure.
- */
 int set_tcp_connection_number(TCP_Client_Connection *con, uint8_t con_id, int number)
 {
     if (con_id >= NUM_CLIENT_CONNECTIONS) {
@@ -474,46 +407,23 @@ int set_tcp_connection_number(TCP_Client_Connection *con, uint8_t con_id, int nu
     return 0;
 }
 
-void routing_data_handler(TCP_Client_Connection *con, tcp_routing_data_cb *data_callback, void *object)
+static int client_send_disconnect_notification(const Logger *_Nonnull logger, TCP_Client_Connection *_Nonnull con,
+        Net_Profile *_Nullable net_profile, uint8_t id)
 {
-    con->data_callback = data_callback;
-    con->data_callback_object = object;
+    uint8_t packet[2] = {TCP_PACKET_DISCONNECT_NOTIFICATION, id};
+    return write_packet_tcp_secure_connection(logger, &con->con, net_profile, packet, sizeof(packet), true);
 }
 
-void oob_data_handler(TCP_Client_Connection *con, tcp_oob_data_cb *oob_data_callback, void *object)
-{
-    con->oob_data_callback = oob_data_callback;
-    con->oob_data_callback_object = object;
-}
-
-/**
- * @retval 1 on success.
- * @retval 0 if could not send packet.
- * @retval -1 on failure (connection must be killed).
- */
-static int client_send_disconnect_notification(const Logger *_Nonnull logger, TCP_Client_Connection *_Nonnull con, uint8_t id)
-{
-    uint8_t packet[1 + 1];
-    packet[0] = TCP_PACKET_DISCONNECT_NOTIFICATION;
-    packet[1] = id;
-    return write_packet_tcp_secure_connection(logger, &con->con, packet, sizeof(packet), true);
-}
-
-/**
- * @retval 1 on success.
- * @retval 0 if could not send packet.
- * @retval -1 on failure (connection must be killed).
- */
-static int tcp_send_ping_request(const Logger *logger, TCP_Client_Connection *con)
+static int tcp_send_ping_request(const Logger *logger, TCP_Client_Connection *con, Net_Profile *net_profile)
 {
     if (con->ping_request_id == 0) {
         return 1;
     }
 
-    uint8_t packet[1 + sizeof(uint64_t)];
+    uint8_t packet[1 + sizeof(uint64_t)] = {0};
     packet[0] = TCP_PACKET_PING;
     memcpy(packet + 1, &con->ping_request_id, sizeof(uint64_t));
-    const int ret = write_packet_tcp_secure_connection(logger, &con->con, packet, sizeof(packet), true);
+    const int ret = write_packet_tcp_secure_connection(logger, &con->con, net_profile, packet, sizeof(packet), true);
 
     if (ret == 1) {
         con->ping_request_id = 0;
@@ -522,21 +432,16 @@ static int tcp_send_ping_request(const Logger *logger, TCP_Client_Connection *co
     return ret;
 }
 
-/**
- * @retval 1 on success.
- * @retval 0 if could not send packet.
- * @retval -1 on failure (connection must be killed).
- */
-static int tcp_send_ping_response(const Logger *logger, TCP_Client_Connection *con)
+static int tcp_send_ping_response(const Logger *logger, TCP_Client_Connection *con, Net_Profile *net_profile)
 {
     if (con->ping_response_id == 0) {
         return 1;
     }
 
-    uint8_t packet[1 + sizeof(uint64_t)];
+    uint8_t packet[1 + sizeof(uint64_t)] = {0};
     packet[0] = TCP_PACKET_PONG;
     memcpy(packet + 1, &con->ping_response_id, sizeof(uint64_t));
-    const int ret = write_packet_tcp_secure_connection(logger, &con->con, packet, sizeof(packet), true);
+    const int ret = write_packet_tcp_secure_connection(logger, &con->con, net_profile, packet, sizeof(packet), true);
 
     if (ret == 1) {
         con->ping_response_id = 0;
@@ -545,12 +450,7 @@ static int tcp_send_ping_response(const Logger *logger, TCP_Client_Connection *c
     return ret;
 }
 
-/**
- * @retval 1 on success.
- * @retval 0 if could not send packet.
- * @retval -1 on failure (connection must be killed).
- */
-int send_disconnect_request(const Logger *logger, TCP_Client_Connection *con, uint8_t con_id)
+int send_disconnect_request(const Logger *logger, TCP_Client_Connection *con, Net_Profile *net_profile, uint8_t con_id)
 {
     if (con_id >= NUM_CLIENT_CONNECTIONS) {
         return -1;
@@ -558,82 +458,55 @@ int send_disconnect_request(const Logger *logger, TCP_Client_Connection *con, ui
 
     con->connections[con_id].status = 0;
     con->connections[con_id].number = 0;
-    return client_send_disconnect_notification(logger, con, con_id + NUM_RESERVED_PORTS);
+    return client_send_disconnect_notification(logger, con, net_profile, (uint8_t)(con_id + NUM_RESERVED_PORTS));
 }
 
-/**
- * @retval 1 on success.
- * @retval 0 if could not send packet.
- * @retval -1 on failure (connection must be killed).
- */
-int send_onion_request(const Logger *logger, TCP_Client_Connection *con, const uint8_t *data, uint16_t length)
+int send_onion_request(const Logger *logger, TCP_Client_Connection *con, Net_Profile *net_profile,
+                       const uint8_t *TOX_COUNTED_BY(length) data, uint16_t length)
 {
-    if (1 + length > MAX_PACKET_SIZE) {
+    if (1U + length > MAX_PACKET_SIZE) {
         LOGGER_ERROR(logger, "Packet length too long: %u", length);
         return -1;
     }
 
-    const uint16_t packet_size = 1 + length;
-    VLA(uint8_t, packet, packet_size);
+    const uint16_t packet_size = (uint16_t)(1U + length);
+    uint8_t packet[MAX_PACKET_SIZE] = {0};
     packet[0] = TCP_PACKET_ONION_REQUEST;
-    memcpy(packet + 1, data, length);
-    return write_packet_tcp_secure_connection(logger, &con->con, packet, packet_size, false);
+    if (length > 0) {
+        memcpy(packet + 1, data, length);
+    }
+    return write_packet_tcp_secure_connection(logger, &con->con, net_profile, packet, packet_size, false);
 }
 
-void onion_response_handler(TCP_Client_Connection *con, tcp_onion_response_cb *onion_callback, void *object)
-{
-    con->onion_callback = onion_callback;
-    con->onion_callback_object = object;
-}
-
-/** @retval 1 on success.
- * @retval 0 if could not send packet.
- * @retval -1 on failure (connection must be killed).
- */
-int send_forward_request_tcp(const Logger *logger, TCP_Client_Connection *con, const IP_Port *dest, const uint8_t *data, uint16_t length)
+int send_forward_request_tcp(const Logger *logger, TCP_Client_Connection *con, Net_Profile *net_profile,
+                             const IP_Port *dest, const uint8_t *TOX_COUNTED_BY(length) data, uint16_t length)
 {
     if (length > MAX_FORWARD_DATA_SIZE) {
         return -1;
     }
 
-    VLA(uint8_t, packet, 1 + MAX_PACKED_IPPORT_SIZE + length);
+    uint8_t packet[1 + MAX_PACKED_IPPORT_SIZE + MAX_FORWARD_DATA_SIZE] = {0};
     packet[0] = TCP_PACKET_FORWARD_REQUEST;
     const int ipport_length = pack_ip_port(logger, packet + 1, MAX_PACKED_IPPORT_SIZE, dest);
 
-    if (ipport_length == -1) {
+    if (ipport_length < 0) {
         return 0;
     }
 
-    memcpy(packet + 1 + ipport_length, data, length);
-    return write_packet_tcp_secure_connection(logger, &con->con, packet, 1 + ipport_length + length, false);
-}
-
-void forwarding_handler(TCP_Client_Connection *con, forwarded_response_cb *forwarded_response_callback, void *object)
-{
-    con->forwarded_response_callback = forwarded_response_callback;
-    con->forwarded_response_callback_object = object;
-}
-
-/** @brief Stop waiting for a socket that was closed. It would wake us up all the time. */
-static void handle_tcp_client_event(void *_Nonnull obj, uint32_t key, Ev_Events events)
-{
-    TCP_Client_Connection *conn = (TCP_Client_Connection *)obj;
-
-    if ((events & EV_ERROR) != 0) {
-        ev_del(conn->ev, conn->watch);
-        conn->watch = nullptr;
+    if (length > 0) {
+        memcpy(packet + 1 + ipport_length, data, length);
     }
+    return write_packet_tcp_secure_connection(logger, &con->con, net_profile, packet,
+            (uint16_t)(1 + ipport_length + length), false);
 }
 
-/** @brief Create new TCP connection to ip_port/public_key.
- *
- * @param custom_object What `tcp_con_custom_object` gives back.
- * @param custom_number What `tcp_con_custom_number` gives back.
- */
-TCP_Client_Connection *new_tcp_connection(
-    const Logger *logger, const Memory *mem, const Mono_Time *mono_time, const Random *rng, const Network *ns, Ev *ev,
-    const IP_Port *ip_port, const uint8_t *public_key, const uint8_t *self_public_key, const uint8_t self_secret_key[CRYPTO_SECRET_KEY_SIZE],
-    const TCP_Proxy_Info *proxy_info, Net_Profile *net_profile, void *custom_object, int custom_number)
+TCP_Client_Connection *TOX_OWNED _Nullable new_tcp_connection(
+    const Logger *logger, const Memory *TOX_STATIC mem, const Mono_Time *mono_time,
+    const Random *TOX_STATIC rng, const Network *TOX_STATIC ns, Ev *ev,
+    const IP_Port *ip_port, const uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE],
+    const uint8_t self_public_key[CRYPTO_PUBLIC_KEY_SIZE],
+    const uint8_t self_secret_key[CRYPTO_SECRET_KEY_SIZE],
+    const TCP_Proxy_Info *proxy_info, int custom_number)
 {
     assert(logger != nullptr);
     assert(mem != nullptr);
@@ -647,16 +520,15 @@ TCP_Client_Connection *new_tcp_connection(
         return nullptr;
     }
 
-    const TCP_Proxy_Info default_proxyinfo = {{{IP_TYPE_UNSPEC}}};
-
-    if (proxy_info == nullptr) {
-        proxy_info = &default_proxyinfo;
+    TCP_Proxy_Info pinfo = {0};
+    if (proxy_info != nullptr) {
+        pinfo = *proxy_info;
     }
 
     IP_Type type = ip_port->ip.type;
 
-    if (proxy_info->proxy_type != TCP_PROXY_NONE) {
-        type = proxy_info->ip_port.ip.type;
+    if (pinfo.proxy_type != TCP_PROXY_NONE) {
+        type = pinfo.ip_port.ip.type;
     }
 
     const Socket sock = net_socket(ns, type, TOX_SOCK_STREAM, TOX_PROTO_TCP);
@@ -678,17 +550,18 @@ TCP_Client_Connection *new_tcp_connection(
         return nullptr;
     }
 
-    Net_Err_Connect err;
+    Net_Err_Connect err = NET_ERR_CONNECT_FAILED;
 
-    if (!connect_sock_to(ns, logger, mem, sock, ip_port, proxy_info, &err)) {
-        Ip_Ntoa ip_ntoa;
-        LOGGER_WARNING(logger, "Failed to connect TCP socket to %s:%u",
-                       net_ip_ntoa(&ip_port->ip, &ip_ntoa), net_ntohs(ip_port->port));
+    if (!connect_sock_to(ns, logger, mem, sock, ip_port, &pinfo, &err)) {
+        char ip_ntoa[IP_NTOA_LEN] = {0};
+        net_ip_ntoa(&ip_port->ip, ip_ntoa, nullptr);
+        const uint16_t port = net_ntohs(ip_port->port);
+        LOGGER_WARNING(logger, "Failed to connect TCP socket to %s:%u", ip_ntoa, port);
         kill_sock(ns, sock);
         return nullptr;
     }
 
-    TCP_Client_Connection *temp = (TCP_Client_Connection *)mem_alloc(mem, sizeof(TCP_Client_Connection));
+    TCP_Client_Connection *temp = (TCP_Client_Connection *)calloc(1, sizeof(TCP_Client_Connection));
 
     if (temp == nullptr) {
         LOGGER_ERROR(logger, "Failed to allocate memory for TCP_Client_Connection");
@@ -701,22 +574,23 @@ TCP_Client_Connection *new_tcp_connection(
     temp->con.rng = rng;
     temp->con.sock = sock;
     temp->con.ip_port = *ip_port;
-    temp->con.net_profile = net_profile;
-    temp->ev = ev;
-    temp->custom_object = custom_object;
+    temp->watch = EV_WATCH_INVALID;
     temp->custom_number = custom_number;
     memcpy(temp->public_key, public_key, CRYPTO_PUBLIC_KEY_SIZE);
     memcpy(temp->self_public_key, self_public_key, CRYPTO_PUBLIC_KEY_SIZE);
+
     if (encrypt_precompute(temp->public_key, self_secret_key, temp->con.shared_key) != 0) {
         LOGGER_WARNING(logger, "Failed to precompute shared key.");
-        mem_delete(mem, temp);
+        tcp_connection_cleanup(&temp->con);
         kill_sock(ns, sock);
+        free(temp);
         return nullptr;
     }
-    temp->ip_port = *ip_port;
-    temp->proxy_info = *proxy_info;
 
-    switch (proxy_info->proxy_type) {
+    temp->ip_port = *ip_port;
+    temp->proxy_info = pinfo;
+
+    switch (pinfo.proxy_type) {
         case TCP_PROXY_HTTP: {
             temp->status = TCP_CLIENT_PROXY_HTTP_CONNECTING;
             proxy_http_generate_connection_request(temp);
@@ -734,8 +608,11 @@ TCP_Client_Connection *new_tcp_connection(
 
             if (generate_handshake(temp) == -1) {
                 LOGGER_ERROR(logger, "Failed to generate handshake");
-                mem_delete(mem, temp);
+                crypto_memzero(temp->temp_secret_key, sizeof(temp->temp_secret_key));
+                crypto_memzero(temp->con.shared_key, sizeof(temp->con.shared_key));
+                tcp_connection_cleanup(&temp->con);
                 kill_sock(ns, sock);
+                free(temp);
                 return nullptr;
             }
 
@@ -743,21 +620,22 @@ TCP_Client_Connection *new_tcp_connection(
         }
     }
 
-    // We don't need to wait if we have no network.
     temp->kill_at = err == NET_ERR_CONNECT_FAILED ? 0 : mono_time_get(mono_time) + TCP_CONNECTION_TIMEOUT;
 
-    temp->watch = ev_add(ev, sock, EV_READ, handle_tcp_client_event, temp, 0);
+    temp->watch = ev_add(ev, logger, sock, EV_READ, EV_TAG_TCP_CLIENT, (uint32_t)custom_number, 0);
 
-    if (temp->watch == nullptr) {
+    if (temp->watch == EV_WATCH_INVALID) {
         LOGGER_ERROR(logger, "Failed to watch the TCP socket");
-        kill_tcp_connection(temp);
+        kill_tcp_connection(temp, ev, logger);
         return nullptr;
     }
 
     return temp;
 }
 
-static int handle_tcp_client_routing_response(TCP_Client_Connection *_Nonnull conn, const uint8_t *_Nonnull data, uint16_t length)
+static int handle_tcp_client_routing_response(TCP_Client_Connection *_Nonnull conn,
+        const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length,
+        TCP_Client_Event *_Nonnull out_event)
 {
     if (length != 1 + 1 + CRYPTO_PUBLIC_KEY_SIZE) {
         return -1;
@@ -767,7 +645,7 @@ static int handle_tcp_client_routing_response(TCP_Client_Connection *_Nonnull co
         return 0;
     }
 
-    const uint8_t con_id = data[1] - NUM_RESERVED_PORTS;
+    const uint8_t con_id = (uint8_t)(data[1] - NUM_RESERVED_PORTS);
 
     if (conn->connections[con_id].status != 0) {
         return 0;
@@ -777,16 +655,17 @@ static int handle_tcp_client_routing_response(TCP_Client_Connection *_Nonnull co
     conn->connections[con_id].number = -1;
     memcpy(conn->connections[con_id].public_key, data + 2, CRYPTO_PUBLIC_KEY_SIZE);
 
-    if (conn->response_callback != nullptr) {
-        conn->response_callback(conn->response_callback_object, con_id, conn->connections[con_id].public_key);
-    }
-
-    return 0;
+    out_event->type = TCP_CLIENT_EVENT_ROUTING_RESPONSE;
+    out_event->connection_id = con_id;
+    memcpy(out_event->public_key, conn->connections[con_id].public_key, CRYPTO_PUBLIC_KEY_SIZE);
+    return 1;
 }
 
-static int handle_tcp_client_connection_notification(TCP_Client_Connection *_Nonnull conn, const uint8_t *_Nonnull data, uint16_t length)
+static int handle_tcp_client_connection_notification(TCP_Client_Connection *_Nonnull conn,
+        const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length,
+        TCP_Client_Event *_Nonnull out_event)
 {
-    if (length != 1 + 1) {
+    if (length != 2) {
         return -1;
     }
 
@@ -794,7 +673,7 @@ static int handle_tcp_client_connection_notification(TCP_Client_Connection *_Non
         return -1;
     }
 
-    const uint8_t con_id = data[1] - NUM_RESERVED_PORTS;
+    const uint8_t con_id = (uint8_t)(data[1] - NUM_RESERVED_PORTS);
 
     if (conn->connections[con_id].status != 1) {
         return 0;
@@ -802,17 +681,18 @@ static int handle_tcp_client_connection_notification(TCP_Client_Connection *_Non
 
     conn->connections[con_id].status = 2;
 
-    if (conn->status_callback != nullptr) {
-        conn->status_callback(conn->status_callback_object, conn->connections[con_id].number, con_id,
-                              conn->connections[con_id].status);
-    }
-
-    return 0;
+    out_event->type = TCP_CLIENT_EVENT_STATUS;
+    out_event->connection_id = con_id;
+    out_event->number = conn->connections[con_id].number;
+    out_event->status = conn->connections[con_id].status;
+    return 1;
 }
 
-static int handle_tcp_client_disconnect_notification(TCP_Client_Connection *_Nonnull conn, const uint8_t *_Nonnull data, uint16_t length)
+static int handle_tcp_client_disconnect_notification(TCP_Client_Connection *_Nonnull conn,
+        const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length,
+        TCP_Client_Event *_Nonnull out_event)
 {
-    if (length != 1 + 1) {
+    if (length != 2) {
         return -1;
     }
 
@@ -820,7 +700,7 @@ static int handle_tcp_client_disconnect_notification(TCP_Client_Connection *_Non
         return -1;
     }
 
-    const uint8_t con_id = data[1] - NUM_RESERVED_PORTS;
+    const uint8_t con_id = (uint8_t)(data[1] - NUM_RESERVED_PORTS);
 
     if (conn->connections[con_id].status == 0) {
         return 0;
@@ -832,34 +712,36 @@ static int handle_tcp_client_disconnect_notification(TCP_Client_Connection *_Non
 
     conn->connections[con_id].status = 1;
 
-    if (conn->status_callback != nullptr) {
-        conn->status_callback(conn->status_callback_object, conn->connections[con_id].number, con_id,
-                              conn->connections[con_id].status);
-    }
-
-    return 0;
+    out_event->type = TCP_CLIENT_EVENT_STATUS;
+    out_event->connection_id = con_id;
+    out_event->number = conn->connections[con_id].number;
+    out_event->status = conn->connections[con_id].status;
+    return 1;
 }
 
-static int handle_tcp_client_ping(const Logger *_Nonnull logger, TCP_Client_Connection *_Nonnull conn, const uint8_t *_Nonnull data, uint16_t length)
+static int handle_tcp_client_ping(const Logger *_Nonnull logger, TCP_Client_Connection *_Nonnull conn,
+                                  Net_Profile *_Nullable net_profile,
+                                  const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length)
 {
     if (length != 1 + sizeof(uint64_t)) {
         return -1;
     }
 
-    uint64_t ping_id;
+    uint64_t ping_id = 0;
     memcpy(&ping_id, data + 1, sizeof(uint64_t));
     conn->ping_response_id = ping_id;
-    tcp_send_ping_response(logger, conn);
+    tcp_send_ping_response(logger, conn, net_profile);
     return 0;
 }
 
-static int handle_tcp_client_pong(TCP_Client_Connection *_Nonnull conn, const uint8_t *_Nonnull data, uint16_t length)
+static int handle_tcp_client_pong(TCP_Client_Connection *_Nonnull conn,
+                                  const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length)
 {
     if (length != 1 + sizeof(uint64_t)) {
         return -1;
     }
 
-    uint64_t ping_id;
+    uint64_t ping_id = 0;
     memcpy(&ping_id, data + 1, sizeof(uint64_t));
 
     if (ping_id != 0) {
@@ -873,64 +755,68 @@ static int handle_tcp_client_pong(TCP_Client_Connection *_Nonnull conn, const ui
     return -1;
 }
 
-static int handle_tcp_client_oob_recv(TCP_Client_Connection *_Nonnull conn, const uint8_t *_Nonnull data, uint16_t length, void *_Nullable userdata)
+static int handle_tcp_client_oob_recv(const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length,
+                                      TCP_Client_Event *_Nonnull out_event)
 {
     if (length <= 1 + CRYPTO_PUBLIC_KEY_SIZE) {
         return -1;
     }
 
-    if (conn->oob_data_callback != nullptr) {
-        conn->oob_data_callback(conn->oob_data_callback_object, data + 1, data + 1 + CRYPTO_PUBLIC_KEY_SIZE,
-                                length - (1 + CRYPTO_PUBLIC_KEY_SIZE), userdata);
-    }
-
-    return 0;
+    const uint16_t payload_len = (uint16_t)(length - (1 + CRYPTO_PUBLIC_KEY_SIZE));
+    out_event->type = TCP_CLIENT_EVENT_OOB_DATA;
+    memcpy(out_event->public_key, data + 1, CRYPTO_PUBLIC_KEY_SIZE);
+    out_event->length = payload_len;
+    memcpy(out_event->data, data + 1 + CRYPTO_PUBLIC_KEY_SIZE, payload_len);
+    return 1;
 }
 
 /**
- * @retval 0 on success
- * @retval -1 on failure
+ * @retval 1 if an event was emitted to out_event
+ * @retval 0 if packet handled internally (e.g. ping/pong)
+ * @retval -1 on protocol error
  */
-static int handle_tcp_client_packet(const Logger *_Nonnull logger, TCP_Client_Connection *_Nonnull conn, const uint8_t *_Nonnull data,
-                                    uint16_t length, void *_Nullable userdata)
+static int handle_tcp_client_packet(const Logger *_Nonnull logger, TCP_Client_Connection *_Nonnull conn,
+                                    Net_Profile *_Nullable net_profile,
+                                    const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length,
+                                    TCP_Client_Event *_Nonnull out_event)
 {
     if (length <= 1) {
         return -1;
     }
 
-    netprof_record_packet(conn->con.net_profile, data[0], length, PACKET_DIRECTION_RECV);
+    netprof_record_packet(net_profile, data[0], length, PACKET_DIRECTION_RECV);
 
     switch (data[0]) {
         case TCP_PACKET_ROUTING_RESPONSE:
-            return handle_tcp_client_routing_response(conn, data, length);
+            return handle_tcp_client_routing_response(conn, data, length, out_event);
 
         case TCP_PACKET_CONNECTION_NOTIFICATION:
-            return handle_tcp_client_connection_notification(conn, data, length);
+            return handle_tcp_client_connection_notification(conn, data, length, out_event);
 
         case TCP_PACKET_DISCONNECT_NOTIFICATION:
-            return handle_tcp_client_disconnect_notification(conn, data, length);
+            return handle_tcp_client_disconnect_notification(conn, data, length, out_event);
 
         case TCP_PACKET_PING:
-            return handle_tcp_client_ping(logger, conn, data, length);
+            return handle_tcp_client_ping(logger, conn, net_profile, data, length);
 
         case TCP_PACKET_PONG:
             return handle_tcp_client_pong(conn, data, length);
 
         case TCP_PACKET_OOB_RECV:
-            return handle_tcp_client_oob_recv(conn, data, length, userdata);
+            return handle_tcp_client_oob_recv(data, length, out_event);
 
         case TCP_PACKET_ONION_RESPONSE: {
-            if (conn->onion_callback != nullptr) {
-                conn->onion_callback(conn->onion_callback_object, data + 1, length - 1, userdata);
-            }
-            return 0;
+            out_event->type = TCP_CLIENT_EVENT_ONION_RESPONSE;
+            out_event->length = (uint16_t)(length - 1);
+            memcpy(out_event->data, data + 1, out_event->length);
+            return 1;
         }
 
         case TCP_PACKET_FORWARDING: {
-            if (conn->forwarded_response_callback != nullptr) {
-                conn->forwarded_response_callback(conn->forwarded_response_callback_object, data + 1, length - 1, userdata);
-            }
-            return 0;
+            out_event->type = TCP_CLIENT_EVENT_FORWARDING;
+            out_event->length = (uint16_t)(length - 1);
+            memcpy(out_event->data, data + 1, out_event->length);
+            return 1;
         }
 
         default: {
@@ -938,48 +824,62 @@ static int handle_tcp_client_packet(const Logger *_Nonnull logger, TCP_Client_Co
                 return -1;
             }
 
-            const uint8_t con_id = data[0] - NUM_RESERVED_PORTS;
+            const uint8_t con_id = (uint8_t)(data[0] - NUM_RESERVED_PORTS);
+            out_event->type = TCP_CLIENT_EVENT_DATA;
+            out_event->connection_id = con_id;
+            out_event->number = conn->connections[con_id].number;
+            out_event->length = (uint16_t)(length - 1);
+            memcpy(out_event->data, data + 1, out_event->length);
+            return 1;
+        }
+    }
+}
 
-            if (conn->data_callback != nullptr) {
-                conn->data_callback(conn->data_callback_object, conn->connections[con_id].number, con_id, data + 1, length - 1,
-                                    userdata);
-            }
+bool tcp_client_poll_event(const Logger *logger, TCP_Client_Connection *conn, Net_Profile *net_profile,
+                           TCP_Client_Event *out_event)
+{
+    memset(out_event, 0, sizeof(*out_event));
+
+    if (conn->status != TCP_CLIENT_CONFIRMED) {
+        return false;
+    }
+
+    while (conn->status == TCP_CLIENT_CONFIRMED) {
+        uint8_t packet[MAX_PACKET_SIZE] = {0};
+        const int len = read_packet_tcp_secure_connection(logger, &conn->con, &conn->next_packet_length,
+                        conn->recv_nonce, packet, sizeof(packet));
+
+        if (len == 0) {
+            return false;
+        }
+
+        if (len < 0) {
+            conn->status = TCP_CLIENT_DISCONNECTED;
+            return false;
+        }
+
+        const int res = handle_tcp_client_packet(logger, conn, net_profile, packet, (uint16_t)len, out_event);
+
+        if (res == -1) {
+            conn->status = TCP_CLIENT_DISCONNECTED;
+            return false;
+        }
+
+        if (res == 1) {
+            return true;
         }
     }
 
-    return 0;
+    return false;
 }
 
-static bool tcp_process_packet(const Logger *_Nonnull logger, TCP_Client_Connection *_Nonnull conn, void *_Nullable userdata)
-{
-    uint8_t packet[MAX_PACKET_SIZE];
-    const int len = read_packet_tcp_secure_connection(logger, &conn->con, &conn->next_packet_length, conn->recv_nonce, packet, sizeof(packet));
-
-    if (len == 0) {
-        return false;
-    }
-
-    if (len == -1) {
-        conn->status = TCP_CLIENT_DISCONNECTED;
-        return false;
-    }
-
-    if (handle_tcp_client_packet(logger, conn, packet, len, userdata) == -1) {
-        conn->status = TCP_CLIENT_DISCONNECTED;
-        return false;
-    }
-
-    return true;
-}
-
-static int do_confirmed_tcp(const Logger *_Nonnull logger, TCP_Client_Connection *_Nonnull conn, const Mono_Time *_Nonnull mono_time,
-                            void *_Nullable userdata)
+static void do_confirmed_tcp_timers(const Logger *_Nonnull logger, TCP_Client_Connection *_Nonnull conn,
+                                    const Mono_Time *_Nonnull mono_time, Net_Profile *_Nullable net_profile)
 {
     send_pending_data(logger, &conn->con);
-    tcp_send_ping_response(logger, conn);
-    tcp_send_ping_request(logger, conn);
+    tcp_send_ping_response(logger, conn, net_profile);
+    tcp_send_ping_request(logger, conn, net_profile);
 
-    // If we were asleep, the relay has closed the connection. It may not have been able to tell us.
     const bool was_asleep = conn->last_pinged != 0
                             && mono_time_is_timeout(mono_time, conn->last_pinged, TCP_PING_FREQUENCY + TCP_PING_TIMEOUT);
 
@@ -992,29 +892,22 @@ static int do_confirmed_tcp(const Logger *_Nonnull logger, TCP_Client_Connection
 
         conn->ping_request_id = ping_id;
         conn->ping_id = ping_id;
-        tcp_send_ping_request(logger, conn);
+        tcp_send_ping_request(logger, conn, net_profile);
         conn->last_pinged = mono_time_get(mono_time);
     }
 
     if (conn->ping_id != 0 && mono_time_is_timeout(mono_time, conn->last_pinged, TCP_PING_TIMEOUT)) {
         conn->status = TCP_CLIENT_DISCONNECTED;
-        return 0;
-    }
-
-    while (tcp_process_packet(logger, conn, userdata)) {
-        /* Keep reading until error or out of data. */
+        return;
     }
 
     if (was_asleep) {
         conn->status = TCP_CLIENT_DISCONNECTED;
     }
-
-    return 0;
 }
 
-/** Run the TCP connection */
 void do_tcp_connection(const Logger *logger, const Mono_Time *mono_time,
-                       TCP_Client_Connection *tcp_connection, void *userdata)
+                       TCP_Client_Connection *tcp_connection, Net_Profile *net_profile)
 {
     if (tcp_connection->status == TCP_CLIENT_DISCONNECTED) {
         return;
@@ -1075,10 +968,10 @@ void do_tcp_connection(const Logger *logger, const Mono_Time *mono_time,
     }
 
     if (tcp_connection->status == TCP_CLIENT_UNCONFIRMED) {
-        uint8_t data[TCP_SERVER_HANDSHAKE_SIZE];
+        uint8_t data[TCP_SERVER_HANDSHAKE_SIZE] = {0};
         const int len = read_tcp_packet(logger, &tcp_connection->con, data, sizeof(data));
 
-        if (sizeof(data) == len) {
+        if ((int)sizeof(data) == len) {
             if (handle_handshake(tcp_connection, data) == 0) {
                 tcp_connection->kill_at = UINT64_MAX;
                 tcp_connection->status = TCP_CLIENT_CONFIRMED;
@@ -1090,7 +983,7 @@ void do_tcp_connection(const Logger *logger, const Mono_Time *mono_time,
     }
 
     if (tcp_connection->status == TCP_CLIENT_CONFIRMED) {
-        do_confirmed_tcp(logger, tcp_connection, mono_time, userdata);
+        do_confirmed_tcp_timers(logger, tcp_connection, mono_time, net_profile);
     }
 
     if (tcp_connection->kill_at <= mono_time_get(mono_time)) {
@@ -1098,19 +991,22 @@ void do_tcp_connection(const Logger *logger, const Mono_Time *mono_time,
     }
 }
 
-/** Kill the TCP connection */
-void kill_tcp_connection(TCP_Client_Connection *tcp_connection)
+void kill_tcp_connection(TCP_Client_Connection *TOX_OWNED _Nullable tcp_connection, Ev *ev, const Logger *logger)
 {
     if (tcp_connection == nullptr) {
         return;
     }
 
-    const Memory *mem = tcp_connection->con.mem;
+    if (ev != nullptr && tcp_connection->watch != EV_WATCH_INVALID) {
+        ev_del(ev, logger, tcp_connection->watch);
+        tcp_connection->watch = EV_WATCH_INVALID;
+    }
 
-    ev_del(tcp_connection->ev, tcp_connection->watch);
-    wipe_priority_list(&tcp_connection->con);
-    tcp_free_recv_partial(&tcp_connection->con);
     kill_sock(tcp_connection->con.ns, tcp_connection->con.sock);
-    crypto_memzero(tcp_connection, sizeof(TCP_Client_Connection));
-    mem_delete(mem, tcp_connection);
+    crypto_memzero(tcp_connection->temp_secret_key, sizeof(tcp_connection->temp_secret_key));
+    crypto_memzero(tcp_connection->con.shared_key, sizeof(tcp_connection->con.shared_key));
+    crypto_memzero(tcp_connection->con.sent_nonce, sizeof(tcp_connection->con.sent_nonce));
+    crypto_memzero(tcp_connection->recv_nonce, sizeof(tcp_connection->recv_nonce));
+    tcp_connection_cleanup(&tcp_connection->con);
+    free(tcp_connection);
 }

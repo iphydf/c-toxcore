@@ -9,6 +9,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "attributes.h"
 #include "mem.h"
@@ -28,18 +29,112 @@ typedef struct Socket {
 #define SIZE_PORT 2
 #define SIZE_IPPORT (SIZE_IP + SIZE_PORT)
 
-typedef union IP4 {
+typedef struct IP4 {
     uint32_t uint32;
-    uint16_t uint16[2];
-    uint8_t uint8[4];
 } IP4;
 
-typedef union IP6 {
+typedef struct IP6 {
     uint8_t uint8[16];
-    uint16_t uint16[8];
-    uint32_t uint32[4];
-    uint64_t uint64[2];
 } IP6;
+
+static inline uint8_t ip4_get_u8(IP4 ip, size_t idx)
+{
+    uint8_t bytes[4] = {0};
+    memcpy(bytes, &ip.uint32, sizeof(bytes));
+    return idx < 4 ? bytes[idx] : 0;
+}
+
+static inline void ip4_set_u8(IP4 *_Nonnull ip, size_t idx, uint8_t val)
+{
+    if (idx >= 4) {
+        return;
+    }
+    uint8_t bytes[4] = {0};
+    memcpy(bytes, &ip->uint32, sizeof(bytes));
+    bytes[idx] = val;
+    memcpy(&ip->uint32, bytes, sizeof(bytes));
+}
+
+static inline IP4 ip4_from_u8(uint8_t a, uint8_t b, uint8_t c, uint8_t d)
+{
+    uint8_t bytes[4] = {a, b, c, d};
+    IP4 ip = {0};
+    memcpy(&ip.uint32, bytes, sizeof(bytes));
+    return ip;
+}
+
+static inline void ip4_to_bytes(IP4 ip, uint8_t out[_Nonnull 4])
+{
+    memcpy(out, &ip.uint32, 4);
+}
+
+static inline IP4 ip4_from_bytes(const uint8_t in[_Nonnull 4])
+{
+    IP4 ip = {0};
+    memcpy(&ip.uint32, in, 4);
+    return ip;
+}
+
+static inline uint16_t ip4_get_u16(IP4 ip, size_t idx)
+{
+    uint16_t words[2] = {0};
+    memcpy(words, &ip.uint32, sizeof(words));
+    return idx < 2 ? words[idx] : 0;
+}
+
+static inline uint16_t ip6_get_u16(const IP6 *_Nonnull ip, size_t idx)
+{
+    if (idx >= 8) {
+        return 0;
+    }
+    uint16_t val = 0;
+    memcpy(&val, &ip->uint8[idx * 2], sizeof(val));
+    return val;
+}
+
+static inline void ip6_set_u16(IP6 *_Nonnull ip, size_t idx, uint16_t val)
+{
+    if (idx >= 8) {
+        return;
+    }
+    memcpy(&ip->uint8[idx * 2], &val, sizeof(val));
+}
+
+static inline uint32_t ip6_get_u32(const IP6 *_Nonnull ip, size_t idx)
+{
+    if (idx >= 4) {
+        return 0;
+    }
+    uint32_t val = 0;
+    memcpy(&val, &ip->uint8[idx * 4], sizeof(val));
+    return val;
+}
+
+static inline void ip6_set_u32(IP6 *_Nonnull ip, size_t idx, uint32_t val)
+{
+    if (idx >= 4) {
+        return;
+    }
+    memcpy(&ip->uint8[idx * 4], &val, sizeof(val));
+}
+
+static inline uint64_t ip6_get_u64(const IP6 *_Nonnull ip, size_t idx)
+{
+    if (idx >= 2) {
+        return 0;
+    }
+    uint64_t val = 0;
+    memcpy(&val, &ip->uint8[idx * 8], sizeof(val));
+    return val;
+}
+
+static inline void ip6_set_u64(IP6 *_Nonnull ip, size_t idx, uint64_t val)
+{
+    if (idx >= 2) {
+        return;
+    }
+    memcpy(&ip->uint8[idx * 8], &val, sizeof(val));
+}
 
 typedef enum IP_Type {
     IP_TYPE_UNSPEC,
@@ -47,14 +142,12 @@ typedef enum IP_Type {
     IP_TYPE_V6,
 } IP_Type;
 
-typedef union IP_Value {
-    IP4 v4;
-    IP6 v6;
-} IP_Value;
-
 typedef struct IP {
     IP_Type type;
-    IP_Value value;
+    union TOX_TAGGED_BY(type) {
+        IP4 v4 TOX_WHEN(IP_TYPE_V4);
+        IP6 v6 TOX_WHEN(IP_TYPE_V6);
+    } value;
 } IP;
 
 typedef struct IP_Port {
@@ -79,39 +172,22 @@ int net_socket_to_native(Socket sock);
 Socket net_socket_from_native(int sock);
 Socket net_invalid_socket(void);
 
-typedef int net_close_cb(void *_Nullable obj, Socket sock);
-typedef Socket net_accept_cb(void *_Nullable obj, Socket sock);
-typedef int net_bind_cb(void *_Nullable obj, Socket sock, const IP_Port *_Nonnull addr);
-typedef int net_listen_cb(void *_Nullable obj, Socket sock, int backlog);
-typedef int net_connect_cb(void *_Nullable obj, Socket sock, const IP_Port *_Nonnull addr);
-
-/** @brief Return how many bytes we can read from a TCP socket.
- *
- * @retval -1 if there's nothing left to read, and the connection is closed.
- */
-typedef int net_recvbuf_cb(void *_Nullable obj, Socket sock);
-typedef int net_recv_cb(void *_Nullable obj, Socket sock, uint8_t *_Nonnull buf, size_t len);
-typedef int net_recvfrom_cb(void *_Nullable obj, Socket sock, uint8_t *_Nonnull buf, size_t len, IP_Port *_Nonnull addr);
-typedef int net_send_cb(void *_Nullable obj, Socket sock, const uint8_t *_Nonnull buf, size_t len);
-typedef int net_sendto_cb(void *_Nullable obj, Socket sock, const uint8_t *_Nonnull buf, size_t len, const IP_Port *_Nonnull addr);
-typedef Socket net_socket_cb(void *_Nullable obj, int domain, int type, int proto);
-typedef int net_socket_nonblock_cb(void *_Nullable obj, Socket sock, bool nonblock);
-typedef int net_getsockopt_cb(void *_Nullable obj, Socket sock, int level, int optname, void *_Nonnull optval, size_t optlen);
-typedef int net_setsockopt_cb(void *_Nullable obj, Socket sock, int level, int optname, const void *_Nonnull optval, size_t optlen);
-typedef int net_getaddrinfo_cb(void *_Nullable obj, const Memory *_Nonnull mem, const char *_Nonnull address, int family, int protocol, IP_Port *_Nullable *_Nonnull addrs);
-typedef int net_freeaddrinfo_cb(void *_Nullable obj, const Memory *_Nonnull mem, IP_Port *_Nullable addrs);
-/** @brief The broadcast addresses of the IPv4 network interfaces.
- *
- * An interface without a broadcast address that is the loopback gives its
- * own address.
- *
- * @param ips Where the addresses go.
- * @param ips_count How many addresses fit in `ips`.
- *
- * @return how many addresses were put in `ips`, or -1 if the interfaces
- *   couldn't be found.
- */
-typedef int net_broadcast_addresses_cb(void *_Nullable obj, const Memory *_Nonnull mem, IP ips[_Nonnull], uint32_t ips_count);
+typedef int net_close_cb(Socket sock);
+typedef Socket net_accept_cb(Socket sock);
+typedef int net_bind_cb(Socket sock, const IP_Port *_Nonnull addr);
+typedef int net_listen_cb(Socket sock, int backlog);
+typedef int net_connect_cb(Socket sock, const IP_Port *_Nonnull addr);
+typedef int net_recvbuf_cb(Socket sock);
+typedef int net_recv_cb(Socket sock, uint8_t *_Nonnull TOX_COUNTED_BY(len) buf, size_t len);
+typedef int net_recvfrom_cb(Socket sock, uint8_t *_Nonnull TOX_COUNTED_BY(len) buf, size_t len, IP_Port *_Nonnull addr);
+typedef int net_send_cb(Socket sock, const uint8_t *_Nonnull TOX_COUNTED_BY(len) buf, size_t len);
+typedef int net_sendto_cb(Socket sock, const uint8_t *_Nonnull TOX_COUNTED_BY(len) buf, size_t len, const IP_Port *_Nonnull addr);
+typedef Socket net_socket_cb(int domain, int type, int proto);
+typedef int net_socket_nonblock_cb(Socket sock, bool nonblock);
+typedef int net_getsockopt_cb(Socket sock, int level, int optname, void *_Nonnull TOX_SIZED_BY(optlen) optval, size_t optlen);
+typedef int net_setsockopt_cb(Socket sock, int level, int optname, const void *_Nonnull TOX_SIZED_BY(optlen) optval, size_t optlen);
+typedef int net_getaddrinfo_cb(const char *_Nonnull address, int family, int protocol, IP_Port *_Nonnull TOX_COUNTED_BY(max_addrs) addrs, uint32_t max_addrs);
+typedef int net_broadcast_addresses_cb(const Memory *_Nonnull mem, IP ips[_Nonnull TOX_COUNTED_BY(ips_count)], uint32_t ips_count);
 
 typedef struct Network_Funcs {
     net_close_cb *_Nonnull close;
@@ -129,13 +205,11 @@ typedef struct Network_Funcs {
     net_getsockopt_cb *_Nonnull getsockopt;
     net_setsockopt_cb *_Nonnull setsockopt;
     net_getaddrinfo_cb *_Nonnull getaddrinfo;
-    net_freeaddrinfo_cb *_Nonnull freeaddrinfo;
     net_broadcast_addresses_cb *_Nonnull broadcast_addresses;
 } Network_Funcs;
 
 typedef struct Network {
-    const Network_Funcs *_Nonnull funcs;
-    void *_Nullable obj;
+    const Network_Funcs *TOX_STATIC _Nonnull funcs;
 } Network;
 
 int ns_close(const Network *_Nonnull ns, Socket sock);
@@ -144,35 +218,29 @@ int ns_bind(const Network *_Nonnull ns, Socket sock, const IP_Port *_Nonnull add
 int ns_listen(const Network *_Nonnull ns, Socket sock, int backlog);
 int ns_connect(const Network *_Nonnull ns, Socket sock, const IP_Port *_Nonnull addr);
 int ns_recvbuf(const Network *_Nonnull ns, Socket sock);
-int ns_recv(const Network *_Nonnull ns, Socket sock, uint8_t *_Nonnull buf, size_t len);
-int ns_recvfrom(const Network *_Nonnull ns, Socket sock, uint8_t *_Nonnull buf, size_t len, IP_Port *_Nonnull addr);
-int ns_send(const Network *_Nonnull ns, Socket sock, const uint8_t *_Nonnull buf, size_t len);
-int ns_sendto(const Network *_Nonnull ns, Socket sock, const uint8_t *_Nonnull buf, size_t len, const IP_Port *_Nonnull addr);
+int ns_recv(const Network *_Nonnull ns, Socket sock, uint8_t *_Nonnull TOX_COUNTED_BY(len) buf, size_t len);
+int ns_recvfrom(const Network *_Nonnull ns, Socket sock, uint8_t *_Nonnull TOX_COUNTED_BY(len) buf, size_t len, IP_Port *_Nonnull addr);
+int ns_send(const Network *_Nonnull ns, Socket sock, const uint8_t *_Nonnull TOX_COUNTED_BY(len) buf, size_t len);
+int ns_sendto(const Network *_Nonnull ns, Socket sock, const uint8_t *_Nonnull TOX_COUNTED_BY(len) buf, size_t len, const IP_Port *_Nonnull addr);
 Socket ns_socket(const Network *_Nonnull ns, int domain, int type, int proto);
 int ns_socket_nonblock(const Network *_Nonnull ns, Socket sock, bool nonblock);
-int ns_getsockopt(const Network *_Nonnull ns, Socket sock, int level, int optname, void *_Nonnull optval, size_t optlen);
-int ns_setsockopt(const Network *_Nonnull ns, Socket sock, int level, int optname, const void *_Nonnull optval, size_t optlen);
-int ns_getaddrinfo(const Network *_Nonnull ns, const Memory *_Nonnull mem, const char *_Nonnull address, int family, int protocol, IP_Port *_Nullable *_Nonnull addrs);
-int ns_freeaddrinfo(const Network *_Nonnull ns, const Memory *_Nonnull mem, IP_Port *_Nullable addrs);
-int ns_broadcast_addresses(const Network *_Nonnull ns, const Memory *_Nonnull mem, IP ips[_Nonnull], uint32_t ips_count);
+int ns_getsockopt(const Network *_Nonnull ns, Socket sock, int level, int optname, void *_Nonnull TOX_SIZED_BY(optlen) optval, size_t optlen);
+int ns_setsockopt(const Network *_Nonnull ns, Socket sock, int level, int optname, const void *_Nonnull TOX_SIZED_BY(optlen) optval, size_t optlen);
+int ns_getaddrinfo(const Network *_Nonnull ns, const char *_Nonnull address, int family, int protocol, IP_Port *_Nonnull TOX_COUNTED_BY(max_addrs) addrs, uint32_t max_addrs);
+int ns_broadcast_addresses(const Network *_Nonnull ns, const Memory *_Nonnull mem, IP ips[_Nonnull TOX_COUNTED_BY(ips_count)], uint32_t ips_count);
 
 uint32_t net_htonl(uint32_t hostlong);
 uint16_t net_htons(uint16_t hostshort);
 uint32_t net_ntohl(uint32_t hostlong);
 uint16_t net_ntohs(uint16_t hostshort);
 
-const char *_Nullable net_inet_ntop4(const IP4 *_Nonnull addr, char *_Nonnull buf, size_t bufsize);
-const char *_Nullable net_inet_ntop6(const IP6 *_Nonnull addr, char *_Nonnull buf, size_t bufsize);
+const char *_Nullable net_inet_ntop4(const IP4 *_Nonnull addr, char *_Nonnull TOX_COUNTED_BY(bufsize) buf, size_t bufsize);
+const char *_Nullable net_inet_ntop6(const IP6 *_Nonnull addr, char *_Nonnull TOX_COUNTED_BY(bufsize) buf, size_t bufsize);
 int net_inet_pton4(const char *_Nonnull addr_string, IP4 *_Nonnull addrbuf);
 int net_inet_pton6(const char *_Nonnull addr_string, IP6 *_Nonnull addrbuf);
 
 bool net_should_ignore_recv_error(int err);
 bool net_should_ignore_connect_error(int err);
-
-/** @brief Check whether the system took our socket away.
- *
- * iOS does this while an app is suspended.
- */
 bool net_is_socket_lost(int err);
 
 size_t net_pack_bool(uint8_t bytes[_Nonnull sizeof(bool)], bool v);
@@ -190,23 +258,7 @@ void net_clear_error(void);
 
 #define NET_STRERROR_SIZE 256
 
-/** @brief Contains a null terminated formatted error message.
- *
- * This struct should not contain more than at most the 2 fields.
- */
-typedef struct Net_Strerror {
-    char     data[NET_STRERROR_SIZE];
-    uint16_t size;
-} Net_Strerror;
-
-/** @brief Get a text explanation for the error code from `net_error()`.
- *
- * @param error The error code to get a string for.
- * @param buf The struct to store the error message in (usually on stack).
- *
- * @return pointer to a NULL-terminated string describing the error code.
- */
-char *_Nonnull net_strerror(int error, Net_Strerror *_Nonnull buf);
+uint16_t net_strerror(int error, char buf[_Nonnull NET_STRERROR_SIZE]);
 
 IP4 net_get_ip4_loopback(void);
 IP4 net_get_ip4_broadcast(void);

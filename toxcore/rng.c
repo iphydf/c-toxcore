@@ -3,13 +3,12 @@
  */
 #include "rng.h"
 
-void rng_bytes(const Random *rng, uint8_t *bytes, uint32_t length)
+void rng_bytes(const Random *rng, uint8_t *TOX_COUNTED_BY(length) bytes, uint32_t length)
 {
-    rng->funcs->bytes_callback(rng->self, bytes, length);
+    rng->funcs->bytes_callback(bytes, length);
 }
 
 uint32_t rng_uniform(const Random *rng, uint32_t upper_bound)
 {
-    return rng->funcs->uniform_callback(rng->self, upper_bound);
+    return rng->funcs->uniform_callback(upper_bound);
 }
-

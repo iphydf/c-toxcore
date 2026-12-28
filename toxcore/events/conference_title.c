@@ -5,6 +5,7 @@
 #include "events_alloc.h"
 
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../attributes.h"
@@ -12,6 +13,7 @@
 #include "../bin_unpack.h"
 #include "../ccompat.h"
 #include "../mem.h"
+#include "../os_memory.h"
 #include "../tox.h"
 #include "../tox_event.h"
 #include "../tox_event_struct.h"
@@ -29,7 +31,7 @@ struct Tox_Event_Conference_Title {
     uint8_t conference_id[TOX_CONFERENCE_ID_SIZE];
     uint32_t peer_number;
     uint8_t peer_public_key[TOX_PUBLIC_KEY_SIZE];
-    uint8_t *_Nullable title;
+    uint8_t *TOX_OWNED _Nullable TOX_COUNTED_BY_OR_NULL(title_length) title;
     uint32_t title_length;
 };
 
@@ -42,6 +44,20 @@ uint32_t tox_event_conference_title_get_conference_number(const Tox_Event_Confer
 {
     assert(conference_title != nullptr);
     return conference_title->conference_number;
+}
+
+static bool unpack_field_title(Tox_Event_Conference_Title *_Nonnull event, Bin_Unpack *_Nonnull bu)
+{
+    Bin_Unpack_Bytes tmp = {nullptr, 0};
+    if (!bin_unpack_bin(bu, &tmp)) {
+        free(TOX_TAKE(tmp.data));
+        return false;
+    }
+    uint8_t *old = TOX_TAKE(event->title);
+    uint8_t *new_data = TOX_TAKE(tmp.data);
+    TOX_SET(event->title, event->title_length, new_data, tmp.length);
+    free(old);
+    return true;
 }
 
 static bool tox_event_conference_title_set_conference_id(Tox_Event_Conference_Title *_Nonnull conference_title, const uint8_t conference_id[_Nonnull TOX_CONFERENCE_ID_SIZE])
@@ -80,14 +96,12 @@ const uint8_t *tox_event_conference_title_get_peer_public_key(const Tox_Event_Co
 }
 
 static bool tox_event_conference_title_set_title(Tox_Event_Conference_Title *_Nonnull conference_title,
-        const Memory *_Nonnull mem, const uint8_t *_Nullable title, uint32_t title_length)
+        const Memory *_Nonnull mem, const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(title_length) title, uint32_t title_length)
 {
     assert(conference_title != nullptr);
-    if (conference_title->title != nullptr) {
-        mem_delete(mem, conference_title->title);
-        conference_title->title = nullptr;
-        conference_title->title_length = 0;
-    }
+    uint8_t *old_title = TOX_TAKE(conference_title->title);
+    TOX_SET(conference_title->title, conference_title->title_length, nullptr, 0);
+    free(old_title);
 
     if (title == nullptr) {
         assert(title_length == 0);
@@ -95,8 +109,7 @@ static bool tox_event_conference_title_set_title(Tox_Event_Conference_Title *_No
     }
 
     if (title_length == 0) {
-        conference_title->title = nullptr;
-        conference_title->title_length = 0;
+        TOX_SET(conference_title->title, conference_title->title_length, nullptr, 0);
         return true;
     }
 
@@ -107,8 +120,7 @@ static bool tox_event_conference_title_set_title(Tox_Event_Conference_Title *_No
     }
 
     memcpy(title_copy, title, title_length);
-    conference_title->title = title_copy;
-    conference_title->title_length = title_length;
+    TOX_SET(conference_title->title, conference_title->title_length, title_copy, title_length);
     return true;
 }
 uint32_t tox_event_conference_title_get_title_length(const Tox_Event_Conference_Title *conference_title)
@@ -124,13 +136,13 @@ const uint8_t *tox_event_conference_title_get_title(const Tox_Event_Conference_T
 
 static void tox_event_conference_title_construct(Tox_Event_Conference_Title *_Nonnull conference_title)
 {
-    *conference_title = (Tox_Event_Conference_Title) {
-        0
-    };
+    (void)conference_title;
 }
-static void tox_event_conference_title_destruct(Tox_Event_Conference_Title *_Nonnull conference_title, const Memory *_Nonnull mem)
+static void tox_event_conference_title_destruct(Tox_Event_Conference_Title *TOX_EMPTIES _Nonnull conference_title, const Memory *_Nonnull mem)
 {
-    mem_delete(mem, conference_title->title);
+    uint8_t *old_title = TOX_TAKE(conference_title->title);
+    TOX_SET(conference_title->title, conference_title->title_length, nullptr, 0);
+    free(old_title);
 }
 
 bool tox_event_conference_title_pack(
@@ -155,7 +167,7 @@ static bool tox_event_conference_title_unpack_into(Tox_Event_Conference_Title *_
            && bin_unpack_bin_fixed(bu, event->conference_id, TOX_CONFERENCE_ID_SIZE)
            && bin_unpack_u32(bu, &event->peer_number)
            && bin_unpack_bin_fixed(bu, event->peer_public_key, TOX_PUBLIC_KEY_SIZE)
-           && bin_unpack_bin(bu, &event->title, &event->title_length);
+           && unpack_field_title(event, bu);
 }
 
 /*****************************************************
@@ -169,10 +181,10 @@ const Tox_Event_Conference_Title *tox_event_get_conference_title(const Tox_Event
     return event->type == TOX_EVENT_TYPE_CONFERENCE_TITLE ? event->data.conference_title : nullptr;
 }
 
-Tox_Event_Conference_Title *tox_event_conference_title_new(const Memory *mem)
+Tox_Event_Conference_Title *TOX_OWNED _Nullable tox_event_conference_title_new(const Memory *mem)
 {
     Tox_Event_Conference_Title *const conference_title =
-        (Tox_Event_Conference_Title *)mem_alloc(mem, sizeof(Tox_Event_Conference_Title));
+        (Tox_Event_Conference_Title *)calloc(1, sizeof(Tox_Event_Conference_Title));
 
     if (conference_title == nullptr) {
         return nullptr;
@@ -182,48 +194,46 @@ Tox_Event_Conference_Title *tox_event_conference_title_new(const Memory *mem)
     return conference_title;
 }
 
-void tox_event_conference_title_free(Tox_Event_Conference_Title *conference_title, const Memory *mem)
+void tox_event_conference_title_free(Tox_Event_Conference_Title *TOX_OWNED _Nullable conference_title, const Memory *mem)
 {
+    (void)mem;
     if (conference_title != nullptr) {
         tox_event_conference_title_destruct(conference_title, mem);
+        free(conference_title);
     }
-    mem_delete(mem, conference_title);
 }
 
-static void tox_events_add_conference_title(Tox_Events_State *_Nonnull state, Tox_Event_Conference_Title *_Nonnull conference_title)
+static void tox_events_add_conference_title(Tox_Events_State *_Nonnull state, Tox_Event_Conference_Title *TOX_OWNED _Nonnull conference_title)
 {
+    const Memory *mem = os_memory();
     if (state->events == nullptr) {
-        tox_event_conference_title_free(conference_title, state->mem);
+        tox_event_conference_title_free(conference_title, mem);
         return;
     }
 
-    Tox_Event event;
+    Tox_Event event = {0};
     event.type = TOX_EVENT_TYPE_CONFERENCE_TITLE;
     event.data.conference_title = conference_title;
 
     if (!tox_events_add(state->events, &event)) {
-        tox_event_conference_title_free(conference_title, state->mem);
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
     }
 }
 
-bool tox_event_conference_title_unpack(
-    Tox_Event_Conference_Title **event, Bin_Unpack *bu, const Memory *mem)
+Tox_Event_Conference_Title *TOX_OWNED _Nullable tox_event_conference_title_unpack(Bin_Unpack *bu, const Memory *mem)
 {
-    assert(event != nullptr);
-    Tox_Event_Conference_Title *const unpacked = tox_event_conference_title_new(mem);
+    Tox_Event_Conference_Title *TOX_SINGLE const unpacked = tox_event_conference_title_new(mem);
 
     if (unpacked == nullptr) {
-        return false;
+        return nullptr;
     }
 
     if (!tox_event_conference_title_unpack_into(unpacked, bu)) {
         tox_event_conference_title_free(unpacked, mem);
-        return false;
+        return nullptr;
     }
 
-    *event = unpacked;
-    return true;
+    return unpacked;
 }
 
 /*****************************************************
@@ -237,10 +247,10 @@ void tox_events_handle_conference_title(
     const uint8_t conference_id[_Nonnull TOX_CONFERENCE_ID_SIZE],
     uint32_t peer_number,
     const uint8_t peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE],
-    const uint8_t *title, size_t length,
+    const uint8_t *TOX_COUNTED_BY_OR_NULL(length) title, size_t length,
     Tox_Events_State *state)
 {
-    Tox_Event_Conference_Title *conference_title = tox_event_conference_title_new(state->mem);
+    Tox_Event_Conference_Title *TOX_SINGLE conference_title = tox_event_conference_title_new(os_memory());
 
     if (conference_title == nullptr) {
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
@@ -251,8 +261,8 @@ void tox_events_handle_conference_title(
     tox_event_conference_title_set_conference_id(conference_title, conference_id);
     tox_event_conference_title_set_peer_number(conference_title, peer_number);
     tox_event_conference_title_set_peer_public_key(conference_title, peer_public_key);
-    if (!tox_event_conference_title_set_title(conference_title, state->mem, title, length)) {
-        tox_event_conference_title_free(conference_title, state->mem);
+    if (!tox_event_conference_title_set_title(conference_title, os_memory(), title, length)) {
+        tox_event_conference_title_free(conference_title, os_memory());
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
         return;
     }

@@ -56,7 +56,7 @@ struct Tox_Dispatch {
     tox_dispatch_dht_nodes_response_cb *_Nullable dht_nodes_response_callback;
 };
 
-Tox_Dispatch *tox_dispatch_new(Tox_Err_Dispatch_New *error)
+Tox_Dispatch *TOX_OWNED _Nullable tox_dispatch_new(Tox_Err_Dispatch_New *error)
 {
     Tox_Dispatch *dispatch = (Tox_Dispatch *)calloc(1, sizeof(Tox_Dispatch));
 
@@ -68,10 +68,6 @@ Tox_Dispatch *tox_dispatch_new(Tox_Err_Dispatch_New *error)
         return nullptr;
     }
 
-    *dispatch = (Tox_Dispatch) {
-        nullptr
-    };
-
     if (error != nullptr) {
         *error = TOX_ERR_DISPATCH_NEW_OK;
     }
@@ -79,7 +75,7 @@ Tox_Dispatch *tox_dispatch_new(Tox_Err_Dispatch_New *error)
     return dispatch;
 }
 
-void tox_dispatch_free(Tox_Dispatch *dispatch)
+void tox_dispatch_free(Tox_Dispatch *TOX_OWNED _Nullable dispatch)
 {
     free(dispatch);
 }
@@ -289,321 +285,321 @@ static void tox_dispatch_invoke_event(const Tox_Dispatch *_Nonnull dispatch, con
 {
     switch (event->type) {
         case TOX_EVENT_TYPE_CONFERENCE_CONNECTED: {
-            if (dispatch->conference_connected_callback != nullptr) {
-                dispatch->conference_connected_callback(event->data.conference_connected, user_data);
-            }
+            if (dispatch->conference_connected_callback != nullptr && event->data.conference_connected != nullptr) {
+                    dispatch->conference_connected_callback(event->data.conference_connected, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_CONFERENCE_INVITE: {
-            if (dispatch->conference_invite_callback != nullptr) {
-                dispatch->conference_invite_callback(event->data.conference_invite, user_data);
-            }
+            if (dispatch->conference_invite_callback != nullptr && event->data.conference_invite != nullptr) {
+                    dispatch->conference_invite_callback(event->data.conference_invite, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_CONFERENCE_MESSAGE: {
-            if (dispatch->conference_message_callback != nullptr) {
-                dispatch->conference_message_callback(event->data.conference_message, user_data);
-            }
+            if (dispatch->conference_message_callback != nullptr && event->data.conference_message != nullptr) {
+                    dispatch->conference_message_callback(event->data.conference_message, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_CONFERENCE_PEER_LIST_CHANGED: {
-            if (dispatch->conference_peer_list_changed_callback != nullptr) {
-                dispatch->conference_peer_list_changed_callback(event->data.conference_peer_list_changed, user_data);
-            }
+            if (dispatch->conference_peer_list_changed_callback != nullptr && event->data.conference_peer_list_changed != nullptr) {
+                    dispatch->conference_peer_list_changed_callback(event->data.conference_peer_list_changed, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_CONFERENCE_PEER_NAME: {
-            if (dispatch->conference_peer_name_callback != nullptr) {
-                dispatch->conference_peer_name_callback(event->data.conference_peer_name, user_data);
-            }
+            if (dispatch->conference_peer_name_callback != nullptr && event->data.conference_peer_name != nullptr) {
+                    dispatch->conference_peer_name_callback(event->data.conference_peer_name, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_CONFERENCE_TITLE: {
-            if (dispatch->conference_title_callback != nullptr) {
-                dispatch->conference_title_callback(event->data.conference_title, user_data);
-            }
+            if (dispatch->conference_title_callback != nullptr && event->data.conference_title != nullptr) {
+                    dispatch->conference_title_callback(event->data.conference_title, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_FILE_CHUNK_REQUEST: {
-            if (dispatch->file_chunk_request_callback != nullptr) {
-                dispatch->file_chunk_request_callback(event->data.file_chunk_request, user_data);
-            }
+            if (dispatch->file_chunk_request_callback != nullptr && event->data.file_chunk_request != nullptr) {
+                    dispatch->file_chunk_request_callback(event->data.file_chunk_request, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_FILE_RECV_CHUNK: {
-            if (dispatch->file_recv_chunk_callback != nullptr) {
-                dispatch->file_recv_chunk_callback(event->data.file_recv_chunk, user_data);
-            }
+            if (dispatch->file_recv_chunk_callback != nullptr && event->data.file_recv_chunk != nullptr) {
+                    dispatch->file_recv_chunk_callback(event->data.file_recv_chunk, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_FILE_RECV_CONTROL: {
-            if (dispatch->file_recv_control_callback != nullptr) {
-                dispatch->file_recv_control_callback(event->data.file_recv_control, user_data);
-            }
+            if (dispatch->file_recv_control_callback != nullptr && event->data.file_recv_control != nullptr) {
+                    dispatch->file_recv_control_callback(event->data.file_recv_control, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_FILE_RECV: {
-            if (dispatch->file_recv_callback != nullptr) {
-                dispatch->file_recv_callback(event->data.file_recv, user_data);
-            }
+            if (dispatch->file_recv_callback != nullptr && event->data.file_recv != nullptr) {
+                    dispatch->file_recv_callback(event->data.file_recv, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_FRIEND_CONNECTION_STATUS: {
-            if (dispatch->friend_connection_status_callback != nullptr) {
-                dispatch->friend_connection_status_callback(event->data.friend_connection_status, user_data);
-            }
+            if (dispatch->friend_connection_status_callback != nullptr && event->data.friend_connection_status != nullptr) {
+                    dispatch->friend_connection_status_callback(event->data.friend_connection_status, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_FRIEND_LOSSLESS_PACKET: {
-            if (dispatch->friend_lossless_packet_callback != nullptr) {
-                dispatch->friend_lossless_packet_callback(event->data.friend_lossless_packet, user_data);
-            }
+            if (dispatch->friend_lossless_packet_callback != nullptr && event->data.friend_lossless_packet != nullptr) {
+                    dispatch->friend_lossless_packet_callback(event->data.friend_lossless_packet, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_FRIEND_LOSSY_PACKET: {
-            if (dispatch->friend_lossy_packet_callback != nullptr) {
-                dispatch->friend_lossy_packet_callback(event->data.friend_lossy_packet, user_data);
-            }
+            if (dispatch->friend_lossy_packet_callback != nullptr && event->data.friend_lossy_packet != nullptr) {
+                    dispatch->friend_lossy_packet_callback(event->data.friend_lossy_packet, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_FRIEND_MESSAGE: {
-            if (dispatch->friend_message_callback != nullptr) {
-                dispatch->friend_message_callback(event->data.friend_message, user_data);
-            }
+            if (dispatch->friend_message_callback != nullptr && event->data.friend_message != nullptr) {
+                    dispatch->friend_message_callback(event->data.friend_message, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_FRIEND_NAME: {
-            if (dispatch->friend_name_callback != nullptr) {
-                dispatch->friend_name_callback(event->data.friend_name, user_data);
-            }
+            if (dispatch->friend_name_callback != nullptr && event->data.friend_name != nullptr) {
+                    dispatch->friend_name_callback(event->data.friend_name, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_FRIEND_READ_RECEIPT: {
-            if (dispatch->friend_read_receipt_callback != nullptr) {
-                dispatch->friend_read_receipt_callback(event->data.friend_read_receipt, user_data);
-            }
+            if (dispatch->friend_read_receipt_callback != nullptr && event->data.friend_read_receipt != nullptr) {
+                    dispatch->friend_read_receipt_callback(event->data.friend_read_receipt, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_FRIEND_REQUEST: {
-            if (dispatch->friend_request_callback != nullptr) {
-                dispatch->friend_request_callback(event->data.friend_request, user_data);
-            }
+            if (dispatch->friend_request_callback != nullptr && event->data.friend_request != nullptr) {
+                    dispatch->friend_request_callback(event->data.friend_request, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_FRIEND_STATUS: {
-            if (dispatch->friend_status_callback != nullptr) {
-                dispatch->friend_status_callback(event->data.friend_status, user_data);
-            }
+            if (dispatch->friend_status_callback != nullptr && event->data.friend_status != nullptr) {
+                    dispatch->friend_status_callback(event->data.friend_status, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_FRIEND_STATUS_MESSAGE: {
-            if (dispatch->friend_status_message_callback != nullptr) {
-                dispatch->friend_status_message_callback(event->data.friend_status_message, user_data);
-            }
+            if (dispatch->friend_status_message_callback != nullptr && event->data.friend_status_message != nullptr) {
+                    dispatch->friend_status_message_callback(event->data.friend_status_message, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_FRIEND_TYPING: {
-            if (dispatch->friend_typing_callback != nullptr) {
-                dispatch->friend_typing_callback(event->data.friend_typing, user_data);
-            }
+            if (dispatch->friend_typing_callback != nullptr && event->data.friend_typing != nullptr) {
+                    dispatch->friend_typing_callback(event->data.friend_typing, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_SELF_CONNECTION_STATUS: {
-            if (dispatch->self_connection_status_callback != nullptr) {
-                dispatch->self_connection_status_callback(event->data.self_connection_status, user_data);
-            }
+            if (dispatch->self_connection_status_callback != nullptr && event->data.self_connection_status != nullptr) {
+                    dispatch->self_connection_status_callback(event->data.self_connection_status, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_GROUP_PEER_NAME: {
-            if (dispatch->group_peer_name_callback != nullptr) {
-                dispatch->group_peer_name_callback(event->data.group_peer_name, user_data);
-            }
+            if (dispatch->group_peer_name_callback != nullptr && event->data.group_peer_name != nullptr) {
+                    dispatch->group_peer_name_callback(event->data.group_peer_name, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_GROUP_PEER_STATUS: {
-            if (dispatch->group_peer_status_callback != nullptr) {
-                dispatch->group_peer_status_callback(event->data.group_peer_status, user_data);
-            }
+            if (dispatch->group_peer_status_callback != nullptr && event->data.group_peer_status != nullptr) {
+                    dispatch->group_peer_status_callback(event->data.group_peer_status, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_GROUP_TOPIC: {
-            if (dispatch->group_topic_callback != nullptr) {
-                dispatch->group_topic_callback(event->data.group_topic, user_data);
-            }
+            if (dispatch->group_topic_callback != nullptr && event->data.group_topic != nullptr) {
+                    dispatch->group_topic_callback(event->data.group_topic, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_GROUP_PRIVACY_STATE: {
-            if (dispatch->group_privacy_state_callback != nullptr) {
-                dispatch->group_privacy_state_callback(event->data.group_privacy_state, user_data);
-            }
+            if (dispatch->group_privacy_state_callback != nullptr && event->data.group_privacy_state != nullptr) {
+                    dispatch->group_privacy_state_callback(event->data.group_privacy_state, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_GROUP_VOICE_STATE: {
-            if (dispatch->group_voice_state_callback != nullptr) {
-                dispatch->group_voice_state_callback(event->data.group_voice_state, user_data);
-            }
+            if (dispatch->group_voice_state_callback != nullptr && event->data.group_voice_state != nullptr) {
+                    dispatch->group_voice_state_callback(event->data.group_voice_state, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_GROUP_TOPIC_LOCK: {
-            if (dispatch->group_topic_lock_callback != nullptr) {
-                dispatch->group_topic_lock_callback(event->data.group_topic_lock, user_data);
-            }
+            if (dispatch->group_topic_lock_callback != nullptr && event->data.group_topic_lock != nullptr) {
+                    dispatch->group_topic_lock_callback(event->data.group_topic_lock, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_GROUP_PEER_LIMIT: {
-            if (dispatch->group_peer_limit_callback != nullptr) {
-                dispatch->group_peer_limit_callback(event->data.group_peer_limit, user_data);
-            }
+            if (dispatch->group_peer_limit_callback != nullptr && event->data.group_peer_limit != nullptr) {
+                    dispatch->group_peer_limit_callback(event->data.group_peer_limit, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_GROUP_PASSWORD: {
-            if (dispatch->group_password_callback != nullptr) {
-                dispatch->group_password_callback(event->data.group_password, user_data);
-            }
+            if (dispatch->group_password_callback != nullptr && event->data.group_password != nullptr) {
+                    dispatch->group_password_callback(event->data.group_password, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_GROUP_MESSAGE: {
-            if (dispatch->group_message_callback != nullptr) {
-                dispatch->group_message_callback(event->data.group_message, user_data);
-            }
+            if (dispatch->group_message_callback != nullptr && event->data.group_message != nullptr) {
+                    dispatch->group_message_callback(event->data.group_message, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_GROUP_PRIVATE_MESSAGE: {
-            if (dispatch->group_private_message_callback != nullptr) {
-                dispatch->group_private_message_callback(event->data.group_private_message, user_data);
-            }
+            if (dispatch->group_private_message_callback != nullptr && event->data.group_private_message != nullptr) {
+                    dispatch->group_private_message_callback(event->data.group_private_message, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_GROUP_CUSTOM_PACKET: {
-            if (dispatch->group_custom_packet_callback != nullptr) {
-                dispatch->group_custom_packet_callback(event->data.group_custom_packet, user_data);
-            }
+            if (dispatch->group_custom_packet_callback != nullptr && event->data.group_custom_packet != nullptr) {
+                    dispatch->group_custom_packet_callback(event->data.group_custom_packet, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_GROUP_CUSTOM_PRIVATE_PACKET: {
-            if (dispatch->group_custom_private_packet_callback != nullptr) {
-                dispatch->group_custom_private_packet_callback(event->data.group_custom_private_packet, user_data);
-            }
+            if (dispatch->group_custom_private_packet_callback != nullptr && event->data.group_custom_private_packet != nullptr) {
+                    dispatch->group_custom_private_packet_callback(event->data.group_custom_private_packet, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_GROUP_INVITE: {
-            if (dispatch->group_invite_callback != nullptr) {
-                dispatch->group_invite_callback(event->data.group_invite, user_data);
-            }
+            if (dispatch->group_invite_callback != nullptr && event->data.group_invite != nullptr) {
+                    dispatch->group_invite_callback(event->data.group_invite, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_GROUP_PEER_JOIN: {
-            if (dispatch->group_peer_join_callback != nullptr) {
-                dispatch->group_peer_join_callback(event->data.group_peer_join, user_data);
-            }
+            if (dispatch->group_peer_join_callback != nullptr && event->data.group_peer_join != nullptr) {
+                    dispatch->group_peer_join_callback(event->data.group_peer_join, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_GROUP_PEER_EXIT: {
-            if (dispatch->group_peer_exit_callback != nullptr) {
-                dispatch->group_peer_exit_callback(event->data.group_peer_exit, user_data);
-            }
+            if (dispatch->group_peer_exit_callback != nullptr && event->data.group_peer_exit != nullptr) {
+                    dispatch->group_peer_exit_callback(event->data.group_peer_exit, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_GROUP_SELF_JOIN: {
-            if (dispatch->group_self_join_callback != nullptr) {
-                dispatch->group_self_join_callback(event->data.group_self_join, user_data);
-            }
+            if (dispatch->group_self_join_callback != nullptr && event->data.group_self_join != nullptr) {
+                    dispatch->group_self_join_callback(event->data.group_self_join, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_GROUP_JOIN_FAIL: {
-            if (dispatch->group_join_fail_callback != nullptr) {
-                dispatch->group_join_fail_callback(event->data.group_join_fail, user_data);
-            }
+            if (dispatch->group_join_fail_callback != nullptr && event->data.group_join_fail != nullptr) {
+                    dispatch->group_join_fail_callback(event->data.group_join_fail, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_GROUP_MODERATION: {
-            if (dispatch->group_moderation_callback != nullptr) {
-                dispatch->group_moderation_callback(event->data.group_moderation, user_data);
-            }
+            if (dispatch->group_moderation_callback != nullptr && event->data.group_moderation != nullptr) {
+                    dispatch->group_moderation_callback(event->data.group_moderation, user_data);
+                }
 
             break;
         }
 
         case TOX_EVENT_TYPE_DHT_NODES_RESPONSE: {
-            if (dispatch->dht_nodes_response_callback != nullptr) {
-                dispatch->dht_nodes_response_callback(event->data.dht_nodes_response, user_data);
-            }
+            if (dispatch->dht_nodes_response_callback != nullptr && event->data.dht_nodes_response != nullptr) {
+                    dispatch->dht_nodes_response_callback(event->data.dht_nodes_response, user_data);
+                }
 
             break;
         }
@@ -617,6 +613,9 @@ static void tox_dispatch_invoke_event(const Tox_Dispatch *_Nonnull dispatch, con
 void tox_dispatch_invoke(const Tox_Dispatch *dispatch, const Tox_Events *events,
                          void *user_data)
 {
+    if (events->events == nullptr) {
+        return;
+    }
     const uint32_t size = tox_events_get_size(events);
     for (uint32_t i = 0; i < size; ++i) {
         const Tox_Event *event = &events->events[i];

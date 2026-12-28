@@ -16,6 +16,7 @@
 #include "TCP_connection.h"
 #include "attributes.h"
 #include "crypto_core.h"
+#include "group_announce.h"
 #include "group_moderation.h"
 #include "logger.h"
 #include "mem.h"
@@ -28,56 +29,49 @@
 extern "C" {
 #endif
 
-#define MAX_GC_PART_MESSAGE_SIZE 128
-#define MAX_GC_NICK_SIZE 128
-#define MAX_GC_TOPIC_SIZE 512
-#define MAX_GC_GROUP_NAME_SIZE 48
-#define GC_MESSAGE_PSEUDO_ID_SIZE 4
-#define GROUP_MAX_MESSAGE_LENGTH  1372
+#define MAX_GC_PART_MESSAGE_SIZE 128U
+#define MAX_GC_NICK_SIZE 128U
+#define MAX_GC_TOPIC_SIZE 512U
+#define MAX_GC_GROUP_NAME_SIZE 48U
+#define GC_MESSAGE_PSEUDO_ID_SIZE 4U
+#define GROUP_MAX_MESSAGE_LENGTH 1372U
 
-/* Max size of a packet chunk. Packets larger than this must be split up.
- *
- * For an explanation on why this value was chosen, see the following link: https://archive.ph/vsCOG
- */
-#define MAX_GC_PACKET_CHUNK_SIZE 500
-/* Max size of an incoming packet chunk that is allowed */
-#define MAX_GC_PACKET_INCOMING_CHUNK_SIZE 1372
+#define MAX_GC_PACKET_CHUNK_SIZE 500U
+#define MAX_GC_PACKET_INCOMING_CHUNK_SIZE 1372U
 
 #define MAX_GC_MESSAGE_SIZE GROUP_MAX_MESSAGE_LENGTH
 #define MAX_GC_MESSAGE_RAW_SIZE (MAX_GC_MESSAGE_SIZE + GC_MESSAGE_PSEUDO_ID_SIZE)
-#define MAX_GC_CUSTOM_LOSSLESS_PACKET_SIZE 1373
-#define MAX_GC_CUSTOM_LOSSY_PACKET_SIZE 1373
-#define MAX_GC_PASSWORD_SIZE 32
-#define MAX_GC_SAVED_INVITES 10
-#define MAX_GC_PEERS_DEFAULT 100
-#define MAX_GC_UNCONFIRMED_PEERS 1024
-#define MAX_GC_SAVED_TIMEOUTS 12
-#define GC_MAX_SAVED_PEERS 100
-#define GC_MAX_SAVED_PEERS_NEVER_MET 20
+#define MAX_GC_CUSTOM_LOSSLESS_PACKET_SIZE 1373U
+#define MAX_GC_CUSTOM_LOSSY_PACKET_SIZE 1373U
+#define MAX_GC_PASSWORD_SIZE 32U
+#define MAX_GC_SAVED_INVITES 10U
+#define MAX_GC_PEERS_DEFAULT 100U
+#define MAX_GC_UNCONFIRMED_PEERS 1024U
+#define MAX_GC_SAVED_TIMEOUTS 12U
+#define GC_MAX_SAVED_PEERS 100U
+#define GC_MAX_SAVED_PEERS_NEVER_MET 20U
 #define GC_SAVED_PEER_SIZE (ENC_PUBLIC_KEY_SIZE + sizeof(Node_format) + sizeof(IP_Port))
 
 /* Max size of a complete encrypted packet including headers. */
-#define MAX_GC_PACKET_SIZE (MAX_GC_PACKET_CHUNK_SIZE * 100)
+#define MAX_GC_PACKET_SIZE (MAX_GC_PACKET_CHUNK_SIZE * 100U)
 
 /* Max number of messages to store in the send/recv arrays */
-#define GCC_BUFFER_SIZE 2048
+#define GCC_BUFFER_SIZE 2048U
 
-/** Self UDP status. Must correspond to return values from `ipport_self_copy()`. */
 typedef enum Self_UDP_Status {
     SELF_UDP_STATUS_NONE = 0x00,
     SELF_UDP_STATUS_WAN  = 0x01,
     SELF_UDP_STATUS_LAN  = 0x02,
 } Self_UDP_Status;
 
-/** Group exit types. */
 typedef enum Group_Exit_Type {
-    GC_EXIT_TYPE_QUIT              = 0x00,  // Peer left the group
-    GC_EXIT_TYPE_TIMEOUT           = 0x01,  // Peer connection timed out
-    GC_EXIT_TYPE_DISCONNECTED      = 0x02,  // Peer diconnected from group
-    GC_EXIT_TYPE_SELF_DISCONNECTED = 0x03,  // Self disconnected from group
-    GC_EXIT_TYPE_KICKED            = 0x04,  // Peer was kicked from the group
-    GC_EXIT_TYPE_SYNC_ERR          = 0x05,  // Peer failed to sync with the group
-    GC_EXIT_TYPE_NO_CALLBACK       = 0x06,  // The peer exit callback should not be triggered
+    GC_EXIT_TYPE_QUIT              = 0x00,
+    GC_EXIT_TYPE_TIMEOUT           = 0x01,
+    GC_EXIT_TYPE_DISCONNECTED      = 0x02,
+    GC_EXIT_TYPE_SELF_DISCONNECTED = 0x03,
+    GC_EXIT_TYPE_KICKED            = 0x04,
+    GC_EXIT_TYPE_SYNC_ERR          = 0x05,
+    GC_EXIT_TYPE_NO_CALLBACK       = 0x06,
 } Group_Exit_Type;
 
 typedef struct GC_Exit_Info {
@@ -92,7 +86,7 @@ typedef struct GC_PeerAddress {
 } GC_PeerAddress;
 
 typedef struct GC_Message_Array_Entry {
-    uint8_t *_Nullable data;
+    uint8_t *TOX_OWNED _Nullable TOX_COUNTED_BY_OR_NULL(data_length) data;
     uint16_t data_length;
     uint8_t  packet_type;
     uint64_t message_id;
@@ -100,102 +94,89 @@ typedef struct GC_Message_Array_Entry {
     uint64_t last_send_try;
 } GC_Message_Array_Entry;
 
-/** Allocated separately in secure memory, so resizing the peer list doesn't move the keys. */
 typedef struct GC_Session_Keys {
-    uint8_t     secret_key[ENC_SECRET_KEY_SIZE];   /* self session secret key for this peer */
-    uint8_t     shared_key[CRYPTO_SHARED_KEY_SIZE];  /* made with our session sk and peer's session pk */
-    uint8_t     other_shared_key[CRYPTO_SHARED_KEY_SIZE];  /* the old or new shared key during a key rotation */
-    uint8_t     next_shared_key[CRYPTO_SHARED_KEY_SIZE];  /* the shared key of the next session */
+    uint8_t     secret_key[ENC_SECRET_KEY_SIZE];
+    uint8_t     shared_key[CRYPTO_SHARED_KEY_SIZE];
+    uint8_t     other_shared_key[CRYPTO_SHARED_KEY_SIZE];
+    uint8_t     next_shared_key[CRYPTO_SHARED_KEY_SIZE];
 } GC_Session_Keys;
 
 typedef struct GC_Connection {
-    uint64_t send_message_id;   /* message_id of the next message we send to peer */
+    uint64_t send_message_id;
 
-    uint16_t send_array_start;   /* send_array index of oldest item */
-    GC_Message_Array_Entry *_Nullable send_array;   /* allocated for the first message we send */
+    uint16_t send_array_start;
+    GC_Message_Array_Entry *TOX_OWNED _Nullable TOX_COUNTED_BY_OR_NULL(send_array_cap) send_array;
+    uint16_t send_array_cap;
 
-    uint64_t received_message_id;   /* message_id of peer's last message to us */
-    GC_Message_Array_Entry *_Nullable recv_array;   /* allocated for the first message we store */
+    uint64_t received_message_id;
+    GC_Message_Array_Entry *TOX_OWNED _Nullable TOX_COUNTED_BY_OR_NULL(recv_array_cap) recv_array;
+    uint16_t recv_array_cap;
 
-    uint64_t    last_chunk_id;  /* The message ID of the last packet fragment we received */
+    uint64_t    last_chunk_id;
 
-    GC_PeerAddress   addr;   /* holds peer's extended real public key and ip_port */
-    uint32_t    public_key_hash;   /* Jenkins one at a time hash of peer's real encryption public key */
+    GC_PeerAddress   addr;
+    uint32_t    public_key_hash;
 
-    uint8_t     session_public_key[ENC_PUBLIC_KEY_SIZE];   /* self session public key for this peer */
-    GC_Session_Keys *_Nonnull session_keys;
-    uint8_t     peer_session_public_key[ENC_PUBLIC_KEY_SIZE];  /* peer's session pk the shared key is made with */
-    bool        has_shared_key;  /* true once the shared key is made; until then it's all zeros */
+    uint8_t     session_public_key[ENC_PUBLIC_KEY_SIZE];
+    GC_Session_Keys *TOX_OWNED _Nullable session_keys;
+    uint8_t     peer_session_public_key[ENC_PUBLIC_KEY_SIZE];
+    bool        has_shared_key;
 
     int         tcp_connection_num;
-    int32_t     friend_number; /* The messenger friend number associated with this group connection. Used to discover the peer's IP/port if it wasn't available during the initial invite. */
-    uint64_t    last_sent_tcp_relays_time;  /* the last time we attempted to send this peer our tcp relays */
-    uint64_t    last_received_direct_time;   /* the last time we received a direct UDP packet from this connection */
-    bool        addr_confirmed;   /* true if a new packet came from `addr.ip_port` */
-    uint64_t    last_sent_direct_try_time;   /* the last time we tried sending a direct UDP packet */
-    uint64_t    last_sent_ip_time;  /* the last time we sent our ip info to this peer in a ping packet */
+    int32_t     friend_number;
+    uint64_t    last_sent_tcp_relays_time;
+    uint64_t    last_received_direct_time;
+    bool        addr_confirmed;
+    uint64_t    last_sent_direct_try_time;
+    uint64_t    last_sent_ip_time;
 
     Node_format connected_tcp_relays[MAX_FRIEND_TCP_CONNECTIONS];
     uint16_t    tcp_relays_count;
 
-    uint64_t    last_received_packet_time;  /* The last time we successfully processed any packet from this peer */
-    uint64_t    last_requested_packet_time;  /* The last time we requested a missing packet from this peer */
+    uint64_t    last_received_packet_time;
+    uint64_t    last_requested_packet_time;
     uint64_t    last_sent_ping_time;
-    uint64_t    last_sync_response;  /* the last time we sent this peer a sync response */
-    uint16_t    requested_roles_checksum;  /* the roles checksum this peer sent when we last asked it for a state sync */
-    bool        roles_checksum_requested;  /* whether we are waiting for the peer to answer that request */
-    uint16_t    synced_roles_checksum;  /* the roles checksum of the last state sync request this peer answered */
-    bool        roles_checksum_synced;  /* whether synced_roles_checksum is set */
-    bool        sync_requested;  /* whether we asked this peer for its peers */
-    bool        needs_peer_exchange;  /* whether this peer accepted us, but we didn't exchange peer info yet */
-    uint16_t    sync_responses;  /* the sync responses this peer sent since we last asked */
-    uint32_t    settings_version;  /* the version of the shared state that this peer says it has */
+    uint64_t    last_sync_response;
+    uint16_t    requested_roles_checksum;
+    bool        roles_checksum_requested;
+    uint16_t    synced_roles_checksum;
+    bool        roles_checksum_synced;
+    bool        sync_requested;
+    bool        needs_peer_exchange;
+    uint16_t    sync_responses;
+    uint32_t    settings_version;
     uint8_t     oob_relay_pk[CRYPTO_PUBLIC_KEY_SIZE];
-    bool        self_is_closer; /* true if we're "closer" to the chat_id than this peer (uses real pk's) */
+    bool        self_is_closer;
 
-    bool        confirmed;  /* true if this peer has given us their info */
-    bool        handshaked;  /* true if we've successfully handshaked with this peer */
+    bool        confirmed;
+    bool        handshaked;
     uint16_t    handshake_attempts;
     uint64_t    last_handshake_request;
     uint64_t    last_handshake_response;
     uint8_t     pending_handshake_type;
     bool        is_pending_handshake_response;
     bool        is_oob_handshake;
-    bool        needs_password;  /* true if this peer contacted us, but didn't send the group password yet */
+    bool        needs_password;
 
-    bool        has_next_session;  /* true if the peer asked for another session, but didn't use it yet */
-    uint8_t     next_session_public_key[ENC_PUBLIC_KEY_SIZE];  /* peer's session pk for the next session */
+    bool        has_next_session;
+    uint8_t     next_session_public_key[ENC_PUBLIC_KEY_SIZE];
     uint8_t     next_handshake_type;
-    IP_Port     next_ip_port;  /* where the peer asked for the next session, unset if that was over TCP */
+    IP_Port     next_ip_port;
 
-    uint64_t    last_key_rotation;  /* the last time we rotated session keys for this peer */
+    uint64_t    last_key_rotation;
     bool        pending_key_rotation_request;
-    bool        has_old_shared_key;  /* true if the peer may still use the old key, which is in `other_shared_key` */
-    bool        has_new_shared_key;  /* true if we use the key in `other_shared_key` once the peer does */
+    bool        has_old_shared_key;
+    bool        has_new_shared_key;
 
-    bool        pending_delete;  /* true if this peer has been marked for deletion */
-    bool        delete_this_iteration;  /* true if this peer should be deleted this do_gc() iteration*/
+    bool        pending_delete;
+    bool        delete_this_iteration;
     GC_Exit_Info exit_info;
 } GC_Connection;
 
-/***
- * Group roles. Roles are hierarchical in that each role has a set of privileges plus
- * all the privileges of the roles below it.
- */
 typedef enum Group_Role {
-    /** Group creator. All-powerful. Cannot be demoted or kicked. */
     GR_FOUNDER   = 0x00,
-
-    /**
-     * May promote or demote peers below them to any role below them.
-     * May also kick peers below them and set the topic.
-     */
     GR_MODERATOR = 0x01,
-
-    /** may interact normally with the group. */
     GR_USER      = 0x02,
-
-    /** May not interact with the group but may observe. */
     GR_OBSERVER  = 0x03,
 } Group_Role;
 
@@ -205,53 +186,41 @@ typedef enum Group_Peer_Status {
     GS_BUSY    = 0x02,
 } Group_Peer_Status;
 
-/**
- * Group voice states. The state determines which Group Roles have permission to speak.
- */
 typedef enum Group_Voice_State {
-    /** Every group role except Observers may speak. */
     GV_ALL       = 0x00,
-
-    /** Only Moderators and the Founder may speak. */
     GV_MODS      = 0x01,
-
-    /** Only the Founder may speak. */
     GV_FOUNDER   = 0x02,
 } Group_Voice_State;
 
-/** Group connection states. */
 typedef enum GC_Conn_State {
-    CS_NONE         = 0x00,  // Indicates a group is not initialized
-    CS_DISCONNECTED = 0x01,  // Not receiving or sending any packets
-    CS_CONNECTING   = 0x02,  // Attempting to establish a connection with peers in the group
-    CS_CONNECTED    = 0x03,  // Has successfully received a sync response from a peer in the group
-    CS_LEAVING      = 0x04,  // Has left; only waits for the peers to ack our exit message
+    CS_NONE         = 0x00,
+    CS_DISCONNECTED = 0x01,
+    CS_CONNECTING   = 0x02,
+    CS_CONNECTED    = 0x03,
+    CS_LEAVING      = 0x04,
 } GC_Conn_State;
 
-/** Group privacy states. */
 typedef enum Group_Privacy_State {
-    GI_PUBLIC   = 0x00,  // Anyone with the chat ID may join the group
-    GI_PRIVATE  = 0x01,  // Peers may only join the group via a friend invite
+    GI_PUBLIC   = 0x00,
+    GI_PRIVATE  = 0x01,
 } Group_Privacy_State;
 
-/** Handshake join types. */
 typedef enum Group_Handshake_Join_Type {
-    HJ_PUBLIC = 0x00,   // Indicates the group was joined via the DHT
-    HJ_PRIVATE = 0x01,  // Indicates the group was joined via private friend invite
+    HJ_PUBLIC = 0x00,
+    HJ_PRIVATE = 0x01,
 } Group_Handshake_Join_Type;
 
 typedef struct GC_SavedPeerInfo {
     uint8_t     public_key[ENC_PUBLIC_KEY_SIZE];
     Node_format tcp_relay;
     IP_Port     ip_port;
-    bool        never_met;  // true if this peer never gave us its info
+    bool        never_met;
 } GC_SavedPeerInfo;
 
-/** Holds info about peers who recently timed out */
 typedef struct GC_TimedOutPeer {
     GC_SavedPeerInfo addr;
-    uint64_t    last_seen;  // the time the peer disconnected
-    uint64_t    last_reconn_try;  // the last time we tried to establish a new connection
+    uint64_t    last_seen;
+    uint64_t    last_reconn_try;
 } GC_TimedOutPeer;
 
 typedef bitwise uint32_t GC_Peer_Id_Value;
@@ -264,14 +233,12 @@ GC_Peer_Id gc_peer_id_from_int(uint32_t value);
 uint32_t gc_peer_id_to_int(GC_Peer_Id peer_id);
 
 typedef struct GC_Peer {
-    /* Below state is sent to other peers in peer info exchange */
     uint8_t       nick[MAX_GC_NICK_SIZE];
     uint16_t      nick_length;
     uint8_t       status;
 
-    /* Below state is local only */
     Group_Role    role;
-    GC_Peer_Id    peer_id;    // permanent ID (used for the public API)
+    GC_Peer_Id    peer_id;
     bool          ignore;
 
     GC_Connection gconn;
@@ -283,80 +250,69 @@ typedef struct GC_SharedState {
     uint16_t    maxpeers;
     uint16_t    group_name_len;
     uint8_t     group_name[MAX_GC_GROUP_NAME_SIZE];
-    Group_Privacy_State privacy_state;   // GI_PUBLIC (uses DHT) or GI_PRIVATE (invite only)
+    Group_Privacy_State privacy_state;
     uint16_t    password_length;
     uint8_t     password[MAX_GC_PASSWORD_SIZE];
     uint8_t     mod_list_hash[MOD_MODERATION_HASH_SIZE];
-    uint32_t    topic_lock; // equal to GC_TOPIC_LOCK_ENABLED when lock is enabled
+    uint32_t    topic_lock;
     Group_Voice_State voice_state;
 } GC_SharedState;
 
 typedef struct GC_TopicInfo {
     uint32_t    version;
-    uint16_t    checksum;  // used for syncing problems. the checksum with the highest value gets priority.
+    uint16_t    checksum;
     uint16_t    length;
     uint8_t     topic[MAX_GC_TOPIC_SIZE];
-    uint8_t     public_sig_key[SIG_PUBLIC_KEY_SIZE];  // Public signature key of the topic setter
+    uint8_t     public_sig_key[SIG_PUBLIC_KEY_SIZE];
 } GC_TopicInfo;
 
-/**
- * Allocated separately in secure memory, so resizing the group list doesn't move the keys.
- *
- * Every entry of the group list has one, from when the entry is added until it is removed.
- */
 typedef struct GC_Chat_Secrets {
-    Extended_Secret_Key chat_secret_key;  // only used by the founder
+    Extended_Secret_Key chat_secret_key;
     Extended_Secret_Key self_secret_key;
 } GC_Chat_Secrets;
 
 typedef struct GC_Chat {
-    Mono_Time       *_Nonnull mono_time;
-    const Logger    *_Nonnull log;
-    const Memory    *_Nonnull mem;
-    const Memory    *_Nonnull secure_mem;
-    const Random    *_Nonnull rng;
-
     Self_UDP_Status self_udp_status;
     IP_Port         self_ip_port;
 
-    Networking_Core *_Nonnull net;
-    TCP_Connections *_Nonnull tcp_conn;
+    TCP_Connections *TOX_OWNED _Nullable tcp_conn;
 
     uint64_t        last_checked_tcp_relays;
     Group_Handshake_Join_Type join_type;
 
-    GC_Peer         *_Nullable peers;
+    GC_Peer *TOX_OWNED _Nullable TOX_COUNTED_BY_OR_NULL(peers_cap) peers;
+    uint32_t        num_peers;
+    uint32_t        peers_cap;
+
     Moderation      moderation;
 
     GC_Conn_State   connection_state;
 
     GC_SharedState  shared_state;
-    GC_SharedState  signed_state;  // `shared_state` as the founder signed it. We may have typed another password.
-    uint8_t         shared_state_sig[SIGNATURE_SIZE];  // signed by founder using the chat secret key
-    uint32_t        refused_version;  // The newest state of a member who refused our password. We tell the client only once.
+    GC_SharedState  signed_state;
+    uint8_t         shared_state_sig[SIGNATURE_SIZE];
+    uint32_t        refused_version;
 
     GC_TopicInfo    topic_info;
-    uint8_t         topic_sig[SIGNATURE_SIZE];  // signed by the peer who set the current topic
-    uint16_t        topic_prev_checksum;  // checksum of the previous topic
+    uint8_t         topic_sig[SIGNATURE_SIZE];
+    uint16_t        topic_prev_checksum;
     uint64_t        topic_time_set;
 
-    uint16_t    peers_checksum;  // sum of the public key hash of every confirmed peer in the group
-    uint16_t    roles_checksum;  // sum of every confirmed peer's role plus the first byte of their public key
+    uint16_t    peers_checksum;
+    uint16_t    roles_checksum;
 
-    uint32_t    num_peers;
     int         group_number;
 
-    Extended_Public_Key chat_public_key;  // the chat_id is the sig portion
+    Extended_Public_Key chat_public_key;
     Extended_Public_Key self_public_key;
-    GC_Chat_Secrets *_Nonnull secrets;
+    GC_Chat_Secrets *TOX_OWNED _Nullable secrets;
 
     uint64_t    time_connected;
     uint64_t    last_ping_interval;
-    uint64_t    last_sync_request;  // The last time we sent a sync request to any peer
-    uint64_t    last_sync_response_peer_list;  // The last time we sent the peer list to any peer
+    uint64_t    last_sync_request;
+    uint64_t    last_sync_response_peer_list;
     uint64_t    last_time_peers_loaded;
 
-    /* keeps track of frequency of new inbound connections */
     uint8_t     connection_o_metre;
     uint64_t    connection_cooldown_timer;
     bool        block_handshakes;
@@ -364,138 +320,59 @@ typedef struct GC_Chat {
     int32_t     saved_invites[MAX_GC_SAVED_INVITES];
     uint8_t     saved_invites_index;
 
-    /** A list of recently seen peers in case we disconnect from a private group.
-     * Peers are added once they're confirmed, and only if there are vacant
-     * spots (older connections get priority). An entry is removed only when the list
-     * is full, its respective peer goes offline, and an online peer who isn't yet
-     * present in the list can be added.
-     *
-     * The list starts with the peer that we heard from last. It also has a few peers
-     * that we never met.
-     */
     GC_SavedPeerInfo saved_peers[GC_MAX_SAVED_PEERS];
-    Node_format own_relays[NUM_ONION_TCP_CONNECTIONS];  /* where the others can always find us */
+    Node_format own_relays[NUM_ONION_TCP_CONNECTIONS];
     uint16_t    num_own_relays;
-    uint8_t     own_relays_checks;  /* how often we checked them since we lost one */
+    uint8_t     own_relays_checks;
 
     GC_TimedOutPeer timeout_list[MAX_GC_SAVED_TIMEOUTS];
     size_t      timeout_list_index;
-    uint64_t    last_timed_out_reconn_try;  // the last time we tried to reconnect to timed out peers
+    uint64_t    last_timed_out_reconn_try;
 
-    uint16_t    never_met_index;  // the last peer in `saved_peers` that we tried to meet
-    uint64_t    last_never_met_try;  // the last time we tried to meet one
+    uint16_t    never_met_index;
+    uint64_t    last_never_met_try;
 
-    bool        update_self_announces;  // true if we should try to update our announcements
-    uint64_t    last_self_announce_check;  // the last time we checked if we should update our announcements
-    uint64_t    last_time_self_announce;  // the last time we announced the group
-    uint8_t     announced_tcp_relay_pk[CRYPTO_PUBLIC_KEY_SIZE];  // The pk of the last TCP relay we announced
+    bool        update_self_announces;
+    uint64_t    last_self_announce_check;
+    uint64_t    last_time_self_announce;
+    uint8_t     announced_tcp_relay_pk[CRYPTO_PUBLIC_KEY_SIZE];
 
-    uint8_t     m_group_public_key[CRYPTO_PUBLIC_KEY_SIZE];  // public key for group's messenger friend connection
-    int         friend_connection_id;  // identifier for group's messenger friend connection
+    uint8_t     m_group_public_key[CRYPTO_PUBLIC_KEY_SIZE];
+    int         friend_connection_id;
 
-    uint64_t    exit_time;  // when we left the group, in CS_LEAVING
+    uint64_t    exit_time;
 } GC_Chat;
 
 #ifndef MESSENGER_DEFINED
 #define MESSENGER_DEFINED
 typedef struct Messenger Messenger;
+typedef struct Messenger_Env Messenger_Env;
 #endif /* MESSENGER_DEFINED */
 
-typedef void gc_message_cb(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id peer_id, unsigned int type,
-                           const uint8_t *_Nonnull message, size_t length, uint32_t message_id, void *_Nullable user_data);
-typedef void gc_private_message_cb(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id peer_id, unsigned int type,
-                                   const uint8_t *_Nonnull message, size_t length, uint32_t message_id, void *_Nullable user_data);
-typedef void gc_custom_packet_cb(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id peer_id, const uint8_t *_Nonnull data,
-                                 size_t length, void *_Nullable user_data);
-typedef void gc_custom_private_packet_cb(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id peer_id,
-        const uint8_t *_Nonnull data, size_t length, void *_Nullable user_data);
-typedef void gc_moderation_cb(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id source_peer_number,
-                              GC_Peer_Id target_peer_number, unsigned int mod_type, void *_Nullable user_data);
-typedef void gc_nick_change_cb(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id peer_id, const uint8_t *_Nonnull name,
-                               size_t length, void *_Nullable user_data);
-typedef void gc_status_change_cb(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id peer_id, unsigned int status,
-                                 void *_Nullable user_data);
-typedef void gc_topic_change_cb(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id peer_id, const uint8_t *_Nullable topic,
-                                size_t length, void *_Nullable user_data);
-typedef void gc_topic_lock_cb(const Messenger *_Nonnull m, uint32_t group_number, unsigned int topic_lock, void *_Nullable user_data);
-typedef void gc_voice_state_cb(const Messenger *_Nonnull m, uint32_t group_number, unsigned int voice_state, void *_Nullable user_data);
-typedef void gc_peer_limit_cb(const Messenger *_Nonnull m, uint32_t group_number, uint32_t peer_limit, void *_Nullable user_data);
-typedef void gc_privacy_state_cb(const Messenger *_Nonnull m, uint32_t group_number, unsigned int privacy_state, void *_Nullable user_data);
-typedef void gc_password_cb(const Messenger *_Nonnull m, uint32_t group_number, const uint8_t *_Nullable password, size_t length,
-                            void *_Nullable user_data);
-typedef void gc_peer_join_cb(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id peer_id, void *_Nullable user_data);
-typedef void gc_peer_exit_cb(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id peer_id,
-                             const uint8_t public_key[_Nonnull ENC_PUBLIC_KEY_SIZE], unsigned int exit_type,
-                             const uint8_t *_Nullable name, size_t name_length, const uint8_t *_Nullable part_message, size_t length,
-                             void *_Nullable user_data);
-typedef void gc_self_join_cb(const Messenger *_Nonnull m, uint32_t group_number, void *_Nullable user_data);
-typedef void gc_rejected_cb(const Messenger *_Nonnull m, uint32_t group_number, unsigned int fail_type, void *_Nullable user_data);
-
 typedef struct GC_Session {
-    Messenger                 *_Nonnull messenger;
-    GC_Chat                   *_Nullable chats;
-    Net_Profile               *_Nonnull tcp_np;
-    struct GC_Announces_List  *_Nonnull announces_list;
-
-    uint32_t     num_chats;
-
-    gc_message_cb *_Nullable message;
-    gc_private_message_cb *_Nullable private_message;
-    gc_custom_packet_cb *_Nullable custom_packet;
-    gc_custom_private_packet_cb *_Nullable custom_private_packet;
-    gc_moderation_cb *_Nullable moderation;
-    gc_nick_change_cb *_Nullable nick_change;
-    gc_status_change_cb *_Nullable status_change;
-    gc_topic_change_cb *_Nullable topic_change;
-    gc_topic_lock_cb *_Nullable topic_lock;
-    gc_voice_state_cb *_Nullable voice_state;
-    gc_peer_limit_cb *_Nullable peer_limit;
-    gc_privacy_state_cb *_Nullable privacy_state;
-    gc_password_cb *_Nullable password;
-    gc_peer_join_cb *_Nullable peer_join;
-    gc_peer_exit_cb *_Nullable peer_exit;
-    gc_self_join_cb *_Nullable self_join;
-    gc_rejected_cb *_Nullable rejected;
+    GC_Chat *TOX_OWNED _Nullable TOX_COUNTED_BY_OR_NULL(chats_cap) chats;
+    uint32_t num_chats;
+    uint32_t chats_cap;
 } GC_Session;
 
-/** @brief Adds a new peer to group_number's peer list.
- *
- * Return peer_number on success.
- * Return -1 on failure.
- * Return -2 if a peer with public_key is already in our peerlist.
- */
-int peer_add(GC_Chat *_Nonnull chat, const IP_Port *_Nullable ipp, const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE]);
+int peer_add(GC_Chat *_Nonnull chat, const Logger *_Nonnull log, const Memory *_Nonnull mem,
+             const Memory *_Nonnull secure_mem, const Random *_Nonnull rng,
+             const Mono_Time *_Nonnull mono_time, const IP_Port *_Nullable ipp,
+             const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE]);
 
-/** @brief Unpacks saved peers and our own relays from `data` of size `length` into `chat`.
- *
- * Returns the number of unpacked peers on success.
- * Returns -1 on failure.
- */
-int unpack_gc_saved_peers(GC_Chat *_Nonnull chat, const uint8_t *_Nonnull data, uint16_t length);
+int unpack_gc_saved_peers(GC_Chat *_Nonnull chat, const Logger *_Nonnull log,
+                          const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length);
 
-/** @brief Packs our own relays and all valid entries from saved peerlist into `data`.
- *
- * The relays are saved like peers, but with our own public key. Older versions ignore them.
- * Peers that we never met come last.
- *
- * If `processed` is non-null it will be set to the length of the packed data
- * on success, and will be untouched on error.
- *
- * Return the number of packed saved peers on success.
- * Return -1 if buffer is too small.
- */
-int pack_gc_saved_peers(const GC_Chat *_Nonnull chat, uint8_t *_Nonnull data, uint16_t length, uint16_t *_Nullable processed);
+int pack_gc_saved_peers(const GC_Chat *_Nonnull chat, const Logger *_Nonnull log,
+                        uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length,
+                        uint16_t *_Nullable processed);
 
-/** @brief Compares the supplied values with our own state and returns the appropriate
- * sync flags for a sync request.
- */
-uint16_t gc_make_sync_flags(const GC_Chat *_Nonnull chat, const GC_Connection *_Nonnull gconn, uint16_t peers_checksum, uint16_t peer_count, uint32_t sstate_version, uint32_t screds_version,
-                            uint16_t roles_checksum, uint32_t topic_version, uint16_t topic_checksum);
+uint16_t gc_make_sync_flags(const GC_Chat *_Nonnull chat, const GC_Connection *_Nonnull gconn,
+                            uint16_t peers_checksum, uint16_t peer_count, uint32_t sstate_version,
+                            uint32_t screds_version, uint16_t roles_checksum,
+                            uint32_t topic_version, uint16_t topic_checksum);
 
-/** @brief Records that we asked `gconn` for a state sync after it sent us `roles_checksum`. */
 void gc_state_sync_requested(GC_Connection *_Nonnull gconn, uint16_t roles_checksum);
-
-/** @brief Records that `gconn` answered our last state sync request. */
 void gc_state_sync_answered(GC_Connection *_Nonnull gconn);
 
 #ifdef __cplusplus

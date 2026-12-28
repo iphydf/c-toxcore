@@ -6,6 +6,7 @@
 
 #include "tox_av.h"
 
+#include "../toxcore/attributes.h"
 #include "../toxcore/mem.h"
 #include "../toxcore/mono_time.h"
 
@@ -24,8 +25,9 @@ typedef enum Tox_Err_Av_New_Testing {
  *
  * @param current_time The monotonic clock, or NULL for the system's.
  */
-Tox_Av *_Nullable tox_av_new_testing(const Memory *_Nullable mem, mono_time_current_time_cb *_Nullable current_time,
-                                     void *_Nullable current_time_user_data, Tox_Err_Av_New_Testing *_Nullable error);
+Tox_Av *TOX_OWNED _Nullable tox_av_new_testing(
+    const Memory *TOX_STATIC _Nullable mem, mono_time_current_time_cb *_Nullable current_time,
+    Tox_Err_Av_New_Testing *_Nullable error);
 
 #ifdef __cplusplus
 } /* extern "C" */

@@ -83,583 +83,134 @@ static_assert(TOX_MAX_CUSTOM_PACKET_LENGTH == MAX_GC_CUSTOM_LOSSLESS_PACKET_SIZE
 static_assert(TOX_MAX_CUSTOM_PACKET_LENGTH == MAX_CRYPTO_DATA_SIZE,
               "TOX_MAX_CUSTOM_PACKET_LENGTH is assumed to be equal to MAX_CRYPTO_DATA_SIZE");
 
-static logger_cb tox_log_handler;
-static void tox_log_handler(void *context, Logger_Level level, const char *file, uint32_t line, const char *func,
-                            const char *message, void *userdata)
-{
-    Tox *tox = (Tox *)context;
-
-    if (tox != nullptr && tox->log_callback != nullptr) {
-        tox->log_callback(tox, (Tox_Log_Level)level, file, line, func, message, userdata);
-    }
-}
-
-/*
- * Record the key for each number in an event. Numbers are reused after a
- * delete, but keys stay the same, which lets clients tell which friend or peer
- * an old event was about. If we can't read a key, it's all zeros.
- */
-
-static void event_friend_public_key(const Messenger *_Nonnull m, uint32_t friend_number,
-                                    uint8_t public_key[_Nonnull TOX_PUBLIC_KEY_SIZE])
-{
-    if (get_real_pk(m, m_friend_number(friend_number), public_key) == -1) {
-        memzero(public_key, TOX_PUBLIC_KEY_SIZE);
-    }
-}
-
-static uint64_t event_file_serial(const Messenger *_Nonnull m, uint32_t friend_number, uint32_t file_number)
-{
-    uint64_t serial = 0;
-
-    if (file_get_serial(m, m_friend_number(friend_number), file_number, &serial) != 0) {
-        return 0;
-    }
-
-    return serial;
-}
-
-static void event_conference_id(const Messenger *_Nonnull m, uint32_t conference_number,
-                                uint8_t id[_Nonnull TOX_CONFERENCE_ID_SIZE])
-{
-    if (!conference_get_id(m->conferences_object, conference_number, id)) {
-        memzero(id, TOX_CONFERENCE_ID_SIZE);
-    }
-}
-
-static void event_conference_peer_public_key(const Messenger *_Nonnull m, uint32_t conference_number,
-        uint32_t peer_number, uint8_t public_key[_Nonnull TOX_PUBLIC_KEY_SIZE])
-{
-    if (group_peer_pubkey(m->conferences_object, conference_number, peer_number, public_key, false) != 0) {
-        memzero(public_key, TOX_PUBLIC_KEY_SIZE);
-    }
-}
-
-static void event_group_chat_id(const Messenger *_Nonnull m, uint32_t group_number,
-                                uint8_t chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE])
-{
-    const GC_Chat *chat = gc_get_group(m->group_handler, gc_group_number(group_number));
-
-    if (chat == nullptr) {
-        memzero(chat_id, TOX_GROUP_CHAT_ID_SIZE);
-        return;
-    }
-
-    gc_get_chat_id(chat, chat_id);
-}
-
-static void event_group_peer_public_key(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id peer_id,
-                                        uint8_t public_key[_Nonnull TOX_PUBLIC_KEY_SIZE])
-{
-    const GC_Chat *chat = gc_get_group(m->group_handler, gc_group_number(group_number));
-
-    if (chat == nullptr || gc_get_peer_public_key_by_peer_id(chat, peer_id, public_key) == -1) {
-        memzero(public_key, TOX_PUBLIC_KEY_SIZE);
-    }
-}
-
-static m_self_connection_status_cb tox_self_connection_status_handler;
-static void tox_self_connection_status_handler(Messenger *m, Onion_Connection_Status connection_status, void *user_data)
-{
-    tox_events_handle_self_connection_status((Tox_Connection)connection_status, m->events_state);
-}
-
-static m_friend_name_cb tox_friend_name_handler;
-static void tox_friend_name_handler(Messenger *m, uint32_t friend_number, const uint8_t *name, size_t length,
-                                    void *user_data)
-{
-    uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE];
-    event_friend_public_key(m, friend_number, friend_public_key);
-    tox_events_handle_friend_name(friend_number, friend_public_key, name, length, m->events_state);
-}
-
-static m_friend_status_message_cb tox_friend_status_message_handler;
-static void tox_friend_status_message_handler(Messenger *m, uint32_t friend_number, const uint8_t *message,
-        size_t length, void *user_data)
-{
-    uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE];
-    event_friend_public_key(m, friend_number, friend_public_key);
-    tox_events_handle_friend_status_message(friend_number, friend_public_key, message, length, m->events_state);
-}
-
-static m_friend_status_cb tox_friend_status_handler;
-static void tox_friend_status_handler(Messenger *m, uint32_t friend_number, unsigned int status, void *user_data)
-{
-    uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE];
-    event_friend_public_key(m, friend_number, friend_public_key);
-    tox_events_handle_friend_status(friend_number, friend_public_key, (Tox_User_Status)status, m->events_state);
-}
-
-static m_friend_connection_status_cb tox_friend_connection_status_handler;
-static void tox_friend_connection_status_handler(Messenger *m, uint32_t friend_number, Connection_Status connection_status,
-        void *user_data)
-{
-    uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE];
-    event_friend_public_key(m, friend_number, friend_public_key);
-    tox_events_handle_friend_connection_status(friend_number, friend_public_key, (Tox_Connection)connection_status,
-            m->events_state);
-}
-
-static m_friend_typing_cb tox_friend_typing_handler;
-static void tox_friend_typing_handler(Messenger *m, uint32_t friend_number, bool is_typing, void *user_data)
-{
-    uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE];
-    event_friend_public_key(m, friend_number, friend_public_key);
-    tox_events_handle_friend_typing(friend_number, friend_public_key, is_typing, m->events_state);
-}
-
-static m_friend_read_receipt_cb tox_friend_read_receipt_handler;
-static void tox_friend_read_receipt_handler(Messenger *m, uint32_t friend_number, uint32_t message_id, void *user_data)
-{
-    uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE];
-    event_friend_public_key(m, friend_number, friend_public_key);
-    tox_events_handle_friend_read_receipt(friend_number, friend_public_key, message_id, m->events_state);
-}
-
-static m_friend_request_cb tox_friend_request_handler;
-static void tox_friend_request_handler(Messenger *m, const Tox_Public_Key public_key, const uint8_t *message, size_t length,
-                                       void *user_data)
-{
-    tox_events_handle_friend_request(public_key, message, length, m->events_state);
-}
-
-static m_friend_message_cb tox_friend_message_handler;
-static void tox_friend_message_handler(Messenger *m, uint32_t friend_number, unsigned int message_type,
-                                       const uint8_t *message, size_t length, void *user_data)
-{
-    uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE];
-    event_friend_public_key(m, friend_number, friend_public_key);
-    tox_events_handle_friend_message(friend_number, friend_public_key, (Tox_Message_Type)message_type, message, length,
-                                     m->events_state);
-}
-
-static m_file_recv_control_cb tox_file_recv_control_handler;
-static void tox_file_recv_control_handler(Messenger *m, uint32_t friend_number, uint32_t file_number,
-        unsigned int control, void *user_data)
-{
-    uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE];
-    event_friend_public_key(m, friend_number, friend_public_key);
-    const uint64_t file_serial = event_file_serial(m, friend_number, file_number);
-    tox_events_handle_file_recv_control(friend_number, friend_public_key, file_number, file_serial,
-                                        (Tox_File_Control)control, m->events_state);
-}
-
-static m_file_chunk_request_cb tox_file_chunk_request_handler;
-static void tox_file_chunk_request_handler(Messenger *m, uint32_t friend_number, uint32_t file_number,
-        uint64_t position, size_t length, void *user_data)
-{
-    uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE];
-    event_friend_public_key(m, friend_number, friend_public_key);
-    const uint64_t file_serial = event_file_serial(m, friend_number, file_number);
-    tox_events_handle_file_chunk_request(friend_number, friend_public_key, file_number, file_serial, position, length,
-                                         m->events_state);
-}
-
-static m_file_recv_cb tox_file_recv_handler;
-static void tox_file_recv_handler(Messenger *m, uint32_t friend_number, uint32_t file_number, uint32_t kind,
-                                  uint64_t file_size, const uint8_t *filename, size_t filename_length, void *user_data)
-{
-    uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE];
-    event_friend_public_key(m, friend_number, friend_public_key);
-    const uint64_t file_serial = event_file_serial(m, friend_number, file_number);
-    tox_events_handle_file_recv(friend_number, friend_public_key, file_number, file_serial, kind, file_size, filename,
-                                filename_length, m->events_state);
-}
-
-static m_file_recv_chunk_cb tox_file_recv_chunk_handler;
-static void tox_file_recv_chunk_handler(Messenger *m, uint32_t friend_number, uint32_t file_number, uint64_t position,
-                                        const uint8_t *data, size_t length, void *user_data)
-{
-    uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE];
-    event_friend_public_key(m, friend_number, friend_public_key);
-    const uint64_t file_serial = event_file_serial(m, friend_number, file_number);
-    tox_events_handle_file_recv_chunk(friend_number, friend_public_key, file_number, file_serial, position, data, length,
-                                      m->events_state);
-}
-
-static g_conference_invite_cb tox_conference_invite_handler;
-static void tox_conference_invite_handler(Messenger *m, uint32_t friend_number, int type, const uint8_t *cookie,
-        size_t length, void *user_data)
-{
-    uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE];
-    event_friend_public_key(m, friend_number, friend_public_key);
-    tox_events_handle_conference_invite(friend_number, friend_public_key, (Tox_Conference_Type)type, cookie, length,
-                                        m->events_state);
-}
-
-static g_conference_connected_cb tox_conference_connected_handler;
-static void tox_conference_connected_handler(Messenger *m, uint32_t conference_number, void *user_data)
-{
-    uint8_t conference_id[TOX_CONFERENCE_ID_SIZE];
-    event_conference_id(m, conference_number, conference_id);
-    tox_events_handle_conference_connected(conference_number, conference_id, m->events_state);
-}
-
-static g_conference_message_cb tox_conference_message_handler;
-static void tox_conference_message_handler(Messenger *m, uint32_t conference_number, uint32_t peer_number, int type,
-        const uint8_t *message, size_t length, void *user_data)
-{
-    uint8_t conference_id[TOX_CONFERENCE_ID_SIZE];
-    event_conference_id(m, conference_number, conference_id);
-    uint8_t peer_public_key[TOX_PUBLIC_KEY_SIZE];
-    event_conference_peer_public_key(m, conference_number, peer_number, peer_public_key);
-    tox_events_handle_conference_message(conference_number, conference_id, peer_number, peer_public_key,
-                                         (Tox_Message_Type)type, message, length, m->events_state);
-}
-
-static title_cb tox_conference_title_handler;
-static void tox_conference_title_handler(Messenger *m, uint32_t conference_number, uint32_t peer_number,
-        const uint8_t *title, size_t length, void *user_data)
-{
-    uint8_t conference_id[TOX_CONFERENCE_ID_SIZE];
-    event_conference_id(m, conference_number, conference_id);
-    uint8_t peer_public_key[TOX_PUBLIC_KEY_SIZE];
-    event_conference_peer_public_key(m, conference_number, peer_number, peer_public_key);
-    tox_events_handle_conference_title(conference_number, conference_id, peer_number, peer_public_key, title, length,
-                                       m->events_state);
-}
-
-static peer_name_cb tox_conference_peer_name_handler;
-static void tox_conference_peer_name_handler(Messenger *m, uint32_t conference_number, uint32_t peer_number,
-        const uint8_t *name, size_t length, void *user_data)
-{
-    uint8_t conference_id[TOX_CONFERENCE_ID_SIZE];
-    event_conference_id(m, conference_number, conference_id);
-    uint8_t peer_public_key[TOX_PUBLIC_KEY_SIZE];
-    event_conference_peer_public_key(m, conference_number, peer_number, peer_public_key);
-    tox_events_handle_conference_peer_name(conference_number, conference_id, peer_number, peer_public_key, name, length,
-                                           m->events_state);
-}
-
-static peer_list_changed_cb tox_conference_peer_list_changed_handler;
-static void tox_conference_peer_list_changed_handler(Messenger *m, uint32_t conference_number, void *user_data)
-{
-    uint8_t conference_id[TOX_CONFERENCE_ID_SIZE];
-    event_conference_id(m, conference_number, conference_id);
-    tox_events_handle_conference_peer_list_changed(conference_number, conference_id, m->events_state);
-}
-
-static dht_nodes_response_cb tox_dht_nodes_response_handler;
-static void tox_dht_nodes_response_handler(void *object, const DHT *dht, const Node_format *node, void *user_data)
-{
-    Tox *tox = (Tox *)object;
-
-    if (tox == nullptr) {
-        return;
-    }
-
-    Ip_Ntoa ip_str;
-    net_ip_ntoa(&node->ip_port.ip, &ip_str);
-
-    tox_events_handle_dht_nodes_response(node->public_key, ip_str.buf, ip_str.length,
-                                         net_ntohs(node->ip_port.port), &tox->events_state);
-}
-
-static m_friend_lossy_packet_cb tox_friend_lossy_packet_handler;
-static void tox_friend_lossy_packet_handler(Messenger *m, uint32_t friend_number, uint8_t packet_id,
-        const uint8_t *data, size_t length, void *user_data)
-{
-    uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE];
-    event_friend_public_key(m, friend_number, friend_public_key);
-    tox_events_handle_friend_lossy_packet(friend_number, friend_public_key, data, length, m->events_state);
-}
-
-static m_friend_lossless_packet_cb tox_friend_lossless_packet_handler;
-static void tox_friend_lossless_packet_handler(Messenger *m, uint32_t friend_number, uint8_t packet_id,
-        const uint8_t *data, size_t length, void *user_data)
-{
-    uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE];
-    event_friend_public_key(m, friend_number, friend_public_key);
-    tox_events_handle_friend_lossless_packet(friend_number, friend_public_key, data, length, m->events_state);
-}
-
-static void tox_group_peer_name_handler(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id peer_id,
-                                        const uint8_t *_Nonnull name, size_t length, void *_Nullable user_data)
-{
-    uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE];
-    event_group_chat_id(m, group_number, group_chat_id);
-    uint8_t peer_public_key[TOX_PUBLIC_KEY_SIZE];
-    event_group_peer_public_key(m, group_number, peer_id, peer_public_key);
-    tox_events_handle_group_peer_name(group_number, group_chat_id, gc_peer_id_to_int(peer_id), peer_public_key, name,
-                                      length, m->events_state);
-}
-
-static void tox_group_peer_status_handler(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id peer_id,
-        unsigned int status, void *_Nullable user_data)
-{
-    uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE];
-    event_group_chat_id(m, group_number, group_chat_id);
-    uint8_t peer_public_key[TOX_PUBLIC_KEY_SIZE];
-    event_group_peer_public_key(m, group_number, peer_id, peer_public_key);
-    tox_events_handle_group_peer_status(group_number, group_chat_id, gc_peer_id_to_int(peer_id), peer_public_key,
-                                        (Tox_User_Status)status, m->events_state);
-}
-
-static void tox_group_topic_handler(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id peer_id, const uint8_t *_Nonnull topic,
-                                    size_t length, void *_Nullable user_data)
-{
-    uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE];
-    event_group_chat_id(m, group_number, group_chat_id);
-    uint8_t peer_public_key[TOX_PUBLIC_KEY_SIZE];
-    event_group_peer_public_key(m, group_number, peer_id, peer_public_key);
-    tox_events_handle_group_topic(group_number, group_chat_id, gc_peer_id_to_int(peer_id), peer_public_key, topic,
-                                  length, m->events_state);
-}
-
-static void tox_group_topic_lock_handler(const Messenger *_Nonnull m, uint32_t group_number, unsigned int topic_lock,
-        void *_Nullable user_data)
-{
-    uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE];
-    event_group_chat_id(m, group_number, group_chat_id);
-    tox_events_handle_group_topic_lock(group_number, group_chat_id, (Tox_Group_Topic_Lock)topic_lock, m->events_state);
-}
-
-static void tox_group_voice_state_handler(const Messenger *_Nonnull m, uint32_t group_number, unsigned int voice_state,
-        void *_Nullable user_data)
-{
-    uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE];
-    event_group_chat_id(m, group_number, group_chat_id);
-    tox_events_handle_group_voice_state(group_number, group_chat_id, (Tox_Group_Voice_State)voice_state,
-                                        m->events_state);
-}
-
-static void tox_group_peer_limit_handler(const Messenger *_Nonnull m, uint32_t group_number, uint32_t peer_limit,
-        void *_Nullable user_data)
-{
-    uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE];
-    event_group_chat_id(m, group_number, group_chat_id);
-    tox_events_handle_group_peer_limit(group_number, group_chat_id, peer_limit, m->events_state);
-}
-
-static void tox_group_privacy_state_handler(const Messenger *_Nonnull m, uint32_t group_number, unsigned int privacy_state,
-        void *_Nullable user_data)
-{
-    uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE];
-    event_group_chat_id(m, group_number, group_chat_id);
-    tox_events_handle_group_privacy_state(group_number, group_chat_id, (Tox_Group_Privacy_State)privacy_state,
-                                          m->events_state);
-}
-
-static void tox_group_password_handler(const Messenger *_Nonnull m, uint32_t group_number, const uint8_t *_Nullable password,
-                                       size_t length, void *_Nullable user_data)
-{
-    uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE];
-    event_group_chat_id(m, group_number, group_chat_id);
-    tox_events_handle_group_password(group_number, group_chat_id, password, length, m->events_state);
-}
-
-static void tox_group_message_handler(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id peer_id, unsigned int type,
-                                      const uint8_t *_Nonnull message, size_t length, Tox_Group_Message_Id message_id, void *_Nullable user_data)
-{
-    uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE];
-    event_group_chat_id(m, group_number, group_chat_id);
-    uint8_t peer_public_key[TOX_PUBLIC_KEY_SIZE];
-    event_group_peer_public_key(m, group_number, peer_id, peer_public_key);
-    tox_events_handle_group_message(group_number, group_chat_id, gc_peer_id_to_int(peer_id), peer_public_key,
-                                    (Tox_Message_Type)type, message, length, message_id, m->events_state);
-}
-
-static void tox_group_private_message_handler(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id peer_id,
-        unsigned int type, const uint8_t *_Nonnull message, size_t length, Tox_Group_Message_Id message_id, void *_Nullable user_data)
-{
-    uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE];
-    event_group_chat_id(m, group_number, group_chat_id);
-    uint8_t peer_public_key[TOX_PUBLIC_KEY_SIZE];
-    event_group_peer_public_key(m, group_number, peer_id, peer_public_key);
-    tox_events_handle_group_private_message(group_number, group_chat_id, gc_peer_id_to_int(peer_id), peer_public_key,
-                                            (Tox_Message_Type)type, message, length, message_id, m->events_state);
-}
-
-static void tox_group_custom_packet_handler(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id peer_id,
-        const uint8_t *_Nonnull data, size_t length, void *_Nullable user_data)
-{
-    uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE];
-    event_group_chat_id(m, group_number, group_chat_id);
-    uint8_t peer_public_key[TOX_PUBLIC_KEY_SIZE];
-    event_group_peer_public_key(m, group_number, peer_id, peer_public_key);
-    tox_events_handle_group_custom_packet(group_number, group_chat_id, gc_peer_id_to_int(peer_id), peer_public_key,
-                                          data, length, m->events_state);
-}
-
-static void tox_group_custom_private_packet_handler(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id peer_id,
-        const uint8_t *_Nonnull data, size_t length, void *_Nullable user_data)
-{
-    uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE];
-    event_group_chat_id(m, group_number, group_chat_id);
-    uint8_t peer_public_key[TOX_PUBLIC_KEY_SIZE];
-    event_group_peer_public_key(m, group_number, peer_id, peer_public_key);
-    tox_events_handle_group_custom_private_packet(group_number, group_chat_id, gc_peer_id_to_int(peer_id),
-            peer_public_key, data, length, m->events_state);
-}
-
-static void tox_group_invite_handler(const Messenger *_Nonnull m, uint32_t friend_number, const uint8_t *_Nonnull invite_data,
-                                     size_t length, const uint8_t *_Nonnull group_name, size_t group_name_length, void *_Nullable user_data)
-{
-    uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE];
-    event_friend_public_key(m, friend_number, friend_public_key);
-    tox_events_handle_group_invite(friend_number, friend_public_key, invite_data, length, group_name, group_name_length,
-                                   m->events_state);
-}
-
-static void tox_group_peer_join_handler(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id peer_id, void *_Nullable user_data)
-{
-    uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE];
-    event_group_chat_id(m, group_number, group_chat_id);
-    uint8_t peer_public_key[TOX_PUBLIC_KEY_SIZE];
-    event_group_peer_public_key(m, group_number, peer_id, peer_public_key);
-    tox_events_handle_group_peer_join(group_number, group_chat_id, gc_peer_id_to_int(peer_id), peer_public_key,
-                                      m->events_state);
-}
-
-static void tox_group_peer_exit_handler(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id peer_id,
-                                        const uint8_t public_key[_Nonnull ENC_PUBLIC_KEY_SIZE], unsigned int exit_type,
-                                        const uint8_t *_Nonnull name, size_t name_length,
-                                        const uint8_t *_Nullable part_message, size_t length, void *_Nullable user_data)
-{
-    uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE];
-    event_group_chat_id(m, group_number, group_chat_id);
-    tox_events_handle_group_peer_exit(group_number, group_chat_id, gc_peer_id_to_int(peer_id), public_key,
-                                      (Tox_Group_Exit_Type)exit_type, name, name_length, part_message, length,
-                                      m->events_state);
-}
-
-static void tox_group_self_join_handler(const Messenger *_Nonnull m, uint32_t group_number, void *_Nullable user_data)
-{
-    uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE];
-    event_group_chat_id(m, group_number, group_chat_id);
-    tox_events_handle_group_self_join(group_number, group_chat_id, m->events_state);
-}
-
-static void tox_group_join_fail_handler(const Messenger *_Nonnull m, uint32_t group_number, unsigned int fail_type,
-                                        void *_Nullable user_data)
-{
-    uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE];
-    event_group_chat_id(m, group_number, group_chat_id);
-    tox_events_handle_group_join_fail(group_number, group_chat_id, (Tox_Group_Join_Fail)fail_type, m->events_state);
-}
-
-static void tox_group_moderation_handler(const Messenger *_Nonnull m, uint32_t group_number, GC_Peer_Id source_peer_number,
-        GC_Peer_Id target_peer_number, unsigned int mod_type, void *_Nullable user_data)
-{
-    uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE];
-    event_group_chat_id(m, group_number, group_chat_id);
-    uint8_t source_peer_public_key[TOX_PUBLIC_KEY_SIZE];
-    event_group_peer_public_key(m, group_number, source_peer_number, source_peer_public_key);
-    uint8_t target_peer_public_key[TOX_PUBLIC_KEY_SIZE];
-    event_group_peer_public_key(m, group_number, target_peer_number, target_peer_public_key);
-    tox_events_handle_group_moderation(group_number, group_chat_id, gc_peer_id_to_int(source_peer_number),
-                                       source_peer_public_key, gc_peer_id_to_int(target_peer_number),
-                                       target_peer_public_key, (Tox_Group_Mod_Event)mod_type, m->events_state);
-}
-
 bool tox_version_is_compatible(uint32_t major, uint32_t minor, uint32_t patch)
 {
     return TOX_VERSION_IS_API_COMPATIBLE(major, minor, patch);
 }
 
-static State_Load_Status state_load_callback(void *_Nonnull outer, const uint8_t *_Nonnull data, uint32_t length, uint16_t type)
-{
-    const Tox *tox = (const Tox *)outer;
-    State_Load_Status status = STATE_LOAD_STATUS_CONTINUE;
-
-    if (messenger_load_state_section(tox->m, data, length, type, &status)
-            || conferences_load_state_section(tox->m->conferences_object, data, length, type, &status)) {
-        return status;
-    }
-
-    if (type == STATE_TYPE_END) {
-        if (length != 0) {
-            return STATE_LOAD_STATUS_ERROR;
-        }
-
-        return STATE_LOAD_STATUS_END;
-    }
-
-    LOGGER_ERROR(tox->m->log, "Load state: contains unrecognized part (len %u, type %u)",
-                 length, type);
-
-    return STATE_LOAD_STATUS_CONTINUE;
-}
-
 /** Load tox from data of size length. */
-static int tox_load(Tox *_Nonnull tox, const uint8_t *_Nonnull data, uint32_t length)
+static int tox_load(Tox *_Nonnull tox, const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint32_t length)
 {
-    uint32_t data32[2];
-    const uint32_t cookie_len = sizeof(data32);
+    uint32_t data32[2] = {0};
+    const uint32_t cookie_len = (uint32_t)sizeof(data32);
 
-    if (length < cookie_len) {
+    if (length < cookie_len || tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr || tox->ev == nullptr) {
         return -1;
     }
 
-    memcpy(data32, data, sizeof(uint32_t));
-    lendian_bytes_to_host32(data32 + 1, data + sizeof(uint32_t));
+    memcpy(&data32[0], data, sizeof(uint32_t));
+    lendian_bytes_to_host32(&data32[1], data + sizeof(uint32_t));
 
     if (data32[0] != 0 || data32[1] != STATE_COOKIE_GLOBAL) {
         return -1;
     }
 
-    return state_load(tox->m->log, state_load_callback, tox, data + cookie_len,
-                      length - cookie_len, STATE_COOKIE_TYPE);
-}
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    uint32_t pos = cookie_len;
+    State_Section_Span span = {0};
+    bool failed = false;
 
-static Tox *_Nullable tox_new_system(const struct Tox_Options *_Nullable options, Tox_Err_New *_Nullable error,
-                                     const Memory *_Nonnull mem, const Memory *_Nonnull secure_mem, const Random *_Nonnull rng, const Network *_Nonnull ns,
-                                     tox_mono_time_cb *_Nullable mono_time_callback, void *_Nullable mono_time_user_data,
-                                     const Ev_Backend *_Nullable ev_backend)
-{
-    struct Tox_Options *default_options = nullptr;
-    const struct Tox_Options *opts = options;
-
-    if (opts == nullptr) {
-        default_options = tox_options_new(nullptr);
-
-        if (default_options == nullptr) {
-            SET_ERROR_PARAMETER(error, TOX_ERR_NEW_MALLOC);
-            return nullptr;
+    while (state_reader_next(tox->log, data, length, STATE_COOKIE_TYPE, &pos, &span, &failed)) {
+        if (span.offset > length || span.length > length - span.offset) {
+            return -1;
         }
 
-        opts = default_options;
+        State_Load_Status status = STATE_LOAD_STATUS_CONTINUE;
+
+        if (!messenger_load_state_section(tox->m, &env, tox->ev, &tox->events_state,
+                                          data + span.offset, span.length, span.type, &status)) {
+            LOGGER_ERROR(tox->log, "Load state: contains unrecognized part (len %u, type %u)",
+                         span.length, span.type);
+            continue;
+        }
+
+        if (status == STATE_LOAD_STATUS_ERROR) {
+            return -1;
+        }
+
+        if (status == STATE_LOAD_STATUS_END) {
+            return 0;
+        }
     }
 
-    Messenger_Options m_options = {nullptr};
+    return failed ? -1 : 0;
+}
+
+static void tox_destroy_partial(Tox *TOX_OWNED _Nonnull tox, bool locked)
+{
+    Messenger *TOX_OWNED _Nullable m = TOX_TAKE(tox->m);
+    Ev *TOX_OWNED _Nullable ev = TOX_TAKE(tox->ev);
+    Logger *TOX_OWNED _Nullable log = TOX_TAKE(tox->log);
+    Mono_Time *TOX_OWNED _Nullable mono_time = TOX_TAKE(tox->mono_time);
+    Tox_Events *TOX_OWNED _Nullable events = TOX_TAKE(tox->events_state.events);
+    Tox_Mutex *TOX_OWNED _Nullable mutex = TOX_TAKE(tox->mutex);
+    const Memory *TOX_STATIC mem = tox->mem;
+
+    if (log != nullptr && mono_time != nullptr) {
+        const Messenger_Env env = { log, mono_time };
+        kill_messenger(m, &env, ev);
+    } else {
+        kill_messenger(m, nullptr, ev);
+    }
+
+    tox_events_free(events);
+    ev_kill(ev);
+    logger_kill(log);
+    mono_time_free(mem, mono_time);
+
+    if (mutex != nullptr) {
+        if (locked) {
+            pthread_mutex_unlock(&mutex->lock);
+        }
+
+        pthread_mutex_destroy(&mutex->lock);
+        free(mutex);
+    }
+
+    free(tox);
+}
+
+static Tox *TOX_OWNED _Nullable tox_new_system_with_options(
+    const struct Tox_Options *_Nonnull opts, Tox_Err_New *_Nullable error,
+    const Memory *TOX_STATIC _Nonnull mem, const Memory *TOX_STATIC _Nonnull secure_mem,
+    const Random *TOX_STATIC _Nonnull rng, const Network *TOX_STATIC _Nonnull ns,
+    tox_mono_time_cb *_Nullable mono_time_callback, const Ev_Funcs *TOX_STATIC _Nullable ev_funcs)
+{
+    Messenger_Options m_options = {false};
 
     m_options.dns_enabled = !tox_options_get_experimental_disable_dns(opts);
 
-    const uint8_t *savedata_sk = nullptr;
-    const uint8_t *savedata_tox = nullptr;
-    size_t savedata_tox_length = 0;
+    const Tox_Savedata_View savedata = tox_options_get_savedata(opts);
+    const Tox_Options_Savedata_Type savedata_type = tox_options_get_savedata_type(opts);
+    bool has_savedata_sk = false;
+    bool has_savedata_tox = false;
 
-    if (tox_options_get_savedata_type(opts) != TOX_OPTIONS_SAVEDATA_TYPE_NONE) {
-        if (tox_options_get_savedata_data(opts) == nullptr || tox_options_get_savedata_length(opts) == 0) {
+    if (savedata_type != TOX_OPTIONS_SAVEDATA_TYPE_NONE) {
+        if (savedata.data == nullptr || savedata.length == 0) {
             SET_ERROR_PARAMETER(error, TOX_ERR_NEW_LOAD_BAD_FORMAT);
-            tox_options_free(default_options);
-            return nullptr;
-        }
-    }
-
-    if (tox_options_get_savedata_type(opts) == TOX_OPTIONS_SAVEDATA_TYPE_SECRET_KEY) {
-        if (tox_options_get_savedata_length(opts) != TOX_SECRET_KEY_SIZE) {
-            SET_ERROR_PARAMETER(error, TOX_ERR_NEW_LOAD_BAD_FORMAT);
-            tox_options_free(default_options);
             return nullptr;
         }
 
-        savedata_sk = tox_options_get_savedata_data(opts);
-    } else if (tox_options_get_savedata_type(opts) == TOX_OPTIONS_SAVEDATA_TYPE_TOX_SAVE) {
-        if (tox_options_get_savedata_length(opts) < TOX_ENC_SAVE_MAGIC_LENGTH) {
-            SET_ERROR_PARAMETER(error, TOX_ERR_NEW_LOAD_BAD_FORMAT);
-            tox_options_free(default_options);
-            return nullptr;
-        }
+        if (savedata_type == TOX_OPTIONS_SAVEDATA_TYPE_SECRET_KEY) {
+            if (savedata.length != TOX_SECRET_KEY_SIZE) {
+                SET_ERROR_PARAMETER(error, TOX_ERR_NEW_LOAD_BAD_FORMAT);
+                return nullptr;
+            }
 
-        if (memcmp(tox_options_get_savedata_data(opts), TOX_ENC_SAVE_MAGIC_NUMBER, TOX_ENC_SAVE_MAGIC_LENGTH) == 0) {
-            SET_ERROR_PARAMETER(error, TOX_ERR_NEW_LOAD_ENCRYPTED);
-            tox_options_free(default_options);
-            return nullptr;
-        }
+            has_savedata_sk = true;
+        } else if (savedata_type == TOX_OPTIONS_SAVEDATA_TYPE_TOX_SAVE) {
+            if (savedata.length < TOX_ENC_SAVE_MAGIC_LENGTH || savedata.length > UINT32_MAX) {
+                SET_ERROR_PARAMETER(error, TOX_ERR_NEW_LOAD_BAD_FORMAT);
+                return nullptr;
+            }
 
-        savedata_tox = tox_options_get_savedata_data(opts);
-        savedata_tox_length = tox_options_get_savedata_length(opts);
+            if (memcmp(savedata.data, TOX_ENC_SAVE_MAGIC_NUMBER, TOX_ENC_SAVE_MAGIC_LENGTH) == 0) {
+                SET_ERROR_PARAMETER(error, TOX_ERR_NEW_LOAD_ENCRYPTED);
+                return nullptr;
+            }
+
+            has_savedata_tox = true;
+        }
     }
 
     m_options.ipv6enabled = tox_options_get_ipv6_enabled(opts);
@@ -676,36 +227,16 @@ static Tox *_Nullable tox_new_system(const struct Tox_Options *_Nullable options
         m_options.local_discovery_enabled = false;
     }
 
-    Tox *tox = (Tox *)mem_alloc(mem, sizeof(Tox));
-
-    if (tox == nullptr) {
-        SET_ERROR_PARAMETER(error, TOX_ERR_NEW_MALLOC);
-        tox_options_free(default_options);
-        return nullptr;
-    }
-
-    tox->mem = mem;
-    tox->rng = rng;
-    tox->ns = ns;
-    const Tox_System sys = {mono_time_callback, mono_time_user_data, rng, ns, mem, secure_mem, ev_backend};
-    tox->sys = sys;
-
-    tox->log_callback = tox_options_get_log_callback(opts);
-
-    Logger *log = logger_new(mem);
+    Logger *TOX_OWNED _Nullable log = logger_new(mem);
 
     if (log == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_NEW_MALLOC);
-        mem_delete(mem, tox);
-        tox_options_free(default_options);
         return nullptr;
     }
 
-    tox->log = log;
-
-    m_options.log = tox->log;
-
-    logger_callback_log(tox->log, tox_log_handler, tox, tox_options_get_log_user_data(opts));
+    Tox_Options_Log_Callback log_cb = {nullptr};
+    tox_options_get_log_callback_out(opts, &log_cb);
+    logger_callback_log(log, log_cb.cb);
 
     const Tox_Handshake_Mode handshake_mode = tox_options_get_handshake_mode(opts);
 
@@ -726,7 +257,7 @@ static Tox *_Nullable tox_new_system(const struct Tox_Options *_Nullable options
         }
 
         default: {
-            LOGGER_WARNING(tox->log, "invalid handshake mode %u, using Noise and legacy", (unsigned int)handshake_mode);
+            LOGGER_WARNING(log, "invalid handshake mode %u, using Noise and legacy", (unsigned int)handshake_mode);
             m_options.handshake_mode = CRYPTO_HANDSHAKE_MODE_NOISE_BOTH;
             break;
         }
@@ -750,34 +281,30 @@ static Tox *_Nullable tox_new_system(const struct Tox_Options *_Nullable options
 
         default: {
             SET_ERROR_PARAMETER(error, TOX_ERR_NEW_PROXY_BAD_TYPE);
-            logger_kill(tox->log);
-            mem_delete(mem, tox);
-            tox_options_free(default_options);
+            logger_kill(log);
             return nullptr;
         }
     }
 
-    Ev *ev = ev_backend != nullptr
-             ? ev_new(mem, ev_backend->funcs, ev_backend->self)
-             : os_event_new(mem, tox->log);
+    Ev *TOX_OWNED _Nullable ev = nullptr;
+
+    if (ev_funcs != nullptr) {
+        ev = ev_new_custom(ev_funcs);
+    } else {
+        ev = os_event_new(mem, log);
+    }
 
     if (ev == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_NEW_MALLOC);
-        logger_kill(tox->log);
-        mem_delete(mem, tox);
-        tox_options_free(default_options);
+        logger_kill(log);
         return nullptr;
     }
-
-    tox->ev = ev;
 
     if (m_options.proxy_info.proxy_type != TCP_PROXY_NONE) {
         if (tox_options_get_proxy_port(opts) == 0) {
             SET_ERROR_PARAMETER(error, TOX_ERR_NEW_PROXY_BAD_PORT);
-            ev_kill(tox->ev);
-            logger_kill(tox->log);
-            mem_delete(mem, tox);
-            tox_options_free(default_options);
+            ev_kill(ev);
+            logger_kill(log);
             return nullptr;
         }
 
@@ -794,10 +321,8 @@ static Tox *_Nullable tox_new_system(const struct Tox_Options *_Nullable options
                 || !addr_resolve_or_parse_ip(ns, mem, proxy_host, &m_options.proxy_info.ip_port.ip, nullptr, dns_enabled)) {
             SET_ERROR_PARAMETER(error, TOX_ERR_NEW_PROXY_BAD_HOST);
             // TODO(irungentoo): TOX_ERR_NEW_PROXY_NOT_FOUND if domain.
-            ev_kill(tox->ev);
-            logger_kill(tox->log);
-            mem_delete(mem, tox);
-            tox_options_free(default_options);
+            ev_kill(ev);
+            logger_kill(log);
             return nullptr;
         }
 
@@ -807,45 +332,46 @@ static Tox *_Nullable tox_new_system(const struct Tox_Options *_Nullable options
         m_options.dns_enabled = false;
     }
 
-    Mono_Time *temp_mono_time = mono_time_new(mem, mono_time_callback, mono_time_user_data);
+    Mono_Time *TOX_OWNED _Nullable mono_time = mono_time_new(mem, mono_time_callback);
 
-    if (temp_mono_time == nullptr) {
+    if (mono_time == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_NEW_MALLOC);
-        ev_kill(tox->ev);
-        logger_kill(tox->log);
-        mem_delete(mem, tox);
-        tox_options_free(default_options);
+        ev_kill(ev);
+        logger_kill(log);
         return nullptr;
     }
-    tox->mono_time = temp_mono_time;
+
+    Tox_Mutex *TOX_OWNED _Nullable mutex = nullptr;
 
     if (tox_options_get_experimental_thread_safety(opts)) {
-        pthread_mutex_t *mutex = (pthread_mutex_t *)mem_alloc(mem, sizeof(pthread_mutex_t));
+        mutex = (Tox_Mutex *)calloc(1, sizeof(Tox_Mutex));
 
         if (mutex == nullptr) {
             SET_ERROR_PARAMETER(error, TOX_ERR_NEW_MALLOC);
-            mono_time_free(mem, tox->mono_time);
-            ev_kill(tox->ev);
-            logger_kill(tox->log);
-            mem_delete(mem, tox);
-            tox_options_free(default_options);
+            mono_time_free(mem, mono_time);
+            ev_kill(ev);
+            logger_kill(log);
             return nullptr;
         }
 
-        pthread_mutex_init(mutex, nullptr);
-
-        tox->mutex = mutex;
-    } else {
-        tox->mutex = nullptr;
+        if (pthread_mutex_init(&mutex->lock, nullptr) != 0) {
+            free(mutex);
+            SET_ERROR_PARAMETER(error, TOX_ERR_NEW_MALLOC);
+            mono_time_free(mem, mono_time);
+            ev_kill(ev);
+            logger_kill(log);
+            return nullptr;
+        }
     }
 
-    m_options.ev = tox->ev;
-    tox_lock(tox);
+    Messenger_Error m_error = MESSENGER_ERROR_NONE;
+    Messenger *TOX_OWNED _Nullable m = nullptr;
+    {
+        const Messenger_Env env = { log, mono_time };
+        m = new_messenger(&env, ev, mem, secure_mem, rng, ns, &m_options, &m_error);
+    }
 
-    Messenger_Error m_error;
-    Messenger *temp_m = new_messenger(tox->mono_time, mem, secure_mem, rng, ns, &m_options, &m_error);
-
-    if (temp_m == nullptr) {
+    if (m == nullptr) {
         switch (m_error) {
             case MESSENGER_ERROR_PORT:
             case MESSENGER_ERROR_TCP_SERVER: {
@@ -859,129 +385,129 @@ static Tox *_Nullable tox_new_system(const struct Tox_Options *_Nullable options
             }
         }
 
-        mono_time_free(mem, tox->mono_time);
-        tox_unlock(tox);
-
-        if (tox->mutex != nullptr) {
-            pthread_mutex_destroy(tox->mutex);
+        if (mutex != nullptr) {
+            pthread_mutex_destroy(&mutex->lock);
+            free(mutex);
         }
 
-        mem_delete(mem, tox->mutex);
-        ev_kill(tox->ev);
-        logger_kill(tox->log);
-        mem_delete(mem, tox);
-        tox_options_free(default_options);
+        mono_time_free(mem, mono_time);
+        ev_kill(ev);
+        logger_kill(log);
         return nullptr;
     }
-    tox->m = temp_m;
 
-    Group_Chats *const conferences = new_groupchats(tox->mono_time, mem, tox->m);
+    Group_Chats *TOX_OWNED _Nullable conferences = new_groupchats(mem);
 
     if (conferences == nullptr) {
-        kill_messenger(tox->m);
-
-        mono_time_free(mem, tox->mono_time);
-        tox_unlock(tox);
-
-        if (tox->mutex != nullptr) {
-            pthread_mutex_destroy(tox->mutex);
+        {
+            const Messenger_Env env = { log, mono_time };
+            kill_messenger(m, &env, ev);
         }
 
-        mem_delete(mem, tox->mutex);
-        ev_kill(tox->ev);
-        logger_kill(tox->log);
-        mem_delete(mem, tox);
+        if (mutex != nullptr) {
+            pthread_mutex_destroy(&mutex->lock);
+            free(mutex);
+        }
 
+        mono_time_free(mem, mono_time);
+        ev_kill(ev);
+        logger_kill(log);
         SET_ERROR_PARAMETER(error, TOX_ERR_NEW_MALLOC);
-        tox_options_free(default_options);
         return nullptr;
     }
 
-    tox->m->conferences_object = conferences;
-    tox->m->events_state = &tox->events_state;
+    {
+        const Messenger_Env env = { log, mono_time };
+        m_put_conferences(m, &env, conferences);
+    }
 
-    if (savedata_tox != nullptr
-            && tox_load(tox, savedata_tox, savedata_tox_length) == -1) {
-        kill_groupchats(tox->m->conferences_object);
-        kill_messenger(tox->m);
+    Tox *TOX_OWNED _Nullable tox = (Tox *)calloc(1, sizeof(Tox));
 
-        mono_time_free(mem, tox->mono_time);
-        tox_unlock(tox);
-
-        if (tox->mutex != nullptr) {
-            pthread_mutex_destroy(tox->mutex);
+    if (tox == nullptr) {
+        {
+            const Messenger_Env env = { log, mono_time };
+            kill_messenger(m, &env, ev);
         }
 
-        mem_delete(mem, tox->mutex);
-        ev_kill(tox->ev);
-        logger_kill(tox->log);
-        mem_delete(mem, tox);
+        if (mutex != nullptr) {
+            pthread_mutex_destroy(&mutex->lock);
+            free(mutex);
+        }
 
-        SET_ERROR_PARAMETER(error, TOX_ERR_NEW_LOAD_BAD_FORMAT);
-        tox_options_free(default_options);
+        mono_time_free(mem, mono_time);
+        ev_kill(ev);
+        logger_kill(log);
+        SET_ERROR_PARAMETER(error, TOX_ERR_NEW_MALLOC);
         return nullptr;
     }
 
-    if (savedata_sk != nullptr) {
-        load_secret_key(tox->m->net_crypto, savedata_sk);
+    tox->mem = mem;
+    tox->rng = rng;
+    tox->ns = ns;
+    tox->sys.mono_time_callback = mono_time_callback;
+    tox->sys.rng = rng;
+    tox->sys.ns = ns;
+    tox->sys.mem = mem;
+    tox->sys.secure_mem = secure_mem;
+    tox->sys.ev_funcs = ev_funcs;
+    tox->av_id = -1;
+    tox->log_callback = log_cb.cb;
+    tox->log = log;
+    tox->ev = ev;
+    tox->mono_time = mono_time;
+    tox->mutex = mutex;
+    tox->m = m;
+
+    tox_lock(tox);
+
+    if (has_savedata_tox && savedata.data != nullptr
+            && tox_load(tox, savedata.data, (uint32_t)savedata.length) == -1) {
+        tox_destroy_partial(tox, true);
+        SET_ERROR_PARAMETER(error, TOX_ERR_NEW_LOAD_BAD_FORMAT);
+        return nullptr;
     }
 
-    m_callback_namechange(tox->m, tox_friend_name_handler);
-    m_callback_core_connection(tox->m, tox_self_connection_status_handler);
-    m_callback_statusmessage(tox->m, tox_friend_status_message_handler);
-    m_callback_userstatus(tox->m, tox_friend_status_handler);
-    m_callback_connectionstatus(tox->m, tox_friend_connection_status_handler);
-    m_callback_typingchange(tox->m, tox_friend_typing_handler);
-    m_callback_read_receipt(tox->m, tox_friend_read_receipt_handler);
-    m_callback_friendrequest(tox->m, tox_friend_request_handler);
-    m_callback_friendmessage(tox->m, tox_friend_message_handler);
-    callback_file_control(tox->m, tox_file_recv_control_handler);
-    callback_file_reqchunk(tox->m, tox_file_chunk_request_handler);
-    callback_file_sendrequest(tox->m, tox_file_recv_handler);
-    callback_file_data(tox->m, tox_file_recv_chunk_handler);
-    dht_callback_nodes_response(tox->m->dht, tox_dht_nodes_response_handler, tox);
-    g_callback_group_invite(tox->m->conferences_object, tox_conference_invite_handler);
-    g_callback_group_connected(tox->m->conferences_object, tox_conference_connected_handler);
-    g_callback_group_message(tox->m->conferences_object, tox_conference_message_handler);
-    g_callback_group_title(tox->m->conferences_object, tox_conference_title_handler);
-    g_callback_peer_name(tox->m->conferences_object, tox_conference_peer_name_handler);
-    g_callback_peer_list_changed(tox->m->conferences_object, tox_conference_peer_list_changed_handler);
-    custom_lossy_packet_registerhandler(tox->m, tox_friend_lossy_packet_handler);
-    custom_lossless_packet_registerhandler(tox->m, tox_friend_lossless_packet_handler);
-
-    m_callback_group_invite(tox->m, tox_group_invite_handler);
-    gc_callback_message(tox->m, tox_group_message_handler);
-    gc_callback_private_message(tox->m, tox_group_private_message_handler);
-    gc_callback_custom_packet(tox->m, tox_group_custom_packet_handler);
-    gc_callback_custom_private_packet(tox->m, tox_group_custom_private_packet_handler);
-    gc_callback_moderation(tox->m, tox_group_moderation_handler);
-    gc_callback_nick_change(tox->m, tox_group_peer_name_handler);
-    gc_callback_status_change(tox->m, tox_group_peer_status_handler);
-    gc_callback_topic_change(tox->m, tox_group_topic_handler);
-    gc_callback_peer_limit(tox->m, tox_group_peer_limit_handler);
-    gc_callback_privacy_state(tox->m, tox_group_privacy_state_handler);
-    gc_callback_topic_lock(tox->m, tox_group_topic_lock_handler);
-    gc_callback_password(tox->m, tox_group_password_handler);
-    gc_callback_peer_join(tox->m, tox_group_peer_join_handler);
-    gc_callback_peer_exit(tox->m, tox_group_peer_exit_handler);
-    gc_callback_self_join(tox->m, tox_group_self_join_handler);
-    gc_callback_rejected(tox->m, tox_group_join_fail_handler);
-    gc_callback_voice_state(tox->m, tox_group_voice_state_handler);
+    if (has_savedata_sk && savedata.data != nullptr && savedata.length == TOX_SECRET_KEY_SIZE
+            && tox->m->net_crypto != nullptr) {
+        load_secret_key(tox->m->net_crypto, savedata.data);
+    }
 
     tox_unlock(tox);
 
     SET_ERROR_PARAMETER(error, TOX_ERR_NEW_OK);
+    return tox;
+}
 
+static Tox *TOX_OWNED _Nullable tox_new_system(
+    const struct Tox_Options *_Nullable options, Tox_Err_New *_Nullable error,
+    const Memory *TOX_STATIC _Nonnull mem, const Memory *TOX_STATIC _Nonnull secure_mem,
+    const Random *TOX_STATIC _Nonnull rng, const Network *TOX_STATIC _Nonnull ns,
+    tox_mono_time_cb *_Nullable mono_time_callback, const Ev_Funcs *TOX_STATIC _Nullable ev_funcs)
+{
+    if (options != nullptr) {
+        return tox_new_system_with_options(options, error, mem, secure_mem, rng, ns, mono_time_callback, ev_funcs);
+    }
+
+    struct Tox_Options *TOX_OWNED _Nullable default_options = tox_options_new(nullptr);
+
+    if (default_options == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_NEW_MALLOC);
+        return nullptr;
+    }
+
+    Tox *TOX_OWNED _Nullable tox = tox_new_system_with_options(
+        default_options, error, mem, secure_mem, rng, ns, mono_time_callback, ev_funcs);
     tox_options_free(default_options);
     return tox;
 }
 
-Tox *tox_new(const struct Tox_Options *options, Tox_Err_New *error)
+Tox *TOX_API_OWNED _Nullable tox_new(const struct Tox_Options *options, Tox_Err_New *error)
 {
-    const Tox_System sys = tox_default_system();
-    const Memory *const mem = sys.mem;
-    const Random *const rng = sys.rng;
-    const Network *const ns = sys.ns;
+    Tox_System sys = {0};
+    tox_default_system(&sys);
+    const Memory *TOX_STATIC mem = sys.mem;
+    const Random *TOX_STATIC rng = sys.rng;
+    const Network *TOX_STATIC ns = sys.ns;
 
     if (mem == nullptr || rng == nullptr || ns == nullptr) {
         // TODO(iphydf): Not quite right, but similar.
@@ -989,13 +515,12 @@ Tox *tox_new(const struct Tox_Options *options, Tox_Err_New *error)
         return nullptr;
     }
 
-    const Memory *const secure_mem = sys.secure_mem != nullptr ? sys.secure_mem : mem;
-    return tox_new_system(options, error, mem, secure_mem, rng, ns, sys.mono_time_callback, sys.mono_time_user_data,
-                          sys.ev_backend);
+    const Memory *TOX_STATIC secure_mem = sys.secure_mem != nullptr ? sys.secure_mem : mem;
+    return tox_new_system(options, error, mem, secure_mem, rng, ns, sys.mono_time_callback, sys.ev_funcs);
 }
 
-Tox *tox_new_testing(const Tox_Options *options, Tox_Err_New *error,
-                     const Tox_Options_Testing *testing, Tox_Err_New_Testing *testing_error)
+Tox *TOX_OWNED _Nullable tox_new_testing(const Tox_Options *options, Tox_Err_New *error,
+        const Tox_Options_Testing *testing, Tox_Err_New_Testing *testing_error)
 {
     if (testing == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_NEW_NULL);
@@ -1010,9 +535,9 @@ Tox *tox_new_testing(const Tox_Options *options, Tox_Err_New *error,
     }
 
     const Tox_System *sys = testing->operating_system;
-    const Memory *const mem = sys->mem;
-    const Random *const rng = sys->rng;
-    const Network *const ns = sys->ns;
+    const Memory *TOX_STATIC mem = sys->mem;
+    const Random *TOX_STATIC rng = sys->rng;
+    const Network *TOX_STATIC ns = sys->ns;
 
     if (mem == nullptr || rng == nullptr || ns == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_NEW_NULL);
@@ -1021,57 +546,42 @@ Tox *tox_new_testing(const Tox_Options *options, Tox_Err_New *error,
     }
 
     SET_ERROR_PARAMETER(testing_error, TOX_ERR_NEW_TESTING_OK);
-    const Memory *const secure_mem = sys->secure_mem != nullptr ? sys->secure_mem : mem;
-    return tox_new_system(options, error, mem, secure_mem, rng, ns, sys->mono_time_callback, sys->mono_time_user_data,
-                          sys->ev_backend);
+    const Memory *TOX_STATIC secure_mem = sys->secure_mem != nullptr ? sys->secure_mem : mem;
+    return tox_new_system(options, error, mem, secure_mem, rng, ns, sys->mono_time_callback, sys->ev_funcs);
 }
 
-void tox_kill(Tox *tox)
+void tox_kill(Tox *TOX_API_OWNED _Nullable tox)
 {
     if (tox == nullptr) {
         return;
     }
 
     tox_lock(tox);
-    LOGGER_ASSERT(tox->m->log, tox->toxav_object == nullptr, "Attempted to kill tox while toxav is still alive");
-    kill_groupchats(tox->m->conferences_object);
-    kill_messenger(tox->m);
-    ev_kill(tox->ev);
-    logger_kill(tox->log);
-    mono_time_free(tox->mem, tox->mono_time);
-    tox_unlock(tox);
-
-    if (tox->mutex != nullptr) {
-        pthread_mutex_destroy(tox->mutex);
-        mem_delete(tox->mem, tox->mutex);
-    }
-
-    mem_delete(tox->mem, tox);
-}
-
-/** How much a buffer can hold, as the internals count it: none hold more than UINT32_MAX bytes. */
-static uint32_t buffer_room(size_t size)
-{
-    return size > UINT32_MAX ? UINT32_MAX : (uint32_t)size;
+    LOGGER_ASSERT(tox->log, tox->av_id < 0, "Attempted to kill tox while toxav is still alive");
+    tox_destroy_partial(tox, true);
 }
 
 static uint32_t end_size(void)
 {
-    return 2 * sizeof(uint32_t);
+    return (uint32_t)STATE_SECTION_HEADER_SIZE;
 }
 
-static void end_save(uint8_t *_Nonnull data)
+static void end_save(uint8_t data[_Nonnull STATE_SECTION_HEADER_SIZE])
 {
     state_write_section_header(data, STATE_COOKIE_TYPE, 0, STATE_TYPE_END);
 }
 
 /** The global cookie: 4 zero bytes, then STATE_COOKIE_GLOBAL. */
-#define SAVEDATA_COOKIE_SIZE (2 * sizeof(uint32_t))
+#define SAVEDATA_COOKIE_SIZE (2U * sizeof(uint32_t))
 
 static uint32_t savedata_size(const Tox *_Nonnull tox)
 {
-    return SAVEDATA_COOKIE_SIZE
-           + messenger_size(tox->m)
+    if (tox->m == nullptr || tox->log == nullptr || tox->m->conferences_object == nullptr) {
+        return 0;
+    }
+
+    return (uint32_t)SAVEDATA_COOKIE_SIZE
+           + messenger_size(tox->m, tox->log)
            + conferences_size(tox->m->conferences_object)
            + end_size();
 }
@@ -1086,8 +596,12 @@ size_t tox_get_savedata_size(const Tox *tox)
 }
 
 /** Writes the savedata into data, which has length bytes of room. */
-static bool save_into(const Tox *_Nonnull tox, uint8_t *_Nonnull data, uint32_t length)
+static bool save_into(const Tox *_Nonnull tox, uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint32_t length)
 {
+    if (tox->m == nullptr || tox->log == nullptr || tox->m->conferences_object == nullptr) {
+        return false;
+    }
+
     const uint32_t size = savedata_size(tox);
 
     if (length < size || length < SAVEDATA_COOKIE_SIZE) {
@@ -1096,13 +610,19 @@ static bool save_into(const Tox *_Nonnull tox, uint8_t *_Nonnull data, uint32_t 
 
     memzero(data, size);
     host_to_lendian_bytes32(data + sizeof(uint32_t), STATE_COOKIE_GLOBAL);
-    uint32_t written = SAVEDATA_COOKIE_SIZE;
+    uint32_t written = (uint32_t)SAVEDATA_COOKIE_SIZE;
 
-    written += messenger_save(tox->m, data + written, length - written);
+    const uint32_t m_written = messenger_save(tox->m, tox->log, data + written, length - written);
+
+    if (m_written > length - written) {
+        return false;
+    }
+
+    written += m_written;
 
     const uint32_t conferences = conferences_save(tox->m->conferences_object, data + written, length - written);
 
-    if (conferences == 0 || length - written - conferences < end_size()) {
+    if (conferences == 0 || conferences > length - written || length - written - conferences < end_size()) {
         return false;
     }
 
@@ -1111,12 +631,14 @@ static bool save_into(const Tox *_Nonnull tox, uint8_t *_Nonnull data, uint32_t 
     return true;
 }
 
-bool tox_get_savedata(const Tox *tox, uint8_t *savedata, size_t savedata_size, Tox_Err_Get_Savedata *error)
+bool tox_get_savedata(const Tox *tox, uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(savedata_size) savedata,
+                      size_t savedata_size, Tox_Err_Get_Savedata *error)
 {
     assert(tox != nullptr);
 
     tox_lock(tox);
-    const bool saved = savedata != nullptr && save_into(tox, savedata, buffer_room(savedata_size));
+    const uint32_t room = savedata_size > UINT32_MAX ? UINT32_MAX : (uint32_t)savedata_size;
+    const bool saved = savedata != nullptr && save_into(tox, savedata, room);
     tox_unlock(tox);
 
     if (!saved) {
@@ -1128,9 +650,10 @@ bool tox_get_savedata(const Tox *tox, uint8_t *savedata, size_t savedata_size, T
     return true;
 }
 
-static int32_t resolve_bootstrap_node(Tox *_Nullable tox, const char *_Nullable host, uint16_t port,
+static int32_t resolve_bootstrap_node(const Tox *_Nonnull tox, const char *_Nullable host, uint16_t port,
                                       const Tox_Dht_Id _Nullable public_key,
-                                      IP_Port *_Nullable *_Nonnull root, Tox_Err_Bootstrap *_Nullable error)
+                                      IP_Port root[_Nonnull NET_MAX_ADDRINFO_RESULTS],
+                                      Tox_Err_Bootstrap *_Nullable error)
 {
     assert(tox != nullptr);
     assert(root != nullptr);
@@ -1145,42 +668,55 @@ static int32_t resolve_bootstrap_node(Tox *_Nullable tox, const char *_Nullable 
         return -1;
     }
 
-    const int32_t count = net_getipport(tox->ns, tox->mem, host, root, TOX_SOCK_DGRAM, tox->m->options.dns_enabled);
-    IP_Port *ips = *root;
-
-    if (count > 0) {
-        Ip_Ntoa buf;
-        LOGGER_DEBUG(tox->m->log, "net_getipport resolved '%s' to %s (count=%d)", host, net_ip_ntoa(&ips[0].ip, &buf), count);
-    }
-
-    if (count < 1) {
-        LOGGER_DEBUG(tox->m->log, "could not resolve bootstrap node '%s'", host);
-        net_freeipport(tox->mem, ips);
-        *root = nullptr;
+    if (tox->m == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_BOOTSTRAP_BAD_HOST);
         return -1;
     }
 
-    assert(ips != nullptr);
+    const int32_t count = net_getipport(tox->ns, tox->mem, host, root, NET_MAX_ADDRINFO_RESULTS,
+                                        TOX_SOCK_DGRAM, tox->m->options.dns_enabled);
+
+    if (count > 0) {
+        char buf[IP_NTOA_LEN] = {0};
+        net_ip_ntoa(&root[0].ip, buf, nullptr);
+        LOGGER_DEBUG(tox->log, "net_getipport resolved '%s' to %s (count=%d)", host, buf, count);
+    }
+
+    if (count < 1) {
+        LOGGER_DEBUG(tox->log, "could not resolve bootstrap node '%s'", host);
+        SET_ERROR_PARAMETER(error, TOX_ERR_BOOTSTRAP_BAD_HOST);
+        return -1;
+    }
+
     return count;
 }
 
-bool tox_bootstrap(Tox *tox, const char *host, Tox_Port port, const Tox_Dht_Id dht_id, Tox_Err_Bootstrap *error)
+bool tox_bootstrap(Tox *tox, const char *host, Tox_Port port, const Tox_Dht_Id _Nullable dht_id,
+                   Tox_Err_Bootstrap *error)
 {
-    IP_Port *root;
-    const int32_t count = resolve_bootstrap_node(tox, host, port, dht_id, &root, error);
+    IP_Port root[NET_MAX_ADDRINFO_RESULTS] = {0};
+    const int32_t count = resolve_bootstrap_node(tox, host, port, dht_id, root, error);
 
-    if (count == -1) {
+    if (count == -1 || dht_id == nullptr) {
         return false;
     }
 
     tox_lock(tox);
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr) {
+        tox_unlock(tox);
+        SET_ERROR_PARAMETER(error, TOX_ERR_BOOTSTRAP_BAD_HOST);
+        return false;
+    }
+
     assert(count >= 0);
     bool onion_success = false;
     // UDP bootstrap is default success if it's disabled (because we don't even try).
     bool udp_success = tox->m->options.udp_disabled;
+    DHT *dht = TOX_TAKE(tox->m->dht);
+    Networking_Core *net = TOX_TAKE(tox->m->net);
 
-    for (int32_t i = 0; i < count; ++i) {
+    for (int32_t i = 0; i < count && (uint32_t)i < NET_MAX_ADDRINFO_RESULTS; ++i) {
         if (!tox->m->options.ipv6enabled && root[i].ip.type == IP_TYPE_V6) {
             // We can't use ipv6 when it's disabled.
             continue;
@@ -1188,31 +724,32 @@ bool tox_bootstrap(Tox *tox, const char *host, Tox_Port port, const Tox_Dht_Id d
 
         root[i].port = net_htons(port);
 
-        if (onion_add_bs_path_node(tox->m->onion_c, &root[i], dht_id)) {
+        if (tox->m->onion_c != nullptr && onion_add_bs_path_node(tox->m->onion_c, &root[i], dht_id)) {
             // If UDP is enabled, the caller cares about whether any of the
             // bootstrap calls below will succeed. In TCP-only mode, adding
             // onion path nodes successfully is sufficient.
             onion_success = true;
         }
 
-        if (!tox->m->options.udp_disabled) {
-            if (dht_bootstrap(tox->m->dht, &root[i], dht_id)) {
+        if (!tox->m->options.udp_disabled && dht != nullptr && net != nullptr) {
+            if (dht_bootstrap(dht, tox->log, tox->mono_time, net, &root[i], dht_id)) {
                 // If any of the bootstrap calls worked, we call it success.
                 udp_success = true;
             }
         }
     }
 
+    tox->m->net = net;
+    tox->m->dht = dht;
+    const bool udp_disabled = tox->m->options.udp_disabled;
     tox_unlock(tox);
 
-    net_freeipport(tox->mem, root);
-
     if (count == 0 || !onion_success || !udp_success) {
-        LOGGER_DEBUG(tox->m->log, "bootstrap node '%s' resolved to %d IP_Ports%s (onion: %s, UDP: %s)",
-                     host, count,
-                     count > 0 ? ", but failed to bootstrap with any of them" : "",
-                     onion_success ? "success" : "FAILURE",
-                     tox->m->options.udp_disabled ? "disabled" : (udp_success ? "success" : "FAILURE"));
+        const char *TOX_NULL_TERMINATED suffix = count > 0 ? ", but failed to bootstrap with any of them" : "";
+        const char *TOX_NULL_TERMINATED onion_str = onion_success ? "success" : "FAILURE";
+        const char *TOX_NULL_TERMINATED udp_str = udp_disabled ? "disabled" : (udp_success ? "success" : "FAILURE");
+        LOGGER_DEBUG(tox->log, "bootstrap node '%s' resolved to %d IP_Ports%s (onion: %s, UDP: %s)",
+                     host, count, suffix, onion_str, udp_str);
         SET_ERROR_PARAMETER(error, TOX_ERR_BOOTSTRAP_BAD_HOST);
         return false;
     }
@@ -1221,28 +758,34 @@ bool tox_bootstrap(Tox *tox, const char *host, Tox_Port port, const Tox_Dht_Id d
     return true;
 }
 
-bool tox_add_tcp_relay(Tox *tox, const char *host, Tox_Port port, const Tox_Dht_Id dht_id,
+bool tox_add_tcp_relay(Tox *tox, const char *host, Tox_Port port, const Tox_Dht_Id _Nullable dht_id,
                        Tox_Err_Bootstrap *error)
 {
-    IP_Port *root;
-    const int32_t count = resolve_bootstrap_node(tox, host, port, dht_id, &root, error);
+    IP_Port root[NET_MAX_ADDRINFO_RESULTS] = {0};
+    const int32_t count = resolve_bootstrap_node(tox, host, port, dht_id, root, error);
 
-    if (count == -1) {
+    if (count == -1 || dht_id == nullptr) {
         return false;
     }
 
     tox_lock(tox);
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr || tox->ev == nullptr
+            || tox->m->net_crypto == nullptr) {
+        tox_unlock(tox);
+        SET_ERROR_PARAMETER(error, TOX_ERR_BOOTSTRAP_BAD_HOST);
+        return false;
+    }
+
     assert(count >= 0);
 
-    for (int32_t i = 0; i < count; ++i) {
+    for (int32_t i = 0; i < count && (uint32_t)i < NET_MAX_ADDRINFO_RESULTS; ++i) {
         root[i].port = net_htons(port);
 
-        add_tcp_relay(tox->m->net_crypto, &root[i], dht_id);
+        add_tcp_relay(tox->m->net_crypto, tox->log, tox->mono_time, tox->ev, &root[i], dht_id);
     }
 
     tox_unlock(tox);
-
-    net_freeipport(tox->mem, root);
 
     if (count == 0) {
         SET_ERROR_PARAMETER(error, TOX_ERR_BOOTSTRAP_BAD_HOST);
@@ -1257,7 +800,9 @@ Tox_Connection tox_self_get_connection_status(const Tox *tox)
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const Onion_Connection_Status ret = onion_connection_status(tox->m->onion_c);
+    const Onion_Connection_Status ret = (tox->m != nullptr && tox->m->onion_c != nullptr)
+                                        ? onion_connection_status(tox->m->onion_c)
+                                        : ONION_CONNECTION_STATUS_NONE;
     tox_unlock(tox);
 
     switch (ret) {
@@ -1271,7 +816,7 @@ Tox_Connection tox_self_get_connection_status(const Tox *tox)
             return TOX_CONNECTION_UDP;
     }
 
-    LOGGER_FATAL(tox->m->log, "impossible return value: %u", ret);
+    LOGGER_FATAL(tox->log, "impossible return value: %u", ret);
     return TOX_CONNECTION_NONE;
 }
 
@@ -1285,6 +830,12 @@ uint32_t tox_iteration_interval(const Tox *tox)
 {
     assert(tox != nullptr);
     tox_lock(tox);
+
+    if (tox->m == nullptr) {
+        tox_unlock(tox);
+        return 0;
+    }
+
     uint32_t ret = messenger_run_interval(tox->m);
 
     if (m_is_receiving_file(tox->m)) {
@@ -1295,28 +846,38 @@ uint32_t tox_iteration_interval(const Tox *tox)
     return ret;
 }
 
-Tox_Events *tox_iterate_internal(Tox *tox, const Tox_Iterate_Options *options, Tox_Err_Events_Iterate *error)
+Tox_Events *TOX_OWNED _Nullable tox_iterate_internal(Tox *tox, const Tox_Iterate_Options *options,
+        Tox_Err_Events_Iterate *error)
 {
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr || tox->ev == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_EVENTS_ITERATE_OK);
+        return nullptr;
+    }
+
     // The handlers need the current time too. After a wait, it has moved on again.
     mono_time_update(tox->mono_time);
 
     // Handles the sockets that have handlers (the TCP server's); do_messenger polls the others.
-    ev_run(tox->ev, tox_iterate_options_get_iterate_timeout_ms(options));
+    {
+        const Messenger_Env env = { tox->log, tox->mono_time };
+        messenger_poll_ev(tox->m, &env, tox->ev, tox_iterate_options_get_iterate_timeout_ms(options));
+    }
 
     mono_time_update(tox->mono_time);
 
-    const Tox_Events_State state = {TOX_ERR_EVENTS_ITERATE_OK, tox->mem, nullptr};
-    tox->events_state = state;
-    do_messenger(tox->m, nullptr);
-    do_groupchats(tox->m->conferences_object, nullptr);
+    tox_events_free(TOX_TAKE(tox->events_state.events));
+    tox->events_state.error = TOX_ERR_EVENTS_ITERATE_OK;
+
+    {
+        const Messenger_Env env = { tox->log, tox->mono_time };
+        do_messenger(tox->m, &env, tox->ev, &tox->events_state);
+    }
 
     if (error != nullptr) {
         *error = tox->events_state.error;
     }
 
-    Tox_Events *events = tox->events_state.events;
-    tox->events_state.events = nullptr;
-    return events;
+    return TOX_TAKE(tox->events_state.events);
 }
 
 void tox_iterate_with_options(Tox *tox, const Tox_Iterate_Options *options, void *user_data)
@@ -1339,13 +900,17 @@ void tox_iterate(Tox *tox, void *user_data)
     tox_iterate_with_options(tox, nullptr, user_data);
 }
 
-void tox_self_get_address(const Tox *tox, Tox_Address address)
+void tox_self_get_address(const Tox *tox, Tox_Address _Nullable address)
 {
     assert(tox != nullptr);
 
     if (address != nullptr) {
         tox_lock(tox);
-        getaddress(tox->m, address);
+
+        if (tox->m != nullptr) {
+            getaddress(tox->m, address);
+        }
+
         tox_unlock(tox);
     }
 }
@@ -1354,7 +919,11 @@ void tox_self_set_nospam(Tox *tox, uint32_t nospam)
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    set_nospam(tox->m->fr, net_htonl(nospam));
+
+    if (tox->m != nullptr && tox->m->fr != nullptr) {
+        set_nospam(tox->m->fr, net_htonl(nospam));
+    }
+
     tox_unlock(tox);
 }
 
@@ -1362,34 +931,43 @@ uint32_t tox_self_get_nospam(const Tox *tox)
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const uint32_t ret = net_ntohl(get_nospam(tox->m->fr));
+    const uint32_t ret = (tox->m != nullptr && tox->m->fr != nullptr) ? net_ntohl(get_nospam(tox->m->fr)) : 0;
     tox_unlock(tox);
     return ret;
 }
 
-void tox_self_get_public_key(const Tox *tox, Tox_Public_Key public_key)
+void tox_self_get_public_key(const Tox *tox, Tox_Public_Key _Nullable public_key)
 {
     assert(tox != nullptr);
 
     if (public_key != nullptr) {
         tox_lock(tox);
-        memcpy(public_key, nc_get_self_public_key(tox->m->net_crypto), CRYPTO_PUBLIC_KEY_SIZE);
+
+        if (tox->m != nullptr && tox->m->net_crypto != nullptr) {
+            memcpy(public_key, nc_get_self_public_key(tox->m->net_crypto), CRYPTO_PUBLIC_KEY_SIZE);
+        }
+
         tox_unlock(tox);
     }
 }
 
-void tox_self_get_secret_key(const Tox *tox, Tox_Secret_Key secret_key)
+void tox_self_get_secret_key(const Tox *tox, Tox_Secret_Key _Nullable secret_key)
 {
     assert(tox != nullptr);
 
     if (secret_key != nullptr) {
         tox_lock(tox);
-        memcpy(secret_key, nc_get_self_secret_key(tox->m->net_crypto), CRYPTO_SECRET_KEY_SIZE);
+
+        if (tox->m != nullptr && tox->m->net_crypto != nullptr) {
+            memcpy(secret_key, nc_get_self_secret_key(tox->m->net_crypto), CRYPTO_SECRET_KEY_SIZE);
+        }
+
         tox_unlock(tox);
     }
 }
 
-bool tox_self_set_name(Tox *tox, const uint8_t *name, size_t length, Tox_Err_Set_Info *error)
+bool tox_self_set_name(Tox *tox, const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) name,
+                       size_t length, Tox_Err_Set_Info *error)
 {
     assert(tox != nullptr);
 
@@ -1405,9 +983,18 @@ bool tox_self_set_name(Tox *tox, const uint8_t *name, size_t length, Tox_Err_Set
 
     tox_lock(tox);
 
-    if (setname(tox->m, name, length) == 0) {
+    if (tox->m != nullptr && setname(tox->m, name, (uint16_t)length) == 0) {
         // TODO(irungentoo): function to set different per group names?
-        send_name_all_groups(tox->m->conferences_object);
+        if (tox->log != nullptr && tox->mono_time != nullptr) {
+            const Messenger_Env env = { tox->log, tox->mono_time };
+            Group_Chats *g_c = TOX_TAKE(tox->m->conferences_object);
+
+            if (g_c != nullptr) {
+                send_name_all_groups(g_c, tox->m, &env, &tox->events_state);
+                m_put_conferences(tox->m, &env, g_c);
+            }
+        }
+
         SET_ERROR_PARAMETER(error, TOX_ERR_SET_INFO_OK);
         tox_unlock(tox);
         return true;
@@ -1422,17 +1009,19 @@ size_t tox_self_get_name_size(const Tox *tox)
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const size_t ret = m_get_self_name_size(tox->m);
+    const size_t ret = tox->m != nullptr ? (size_t)m_get_self_name_size(tox->m) : 0;
     tox_unlock(tox);
     return ret;
 }
 
-bool tox_self_get_name(const Tox *tox, uint8_t *name, size_t name_size, Tox_Err_Self_Get_Name *error)
+bool tox_self_get_name(const Tox *tox, uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(name_size) name,
+                       size_t name_size, Tox_Err_Self_Get_Name *error)
 {
     assert(tox != nullptr);
 
     tox_lock(tox);
-    const int ret = getself_name(tox->m, name, buffer_room(name_size));
+    const uint32_t room = name_size > UINT32_MAX ? UINT32_MAX : (uint32_t)name_size;
+    const int ret = tox->m != nullptr ? getself_name(tox->m, name, room) : -1;
     tox_unlock(tox);
 
     if (ret == -1) {
@@ -1444,7 +1033,9 @@ bool tox_self_get_name(const Tox *tox, uint8_t *name, size_t name_size, Tox_Err_
     return true;
 }
 
-bool tox_self_set_status_message(Tox *tox, const uint8_t *status_message, size_t length, Tox_Err_Set_Info *error)
+bool tox_self_set_status_message(Tox *tox,
+                                 const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) status_message,
+                                 size_t length, Tox_Err_Set_Info *error)
 {
     assert(tox != nullptr);
 
@@ -1460,7 +1051,7 @@ bool tox_self_set_status_message(Tox *tox, const uint8_t *status_message, size_t
 
     tox_lock(tox);
 
-    if (m_set_statusmessage(tox->m, status_message, length) == 0) {
+    if (tox->m != nullptr && m_set_statusmessage(tox->m, status_message, (uint16_t)length) == 0) {
         SET_ERROR_PARAMETER(error, TOX_ERR_SET_INFO_OK);
         tox_unlock(tox);
         return true;
@@ -1475,18 +1066,20 @@ size_t tox_self_get_status_message_size(const Tox *tox)
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const size_t ret = m_get_self_statusmessage_size(tox->m);
+    const size_t ret = tox->m != nullptr ? (size_t)m_get_self_statusmessage_size(tox->m) : 0;
     tox_unlock(tox);
     return ret;
 }
 
-bool tox_self_get_status_message(const Tox *tox, uint8_t *status_message, size_t status_message_size,
-                                 Tox_Err_Self_Get_Status_Message *error)
+bool tox_self_get_status_message(const Tox *tox,
+                                 uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(status_message_size) status_message,
+                                 size_t status_message_size, Tox_Err_Self_Get_Status_Message *error)
 {
     assert(tox != nullptr);
 
     tox_lock(tox);
-    const int ret = m_copy_self_statusmessage(tox->m, status_message, buffer_room(status_message_size));
+    const uint32_t room = status_message_size > UINT32_MAX ? UINT32_MAX : (uint32_t)status_message_size;
+    const int ret = tox->m != nullptr ? m_copy_self_statusmessage(tox->m, status_message, room) : -1;
     tox_unlock(tox);
 
     if (ret == -1) {
@@ -1502,7 +1095,11 @@ void tox_self_set_status(Tox *tox, Tox_User_Status status)
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    m_set_userstatus(tox->m, status);
+
+    if (tox->m != nullptr) {
+        m_set_userstatus(tox->m, (uint8_t)status);
+    }
+
     tox_unlock(tox);
 }
 
@@ -1510,12 +1107,12 @@ Tox_User_Status tox_self_get_status(const Tox *tox)
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const uint8_t status = m_get_self_userstatus(tox->m);
+    const uint8_t status = tox->m != nullptr ? m_get_self_userstatus(tox->m) : USERSTATUS_NONE;
     tox_unlock(tox);
     return (Tox_User_Status)status;
 }
 
-static void set_friend_error(const Logger *_Nonnull log, int32_t ret, Tox_Err_Friend_Add *_Nullable error)
+static void set_friend_error(const Logger *_Nullable log, int32_t ret, Tox_Err_Friend_Add *_Nullable error)
 {
     switch (ret) {
         case FAERR_TOOLONG: {
@@ -1561,10 +1158,12 @@ static void set_friend_error(const Logger *_Nonnull log, int32_t ret, Tox_Err_Fr
     }
 }
 
-uint32_t tox_friend_add(Tox *tox, const Tox_Address address, const uint8_t *message,
+uint32_t tox_friend_add(Tox *tox, const Tox_Address _Nullable address,
+                        const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) message,
                         size_t length, Tox_Err_Friend_Add *error)
 {
     assert(tox != nullptr);
+
     if (address == nullptr || message == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_FRIEND_ADD_NULL);
         return UINT32_MAX;
@@ -1576,7 +1175,15 @@ uint32_t tox_friend_add(Tox *tox, const Tox_Address address, const uint8_t *mess
     }
 
     tox_lock(tox);
-    const int32_t ret = m_addfriend(tox->m, address, message, length);
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_FRIEND_ADD_MALLOC);
+        tox_unlock(tox);
+        return UINT32_MAX;
+    }
+
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    const int32_t ret = m_addfriend(tox->m, &env, address, message, (uint16_t)length);
 
     if (ret >= 0) {
         SET_ERROR_PARAMETER(error, TOX_ERR_FRIEND_ADD_OK);
@@ -1584,12 +1191,12 @@ uint32_t tox_friend_add(Tox *tox, const Tox_Address address, const uint8_t *mess
         return (uint32_t)ret;
     }
 
-    set_friend_error(tox->m->log, ret, error);
+    set_friend_error(tox->log, ret, error);
     tox_unlock(tox);
     return UINT32_MAX;
 }
 
-uint32_t tox_friend_add_norequest(Tox *tox, const Tox_Public_Key public_key, Tox_Err_Friend_Add *error)
+uint32_t tox_friend_add_norequest(Tox *tox, const Tox_Public_Key _Nullable public_key, Tox_Err_Friend_Add *error)
 {
     assert(tox != nullptr);
 
@@ -1599,7 +1206,15 @@ uint32_t tox_friend_add_norequest(Tox *tox, const Tox_Public_Key public_key, Tox
     }
 
     tox_lock(tox);
-    const int32_t ret = m_addfriend_norequest(tox->m, public_key);
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_FRIEND_ADD_MALLOC);
+        tox_unlock(tox);
+        return UINT32_MAX;
+    }
+
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    const int32_t ret = m_addfriend_norequest(tox->m, &env, public_key);
 
     if (ret >= 0) {
         SET_ERROR_PARAMETER(error, TOX_ERR_FRIEND_ADD_OK);
@@ -1607,7 +1222,7 @@ uint32_t tox_friend_add_norequest(Tox *tox, const Tox_Public_Key public_key, Tox
         return (uint32_t)ret;
     }
 
-    set_friend_error(tox->m->log, ret, error);
+    set_friend_error(tox->log, ret, error);
     tox_unlock(tox);
     return UINT32_MAX;
 }
@@ -1616,7 +1231,15 @@ bool tox_friend_delete(Tox *tox, uint32_t friend_number, Tox_Err_Friend_Delete *
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const int ret = m_delfriend(tox->m, m_friend_number(friend_number));
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr) {
+        tox_unlock(tox);
+        SET_ERROR_PARAMETER(error, TOX_ERR_FRIEND_DELETE_FRIEND_NOT_FOUND);
+        return false;
+    }
+
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    const int ret = m_delfriend(tox->m, &env, m_friend_number(friend_number));
     tox_unlock(tox);
 
     // TODO(irungentoo): handle if realloc fails?
@@ -1633,7 +1256,8 @@ bool tox_friend_delete(Tox *tox, uint32_t friend_number, Tox_Err_Friend_Delete *
     return true;
 }
 
-uint32_t tox_friend_by_public_key(const Tox *tox, const Tox_Public_Key public_key, Tox_Err_Friend_By_Public_Key *error)
+uint32_t tox_friend_by_public_key(const Tox *tox, const Tox_Public_Key _Nullable public_key,
+                                  Tox_Err_Friend_By_Public_Key *error)
 {
     assert(tox != nullptr);
 
@@ -1643,7 +1267,7 @@ uint32_t tox_friend_by_public_key(const Tox *tox, const Tox_Public_Key public_ke
     }
 
     tox_lock(tox);
-    const int32_t ret = getfriend_id(tox->m, public_key);
+    const int32_t ret = tox->m != nullptr ? getfriend_id(tox->m, public_key) : -1;
     tox_unlock(tox);
 
     if (ret == -1) {
@@ -1656,12 +1280,18 @@ uint32_t tox_friend_by_public_key(const Tox *tox, const Tox_Public_Key public_ke
     return (uint32_t)ret;
 }
 
-bool tox_friend_get_public_key(const Tox *tox, uint32_t friend_number, Tox_Public_Key public_key,
+bool tox_friend_get_public_key(const Tox *tox, uint32_t friend_number, Tox_Public_Key _Nullable public_key,
                                Tox_Err_Friend_Get_Public_Key *error)
 {
     assert(tox != nullptr);
 
     tox_lock(tox);
+
+    if (tox->m == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_FRIEND_GET_PUBLIC_KEY_FRIEND_NOT_FOUND);
+        tox_unlock(tox);
+        return false;
+    }
 
     // A NULL public key has no effect, but the friend must still exist.
     const bool found = public_key != nullptr
@@ -1683,7 +1313,7 @@ bool tox_friend_exists(const Tox *tox, uint32_t friend_number)
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const bool ret = m_friend_exists(tox->m, m_friend_number(friend_number));
+    const bool ret = tox->m != nullptr && m_friend_exists(tox->m, m_friend_number(friend_number));
     tox_unlock(tox);
     return ret;
 }
@@ -1692,7 +1322,7 @@ uint64_t tox_friend_get_last_online(const Tox *tox, uint32_t friend_number, Tox_
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const uint64_t timestamp = m_get_last_online(tox->m, m_friend_number(friend_number));
+    const uint64_t timestamp = tox->m != nullptr ? m_get_last_online(tox->m, m_friend_number(friend_number)) : UINT64_MAX;
     tox_unlock(tox);
 
     if (timestamp == UINT64_MAX) {
@@ -1708,18 +1338,19 @@ size_t tox_self_get_friend_list_size(const Tox *tox)
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const size_t ret = count_friendlist(tox->m);
+    const size_t ret = tox->m != nullptr ? count_friendlist(tox->m) : 0;
     tox_unlock(tox);
     return ret;
 }
 
-bool tox_self_get_friend_list(const Tox *tox, uint32_t *friend_list, size_t friend_list_count,
-                              Tox_Err_Self_Get_Friend_List *error)
+bool tox_self_get_friend_list(const Tox *tox,
+                              Tox_Friend_Number *_Nullable TOX_API_COUNTED_BY_OR_NULL(friend_list_count) friend_list,
+                              size_t friend_list_count, Tox_Err_Self_Get_Friend_List *error)
 {
     assert(tox != nullptr);
 
     tox_lock(tox);
-    const uint32_t count = count_friendlist(tox->m);
+    const uint32_t count = tox->m != nullptr ? count_friendlist(tox->m) : 0;
 
     if (count == 0) {
         tox_unlock(tox);
@@ -1761,7 +1392,7 @@ size_t tox_friend_get_name_size(const Tox *tox, uint32_t friend_number, Tox_Err_
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const int ret = m_get_name_size(tox->m, m_friend_number(friend_number));
+    const int ret = tox->m != nullptr ? m_get_name_size(tox->m, m_friend_number(friend_number)) : -1;
     tox_unlock(tox);
 
     if (ret == -1) {
@@ -1770,16 +1401,18 @@ size_t tox_friend_get_name_size(const Tox *tox, uint32_t friend_number, Tox_Err_
     }
 
     SET_ERROR_PARAMETER(error, TOX_ERR_FRIEND_QUERY_OK);
-    return ret;
+    return (size_t)ret;
 }
 
-bool tox_friend_get_name(const Tox *tox, uint32_t friend_number, uint8_t *name, size_t name_size,
+bool tox_friend_get_name(const Tox *tox, uint32_t friend_number,
+                         uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(name_size) name, size_t name_size,
                          Tox_Err_Friend_Query *error)
 {
     assert(tox != nullptr);
 
     tox_lock(tox);
-    const int ret = getname(tox->m, m_friend_number(friend_number), name, buffer_room(name_size));
+    const uint32_t room = name_size > UINT32_MAX ? UINT32_MAX : (uint32_t)name_size;
+    const int ret = tox->m != nullptr ? getname(tox->m, m_friend_number(friend_number), name, room) : -1;
     tox_unlock(tox);
 
     return friend_copied(ret, error);
@@ -1795,7 +1428,7 @@ size_t tox_friend_get_status_message_size(const Tox *tox, uint32_t friend_number
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const int ret = m_get_statusmessage_size(tox->m, m_friend_number(friend_number));
+    const int ret = tox->m != nullptr ? m_get_statusmessage_size(tox->m, m_friend_number(friend_number)) : -1;
     tox_unlock(tox);
 
     if (ret == -1) {
@@ -1804,17 +1437,18 @@ size_t tox_friend_get_status_message_size(const Tox *tox, uint32_t friend_number
     }
 
     SET_ERROR_PARAMETER(error, TOX_ERR_FRIEND_QUERY_OK);
-    return ret;
+    return (size_t)ret;
 }
 
-bool tox_friend_get_status_message(const Tox *tox, uint32_t friend_number, uint8_t *status_message,
+bool tox_friend_get_status_message(const Tox *tox, uint32_t friend_number,
+                                   uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(status_message_size) status_message,
                                    size_t status_message_size, Tox_Err_Friend_Query *error)
 {
     assert(tox != nullptr);
 
     tox_lock(tox);
-    const int ret = m_copy_statusmessage(tox->m, m_friend_number(friend_number), status_message,
-                                         buffer_room(status_message_size));
+    const uint32_t room = status_message_size > UINT32_MAX ? UINT32_MAX : (uint32_t)status_message_size;
+    const int ret = tox->m != nullptr ? m_copy_statusmessage(tox->m, m_friend_number(friend_number), status_message, room) : -1;
     tox_unlock(tox);
 
     return friend_copied(ret, error);
@@ -1830,7 +1464,7 @@ Tox_User_Status tox_friend_get_status(const Tox *tox, uint32_t friend_number, To
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const int ret = m_get_userstatus(tox->m, m_friend_number(friend_number));
+    const int ret = tox->m != nullptr ? m_get_userstatus(tox->m, m_friend_number(friend_number)) : USERSTATUS_INVALID;
     tox_unlock(tox);
 
     if (ret == USERSTATUS_INVALID) {
@@ -1852,8 +1486,15 @@ Tox_Connection tox_friend_get_connection_status(const Tox *tox, uint32_t friend_
 {
     assert(tox != nullptr);
     tox_lock(tox);
+
+    if (tox->m == nullptr || tox->mono_time == nullptr) {
+        tox_unlock(tox);
+        SET_ERROR_PARAMETER(error, TOX_ERR_FRIEND_QUERY_FRIEND_NOT_FOUND);
+        return TOX_CONNECTION_NONE;
+    }
+
     const bool exists = m_friend_exists(tox->m, m_friend_number(friend_number));
-    const Connection_Status connection_status = m_get_friend_connectionstatus(tox->m, m_friend_number(friend_number));
+    const Connection_Status connection_status = m_get_friend_connectionstatus(tox->m, tox->mono_time, m_friend_number(friend_number));
     tox_unlock(tox);
 
     if (!exists) {
@@ -1875,7 +1516,7 @@ bool tox_friend_get_typing(const Tox *tox, uint32_t friend_number, Tox_Err_Frien
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const int ret = m_get_istyping(tox->m, m_friend_number(friend_number));
+    const int ret = tox->m != nullptr ? m_get_istyping(tox->m, m_friend_number(friend_number)) : -1;
     tox_unlock(tox);
 
     if (ret == -1) {
@@ -1898,7 +1539,7 @@ bool tox_self_set_typing(Tox *tox, uint32_t friend_number, bool typing, Tox_Err_
     assert(tox != nullptr);
     tox_lock(tox);
 
-    if (m_set_usertyping(tox->m, m_friend_number(friend_number), typing) == -1) {
+    if (tox->m == nullptr || m_set_usertyping(tox->m, m_friend_number(friend_number), typing) == -1) {
         SET_ERROR_PARAMETER(error, TOX_ERR_SET_TYPING_FRIEND_NOT_FOUND);
         tox_unlock(tox);
         return false;
@@ -1909,7 +1550,7 @@ bool tox_self_set_typing(Tox *tox, uint32_t friend_number, bool typing, Tox_Err_
     return true;
 }
 
-static void set_message_error(const Logger *_Nonnull log, int ret, Tox_Err_Friend_Send_Message *_Nullable error)
+static void set_message_error(const Logger *_Nullable log, int ret, Tox_Err_Friend_Send_Message *_Nullable error)
 {
     switch (ret) {
         case 0: {
@@ -1950,7 +1591,8 @@ static void set_message_error(const Logger *_Nonnull log, int ret, Tox_Err_Frien
     }
 }
 
-uint32_t tox_friend_send_message(Tox *tox, uint32_t friend_number, Tox_Message_Type type, const uint8_t *message,
+uint32_t tox_friend_send_message(Tox *tox, uint32_t friend_number, Tox_Message_Type type,
+                                 const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) message,
                                  size_t length, Tox_Err_Friend_Send_Message *error)
 {
     assert(tox != nullptr);
@@ -1972,8 +1614,16 @@ uint32_t tox_friend_send_message(Tox *tox, uint32_t friend_number, Tox_Message_T
 
     uint32_t message_id = 0;
     tox_lock(tox);
-    set_message_error(tox->m->log, m_send_message_generic(tox->m, m_friend_number(friend_number), type, message, length, &message_id),
-                      error);
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_FRIEND_SEND_MESSAGE_FRIEND_NOT_FOUND);
+        tox_unlock(tox);
+        return 0;
+    }
+
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    set_message_error(tox->log, m_send_message_generic(tox->m, &env, m_friend_number(friend_number), (uint8_t)type,
+                      message, (uint32_t)length, &message_id), error);
     tox_unlock(tox);
     return message_id;
 }
@@ -1996,7 +1646,7 @@ void tox_callback_friend_message(Tox *tox, tox_friend_message_cb *callback)
     tox->friend_message_callback = callback;
 }
 
-bool tox_hash(Tox_Hash hash, const uint8_t *data, size_t length)
+bool tox_hash(Tox_Hash _Nullable hash, const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) data, size_t length)
 {
     if (hash == nullptr || (data == nullptr && length != 0)) {
         return false;
@@ -2011,7 +1661,15 @@ bool tox_file_control(Tox *tox, uint32_t friend_number, uint32_t file_number, To
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const int ret = file_control(tox->m, m_friend_number(friend_number), file_number, control);
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr) {
+        tox_unlock(tox);
+        SET_ERROR_PARAMETER(error, TOX_ERR_FILE_CONTROL_FRIEND_NOT_FOUND);
+        return false;
+    }
+
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    const int ret = file_control(tox->m, &env, m_friend_number(friend_number), file_number, control);
     tox_unlock(tox);
 
     if (ret == 0) {
@@ -2037,7 +1695,7 @@ bool tox_file_control(Tox *tox, uint32_t friend_number, uint32_t file_number, To
 
         case -4: {
             /* can't happen (this code is returned if `control` is invalid type) */
-            LOGGER_FATAL(tox->m->log, "impossible return value: %d", ret);
+            LOGGER_FATAL(tox->log, "impossible return value: %d", ret);
             return false;
         }
 
@@ -2063,7 +1721,7 @@ bool tox_file_control(Tox *tox, uint32_t friend_number, uint32_t file_number, To
     }
 
     /* can't happen */
-    LOGGER_FATAL(tox->m->log, "impossible return value: %d", ret);
+    LOGGER_FATAL(tox->log, "impossible return value: %d", ret);
 
     return false;
 }
@@ -2073,7 +1731,15 @@ bool tox_file_seek(Tox *tox, uint32_t friend_number, uint32_t file_number, uint6
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const int ret = file_seek(tox->m, m_friend_number(friend_number), file_number, position);
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr) {
+        tox_unlock(tox);
+        SET_ERROR_PARAMETER(error, TOX_ERR_FILE_SEEK_FRIEND_NOT_FOUND);
+        return false;
+    }
+
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    const int ret = file_seek(tox->m, &env, m_friend_number(friend_number), file_number, position);
     tox_unlock(tox);
 
     if (ret == 0) {
@@ -2115,7 +1781,7 @@ bool tox_file_seek(Tox *tox, uint32_t friend_number, uint32_t file_number, uint6
     }
 
     /* can't happen */
-    LOGGER_FATAL(tox->m->log, "impossible return value: %d", ret);
+    LOGGER_FATAL(tox->log, "impossible return value: %d", ret);
 
     return false;
 }
@@ -2126,8 +1792,8 @@ void tox_callback_file_recv_control(Tox *tox, tox_file_recv_control_cb *callback
     tox->file_recv_control_callback = callback;
 }
 
-bool tox_file_get_file_id(const Tox *tox, uint32_t friend_number, uint32_t file_number, Tox_File_Id file_id,
-                          Tox_Err_File_Get *error)
+bool tox_file_get_file_id(const Tox *tox, uint32_t friend_number, uint32_t file_number,
+                          Tox_File_Id _Nullable file_id, Tox_Err_File_Get *error)
 {
     assert(tox != nullptr);
 
@@ -2137,7 +1803,7 @@ bool tox_file_get_file_id(const Tox *tox, uint32_t friend_number, uint32_t file_
     }
 
     tox_lock(tox);
-    const int ret = file_get_id(tox->m, m_friend_number(friend_number), file_number, file_id);
+    const int ret = tox->m != nullptr ? file_get_id(tox->m, m_friend_number(friend_number), file_number, file_id) : -1;
     tox_unlock(tox);
 
     if (ret == 0) {
@@ -2161,7 +1827,7 @@ Tox_File_Serial tox_file_get_serial(const Tox *tox, Tox_Friend_Number friend_num
 
     uint64_t serial = 0;
     tox_lock(tox);
-    const int ret = file_get_serial(tox->m, m_friend_number(friend_number), file_number, &serial);
+    const int ret = tox->m != nullptr ? file_get_serial(tox->m, m_friend_number(friend_number), file_number, &serial) : -1;
     tox_unlock(tox);
 
     if (ret == 0) {
@@ -2178,8 +1844,8 @@ Tox_File_Serial tox_file_get_serial(const Tox *tox, Tox_Friend_Number friend_num
     return 0;
 }
 
-Tox_File_Number tox_file_by_id(const Tox *tox, Tox_Friend_Number friend_number, const Tox_File_Id file_id,
-                               Tox_Err_File_By_Id *error)
+Tox_File_Number tox_file_by_id(const Tox *tox, Tox_Friend_Number friend_number,
+                               const Tox_File_Id _Nullable file_id, Tox_Err_File_By_Id *error)
 {
     assert(tox != nullptr);
 
@@ -2189,7 +1855,7 @@ Tox_File_Number tox_file_by_id(const Tox *tox, Tox_Friend_Number friend_number, 
     }
 
     tox_lock(tox);
-    const int32_t ret = file_by_id(tox->m, friend_number, file_id);
+    const int32_t ret = tox->m != nullptr ? file_by_id(tox->m, m_friend_number(friend_number), file_id) : -1;
     tox_unlock(tox);
 
     if (ret >= 0) {
@@ -2206,8 +1872,10 @@ Tox_File_Number tox_file_by_id(const Tox *tox, Tox_Friend_Number friend_number, 
     return UINT32_MAX;
 }
 
-uint32_t tox_file_send(Tox *tox, uint32_t friend_number, uint32_t kind, uint64_t file_size, const Tox_File_Id file_id,
-                       const uint8_t *filename, size_t filename_length, Tox_Err_File_Send *error)
+uint32_t tox_file_send(Tox *tox, uint32_t friend_number, uint32_t kind, uint64_t file_size,
+                       const Tox_File_Id _Nullable file_id,
+                       const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(filename_length) filename,
+                       size_t filename_length, Tox_Err_File_Send *error)
 {
     assert(tox != nullptr);
 
@@ -2221,21 +1889,31 @@ uint32_t tox_file_send(Tox *tox, uint32_t friend_number, uint32_t kind, uint64_t
         return UINT32_MAX;
     }
 
-    uint8_t f_id[FILE_ID_LENGTH];
+    uint8_t f_id[FILE_ID_LENGTH] = {0};
 
-    if (file_id == nullptr) {
+    if (file_id != nullptr) {
+        memcpy(f_id, file_id, FILE_ID_LENGTH);
+    } else {
         /* Tox keys are 32 bytes like FILE_ID_LENGTH. */
         new_symmetric_key(tox->rng, f_id);
-        file_id = f_id;
     }
 
     tox_lock(tox);
-    const long int file_num = new_filesender(tox->m, m_friend_number(friend_number), kind, file_size, file_id, filename, filename_length);
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr) {
+        tox_unlock(tox);
+        SET_ERROR_PARAMETER(error, TOX_ERR_FILE_SEND_FRIEND_NOT_FOUND);
+        return UINT32_MAX;
+    }
+
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    const long int file_num = new_filesender(tox->m, &env, m_friend_number(friend_number), kind, file_size,
+                              f_id, filename, (uint16_t)filename_length);
     tox_unlock(tox);
 
     if (file_num >= 0) {
         SET_ERROR_PARAMETER(error, TOX_ERR_FILE_SEND_OK);
-        return file_num;
+        return (uint32_t)file_num;
     }
 
     switch (file_num) {
@@ -2261,12 +1939,13 @@ uint32_t tox_file_send(Tox *tox, uint32_t friend_number, uint32_t kind, uint64_t
     }
 
     /* can't happen */
-    LOGGER_FATAL(tox->m->log, "impossible return value: %ld", file_num);
+    LOGGER_FATAL(tox->log, "impossible return value: %ld", file_num);
 
     return UINT32_MAX;
 }
 
-bool tox_file_send_chunk(Tox *tox, uint32_t friend_number, uint32_t file_number, uint64_t position, const uint8_t *data,
+bool tox_file_send_chunk(Tox *tox, uint32_t friend_number, uint32_t file_number, uint64_t position,
+                         const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) data,
                          size_t length, Tox_Err_File_Send_Chunk *error)
 {
     assert(tox != nullptr);
@@ -2283,7 +1962,15 @@ bool tox_file_send_chunk(Tox *tox, uint32_t friend_number, uint32_t file_number,
     }
 
     tox_lock(tox);
-    const int ret = send_file_data(tox->m, m_friend_number(friend_number), file_number, position, data, length);
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr) {
+        tox_unlock(tox);
+        SET_ERROR_PARAMETER(error, TOX_ERR_FILE_SEND_CHUNK_FRIEND_NOT_FOUND);
+        return false;
+    }
+
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    const int ret = send_file_data(tox->m, &env, m_friend_number(friend_number), file_number, position, data, (uint16_t)length);
     tox_unlock(tox);
 
     if (ret == 0) {
@@ -2329,7 +2016,7 @@ bool tox_file_send_chunk(Tox *tox, uint32_t friend_number, uint32_t file_number,
     }
 
     /* can't happen */
-    LOGGER_FATAL(tox->m->log, "impossible return value: %d", ret);
+    LOGGER_FATAL(tox->log, "impossible return value: %d", ret);
 
     return false;
 }
@@ -2392,7 +2079,24 @@ uint32_t tox_conference_new(Tox *tox, Tox_Err_Conference_New *error)
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const int ret = add_groupchat(tox->m->conferences_object, tox->rng, GROUPCHAT_TYPE_TEXT);
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr) {
+        tox_unlock(tox);
+        SET_ERROR_PARAMETER(error, TOX_ERR_CONFERENCE_NEW_INIT);
+        return UINT32_MAX;
+    }
+
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    Group_Chats *g_c = TOX_TAKE(tox->m->conferences_object);
+
+    if (g_c == nullptr) {
+        tox_unlock(tox);
+        SET_ERROR_PARAMETER(error, TOX_ERR_CONFERENCE_NEW_INIT);
+        return UINT32_MAX;
+    }
+
+    const int ret = add_groupchat(g_c, tox->m, &env, &tox->events_state, tox->rng, GROUPCHAT_TYPE_TEXT);
+    m_put_conferences(tox->m, &env, g_c);
     tox_unlock(tox);
 
     if (ret == -1) {
@@ -2401,14 +2105,31 @@ uint32_t tox_conference_new(Tox *tox, Tox_Err_Conference_New *error)
     }
 
     SET_ERROR_PARAMETER(error, TOX_ERR_CONFERENCE_NEW_OK);
-    return ret;
+    return (uint32_t)ret;
 }
 
 bool tox_conference_delete(Tox *tox, uint32_t conference_number, Tox_Err_Conference_Delete *error)
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const bool ret = del_groupchat(tox->m->conferences_object, conference_number, true);
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr) {
+        tox_unlock(tox);
+        SET_ERROR_PARAMETER(error, TOX_ERR_CONFERENCE_DELETE_CONFERENCE_NOT_FOUND);
+        return false;
+    }
+
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    Group_Chats *g_c = TOX_TAKE(tox->m->conferences_object);
+
+    if (g_c == nullptr) {
+        tox_unlock(tox);
+        SET_ERROR_PARAMETER(error, TOX_ERR_CONFERENCE_DELETE_CONFERENCE_NOT_FOUND);
+        return false;
+    }
+
+    const bool ret = del_groupchat(g_c, tox->m, &env, &tox->events_state, conference_number, true);
+    m_put_conferences(tox->m, &env, g_c);
     tox_unlock(tox);
 
     if (!ret) {
@@ -2424,7 +2145,9 @@ uint32_t tox_conference_peer_count(const Tox *tox, uint32_t conference_number, T
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const int ret = group_number_peers(tox->m->conferences_object, conference_number, false);
+    const int ret = (tox->m != nullptr && tox->m->conferences_object != nullptr)
+                    ? group_number_peers(tox->m->conferences_object, conference_number, false)
+                    : -1;
     tox_unlock(tox);
 
     if (ret == -1) {
@@ -2433,7 +2156,7 @@ uint32_t tox_conference_peer_count(const Tox *tox, uint32_t conference_number, T
     }
 
     SET_ERROR_PARAMETER(error, TOX_ERR_CONFERENCE_PEER_QUERY_OK);
-    return ret;
+    return (uint32_t)ret;
 }
 
 size_t tox_conference_peer_get_name_size(const Tox *tox, uint32_t conference_number, uint32_t peer_number,
@@ -2441,7 +2164,9 @@ size_t tox_conference_peer_get_name_size(const Tox *tox, uint32_t conference_num
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const int ret = group_peername_size(tox->m->conferences_object, conference_number, peer_number, false);
+    const int ret = (tox->m != nullptr && tox->m->conferences_object != nullptr)
+                    ? group_peername_size(tox->m->conferences_object, conference_number, peer_number, false)
+                    : -1;
     tox_unlock(tox);
 
     switch (ret) {
@@ -2457,7 +2182,7 @@ size_t tox_conference_peer_get_name_size(const Tox *tox, uint32_t conference_num
     }
 
     SET_ERROR_PARAMETER(error, TOX_ERR_CONFERENCE_PEER_QUERY_OK);
-    return ret;
+    return (size_t)ret;
 }
 
 /** Whether a conference peer's name was copied: -1 is no such conference, -2 no such peer, -3 too small a buffer. */
@@ -2484,23 +2209,30 @@ static bool conference_peer_name_copied(int ret, Tox_Err_Conference_Peer_Query *
     return true;
 }
 
-bool tox_conference_peer_get_name(const Tox *tox, uint32_t conference_number, uint32_t peer_number, uint8_t *name,
+bool tox_conference_peer_get_name(const Tox *tox, uint32_t conference_number, uint32_t peer_number,
+                                  uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(name_size) name,
                                   size_t name_size, Tox_Err_Conference_Peer_Query *error)
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const int ret = group_peername(tox->m->conferences_object, conference_number, peer_number, name, buffer_room(name_size), false);
+    const uint32_t room = name_size > UINT32_MAX ? UINT32_MAX : (uint32_t)name_size;
+    const int ret = (tox->m != nullptr && tox->m->conferences_object != nullptr)
+                    ? group_peername(tox->m->conferences_object, conference_number, peer_number, name, room, false)
+                    : -1;
     tox_unlock(tox);
 
     return conference_peer_name_copied(ret, error);
 }
 
 bool tox_conference_peer_get_public_key(const Tox *tox, uint32_t conference_number, uint32_t peer_number,
-                                        uint8_t public_key[TOX_PUBLIC_KEY_SIZE], Tox_Err_Conference_Peer_Query *error)
+                                        Tox_Public_Key _Nonnull public_key,
+                                        Tox_Err_Conference_Peer_Query *error)
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const int ret = group_peer_pubkey(tox->m->conferences_object, conference_number, peer_number, public_key, false);
+    const int ret = (tox->m != nullptr && tox->m->conferences_object != nullptr)
+                    ? group_peer_pubkey(tox->m->conferences_object, conference_number, peer_number, public_key, false)
+                    : -1;
     tox_unlock(tox);
 
     switch (ret) {
@@ -2524,7 +2256,9 @@ bool tox_conference_peer_number_is_ours(const Tox *tox, uint32_t conference_numb
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const int ret = group_peernumber_is_ours(tox->m->conferences_object, conference_number, peer_number);
+    const int ret = (tox->m != nullptr && tox->m->conferences_object != nullptr)
+                    ? group_peernumber_is_ours(tox->m->conferences_object, conference_number, peer_number)
+                    : -1;
     tox_unlock(tox);
 
     switch (ret) {
@@ -2553,7 +2287,9 @@ uint32_t tox_conference_offline_peer_count(const Tox *tox, uint32_t conference_n
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const int ret = group_number_peers(tox->m->conferences_object, conference_number, true);
+    const int ret = (tox->m != nullptr && tox->m->conferences_object != nullptr)
+                    ? group_number_peers(tox->m->conferences_object, conference_number, true)
+                    : -1;
     tox_unlock(tox);
 
     if (ret == -1) {
@@ -2562,7 +2298,7 @@ uint32_t tox_conference_offline_peer_count(const Tox *tox, uint32_t conference_n
     }
 
     SET_ERROR_PARAMETER(error, TOX_ERR_CONFERENCE_PEER_QUERY_OK);
-    return ret;
+    return (uint32_t)ret;
 }
 
 size_t tox_conference_offline_peer_get_name_size(const Tox *tox, uint32_t conference_number,
@@ -2571,7 +2307,9 @@ size_t tox_conference_offline_peer_get_name_size(const Tox *tox, uint32_t confer
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const int ret = group_peername_size(tox->m->conferences_object, conference_number, offline_peer_number, true);
+    const int ret = (tox->m != nullptr && tox->m->conferences_object != nullptr)
+                    ? group_peername_size(tox->m->conferences_object, conference_number, offline_peer_number, true)
+                    : -1;
     tox_unlock(tox);
 
     switch (ret) {
@@ -2587,16 +2325,19 @@ size_t tox_conference_offline_peer_get_name_size(const Tox *tox, uint32_t confer
     }
 
     SET_ERROR_PARAMETER(error, TOX_ERR_CONFERENCE_PEER_QUERY_OK);
-    return ret;
+    return (size_t)ret;
 }
 
 bool tox_conference_offline_peer_get_name(const Tox *tox, uint32_t conference_number, uint32_t offline_peer_number,
-        uint8_t *name, size_t name_size, Tox_Err_Conference_Peer_Query *error)
+        uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(name_size) name, size_t name_size,
+        Tox_Err_Conference_Peer_Query *error)
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const int ret = group_peername(tox->m->conferences_object, conference_number, offline_peer_number, name, buffer_room(name_size),
-                                   true);
+    const uint32_t room = name_size > UINT32_MAX ? UINT32_MAX : (uint32_t)name_size;
+    const int ret = (tox->m != nullptr && tox->m->conferences_object != nullptr)
+                    ? group_peername(tox->m->conferences_object, conference_number, offline_peer_number, name, room, true)
+                    : -1;
     tox_unlock(tox);
 
     return conference_peer_name_copied(ret, error);
@@ -2604,11 +2345,13 @@ bool tox_conference_offline_peer_get_name(const Tox *tox, uint32_t conference_nu
 
 bool tox_conference_offline_peer_get_public_key(const Tox *tox, uint32_t conference_number,
         uint32_t offline_peer_number,
-        uint8_t public_key[TOX_PUBLIC_KEY_SIZE], Tox_Err_Conference_Peer_Query *error)
+        Tox_Public_Key _Nonnull public_key, Tox_Err_Conference_Peer_Query *error)
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const int ret = group_peer_pubkey(tox->m->conferences_object, conference_number, offline_peer_number, public_key, true);
+    const int ret = (tox->m != nullptr && tox->m->conferences_object != nullptr)
+                    ? group_peer_pubkey(tox->m->conferences_object, conference_number, offline_peer_number, public_key, true)
+                    : -1;
     tox_unlock(tox);
 
     switch (ret) {
@@ -2634,8 +2377,9 @@ uint64_t tox_conference_offline_peer_get_last_active(const Tox *tox, uint32_t co
     assert(tox != nullptr);
     uint64_t last_active = UINT64_MAX;
     tox_lock(tox);
-    const int ret = group_frozen_last_active(tox->m->conferences_object, conference_number, offline_peer_number,
-                    &last_active);
+    const int ret = (tox->m != nullptr && tox->m->conferences_object != nullptr)
+                    ? group_frozen_last_active(tox->m->conferences_object, conference_number, offline_peer_number, &last_active)
+                    : -1;
     tox_unlock(tox);
 
     switch (ret) {
@@ -2660,7 +2404,9 @@ bool tox_conference_set_max_offline(Tox *tox, uint32_t conference_number,
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const int ret = group_set_max_frozen(tox->m->conferences_object, conference_number, max_offline);
+    const int ret = (tox->m != nullptr && tox->m->conferences_object != nullptr)
+                    ? group_set_max_frozen(tox->m->conferences_object, conference_number, max_offline)
+                    : -1;
     tox_unlock(tox);
 
     if (ret == -1) {
@@ -2678,13 +2424,29 @@ bool tox_conference_invite(Tox *tox, uint32_t friend_number, uint32_t conference
     assert(tox != nullptr);
     tox_lock(tox);
 
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr) {
+        tox_unlock(tox);
+        SET_ERROR_PARAMETER(error, TOX_ERR_CONFERENCE_INVITE_CONFERENCE_NOT_FOUND);
+        return false;
+    }
+
     if (!m_friend_exists(tox->m, m_friend_number(friend_number))) {
         tox_unlock(tox);
         SET_ERROR_PARAMETER(error, TOX_ERR_CONFERENCE_INVITE_FRIEND_NOT_FOUND);
         return false;
     }
 
-    const int ret = invite_friend(tox->m->conferences_object, m_friend_number(friend_number), conference_number);
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    Group_Chats *g_c = TOX_TAKE(tox->m->conferences_object);
+
+    if (g_c == nullptr) {
+        tox_unlock(tox);
+        SET_ERROR_PARAMETER(error, TOX_ERR_CONFERENCE_INVITE_CONFERENCE_NOT_FOUND);
+        return false;
+    }
+
+    const int ret = invite_friend(g_c, tox->m, &env, &tox->events_state, m_friend_number(friend_number), conference_number);
+    m_put_conferences(tox->m, &env, g_c);
     tox_unlock(tox);
 
     switch (ret) {
@@ -2708,7 +2470,8 @@ bool tox_conference_invite(Tox *tox, uint32_t friend_number, uint32_t conference
     return true;
 }
 
-uint32_t tox_conference_join(Tox *tox, uint32_t friend_number, const uint8_t *cookie, size_t length,
+uint32_t tox_conference_join(Tox *tox, uint32_t friend_number,
+                             const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) cookie, size_t length,
                              Tox_Err_Conference_Join *error)
 {
     assert(tox != nullptr);
@@ -2725,7 +2488,25 @@ uint32_t tox_conference_join(Tox *tox, uint32_t friend_number, const uint8_t *co
     }
 
     tox_lock(tox);
-    const int ret = join_groupchat(tox->m->conferences_object, m_friend_number(friend_number), GROUPCHAT_TYPE_TEXT, cookie, length);
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr) {
+        tox_unlock(tox);
+        SET_ERROR_PARAMETER(error, TOX_ERR_CONFERENCE_JOIN_INIT_FAIL);
+        return UINT32_MAX;
+    }
+
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    Group_Chats *g_c = TOX_TAKE(tox->m->conferences_object);
+
+    if (g_c == nullptr) {
+        tox_unlock(tox);
+        SET_ERROR_PARAMETER(error, TOX_ERR_CONFERENCE_JOIN_INIT_FAIL);
+        return UINT32_MAX;
+    }
+
+    const int ret = join_groupchat(g_c, tox->m, &env, &tox->events_state, m_friend_number(friend_number),
+                                   GROUPCHAT_TYPE_TEXT, cookie, (uint16_t)length);
+    m_put_conferences(tox->m, &env, g_c);
     tox_unlock(tox);
 
     switch (ret) {
@@ -2761,10 +2542,11 @@ uint32_t tox_conference_join(Tox *tox, uint32_t friend_number, const uint8_t *co
     }
 
     SET_ERROR_PARAMETER(error, TOX_ERR_CONFERENCE_JOIN_OK);
-    return ret;
+    return (uint32_t)ret;
 }
 
-bool tox_conference_send_message(Tox *tox, uint32_t conference_number, Tox_Message_Type type, const uint8_t *message,
+bool tox_conference_send_message(Tox *tox, uint32_t conference_number, Tox_Message_Type type,
+                                 const uint8_t *_Nonnull TOX_API_COUNTED_BY(length) message,
                                  size_t length, Tox_Err_Conference_Send_Message *error)
 {
     assert(tox != nullptr);
@@ -2775,14 +2557,31 @@ bool tox_conference_send_message(Tox *tox, uint32_t conference_number, Tox_Messa
     }
 
     tox_lock(tox);
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr) {
+        tox_unlock(tox);
+        SET_ERROR_PARAMETER(error, TOX_ERR_CONFERENCE_SEND_MESSAGE_CONFERENCE_NOT_FOUND);
+        return false;
+    }
+
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    Group_Chats *g_c = TOX_TAKE(tox->m->conferences_object);
+
+    if (g_c == nullptr) {
+        tox_unlock(tox);
+        SET_ERROR_PARAMETER(error, TOX_ERR_CONFERENCE_SEND_MESSAGE_CONFERENCE_NOT_FOUND);
+        return false;
+    }
+
     int ret = 0;
 
     if (type == TOX_MESSAGE_TYPE_NORMAL) {
-        ret = group_message_send(tox->m->conferences_object, conference_number, message, length);
+        ret = group_message_send(g_c, tox->m, &env, &tox->events_state, conference_number, message, (uint16_t)length);
     } else {
-        ret = group_action_send(tox->m->conferences_object, conference_number, message, length);
+        ret = group_action_send(g_c, tox->m, &env, &tox->events_state, conference_number, message, (uint16_t)length);
     }
 
+    m_put_conferences(tox->m, &env, g_c);
     tox_unlock(tox);
 
     switch (ret) {
@@ -2815,7 +2614,9 @@ size_t tox_conference_get_title_size(const Tox *tox, uint32_t conference_number,
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const int ret = group_title_get_size(tox->m->conferences_object, conference_number);
+    const int ret = (tox->m != nullptr && tox->m->conferences_object != nullptr)
+                    ? group_title_get_size(tox->m->conferences_object, conference_number)
+                    : -1;
     tox_unlock(tox);
 
     switch (ret) {
@@ -2831,15 +2632,19 @@ size_t tox_conference_get_title_size(const Tox *tox, uint32_t conference_number,
     }
 
     SET_ERROR_PARAMETER(error, TOX_ERR_CONFERENCE_TITLE_OK);
-    return ret;
+    return (size_t)ret;
 }
 
-bool tox_conference_get_title(const Tox *tox, uint32_t conference_number, uint8_t *title, size_t title_size,
+bool tox_conference_get_title(const Tox *tox, uint32_t conference_number,
+                              uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(title_size) title, size_t title_size,
                               Tox_Err_Conference_Title *error)
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const int ret = group_title_get(tox->m->conferences_object, conference_number, title, buffer_room(title_size));
+    const uint32_t room = title_size > UINT32_MAX ? UINT32_MAX : (uint32_t)title_size;
+    const int ret = (tox->m != nullptr && tox->m->conferences_object != nullptr)
+                    ? group_title_get(tox->m->conferences_object, conference_number, title, room)
+                    : -1;
     tox_unlock(tox);
 
     switch (ret) {
@@ -2863,7 +2668,8 @@ bool tox_conference_get_title(const Tox *tox, uint32_t conference_number, uint8_
     return true;
 }
 
-bool tox_conference_set_title(Tox *tox, uint32_t conference_number, const uint8_t *title, size_t length,
+bool tox_conference_set_title(Tox *tox, uint32_t conference_number,
+                              const uint8_t *_Nonnull TOX_API_COUNTED_BY(length) title, size_t length,
                               Tox_Err_Conference_Title *error)
 {
     assert(tox != nullptr);
@@ -2874,7 +2680,24 @@ bool tox_conference_set_title(Tox *tox, uint32_t conference_number, const uint8_
     }
 
     tox_lock(tox);
-    const int ret = group_title_send(tox->m->conferences_object, conference_number, title, length);
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr) {
+        tox_unlock(tox);
+        SET_ERROR_PARAMETER(error, TOX_ERR_CONFERENCE_TITLE_CONFERENCE_NOT_FOUND);
+        return false;
+    }
+
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    Group_Chats *g_c = TOX_TAKE(tox->m->conferences_object);
+
+    if (g_c == nullptr) {
+        tox_unlock(tox);
+        SET_ERROR_PARAMETER(error, TOX_ERR_CONFERENCE_TITLE_CONFERENCE_NOT_FOUND);
+        return false;
+    }
+
+    const int ret = group_title_send(g_c, tox->m, &env, &tox->events_state, conference_number, title, (uint8_t)length);
+    m_put_conferences(tox->m, &env, g_c);
     tox_unlock(tox);
 
     switch (ret) {
@@ -2902,17 +2725,22 @@ size_t tox_conference_get_chatlist_size(const Tox *tox)
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const size_t ret = count_chatlist(tox->m->conferences_object);
+    const size_t ret = (tox->m != nullptr && tox->m->conferences_object != nullptr)
+                       ? count_chatlist(tox->m->conferences_object)
+                       : 0;
     tox_unlock(tox);
     return ret;
 }
 
-bool tox_conference_get_chatlist(const Tox *tox, uint32_t *chatlist, size_t chatlist_count,
-                                 Tox_Err_Conference_Get_Chatlist *error)
+bool tox_conference_get_chatlist(const Tox *tox,
+                                 Tox_Conference_Number *_Nullable TOX_API_COUNTED_BY_OR_NULL(chatlist_count) chatlist,
+                                 size_t chatlist_count, Tox_Err_Conference_Get_Chatlist *error)
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const uint32_t count = count_chatlist(tox->m->conferences_object);
+    const uint32_t count = (tox->m != nullptr && tox->m->conferences_object != nullptr)
+                           ? count_chatlist(tox->m->conferences_object)
+                           : 0;
 
     if (count == 0) {
         tox_unlock(tox);
@@ -2938,7 +2766,9 @@ Tox_Conference_Type tox_conference_get_type(const Tox *tox, uint32_t conference_
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const int ret = group_get_type(tox->m->conferences_object, conference_number);
+    const int ret = (tox->m != nullptr && tox->m->conferences_object != nullptr)
+                    ? group_get_type(tox->m->conferences_object, conference_number)
+                    : -1;
     tox_unlock(tox);
 
     if (ret == -1) {
@@ -2950,12 +2780,13 @@ Tox_Conference_Type tox_conference_get_type(const Tox *tox, uint32_t conference_
     return (Tox_Conference_Type)ret;
 }
 
-bool tox_conference_get_id(const Tox *tox, uint32_t conference_number, Tox_Conference_Id id,
+bool tox_conference_get_id(const Tox *tox, uint32_t conference_number, Tox_Conference_Id _Nullable id,
                            Tox_Err_Conference_Get_Id *error)
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const bool ret = conference_get_id(tox->m->conferences_object, conference_number, id);
+    const bool ret = (tox->m != nullptr && tox->m->conferences_object != nullptr)
+                     && conference_get_id(tox->m->conferences_object, conference_number, id);
     tox_unlock(tox);
 
     if (!ret) {
@@ -2967,7 +2798,7 @@ bool tox_conference_get_id(const Tox *tox, uint32_t conference_number, Tox_Confe
     return true;
 }
 
-uint32_t tox_conference_by_id(const Tox *tox, const Tox_Conference_Id id, Tox_Err_Conference_By_Id *error)
+uint32_t tox_conference_by_id(const Tox *tox, const Tox_Conference_Id _Nullable id, Tox_Err_Conference_By_Id *error)
 {
     assert(tox != nullptr);
 
@@ -2977,7 +2808,9 @@ uint32_t tox_conference_by_id(const Tox *tox, const Tox_Conference_Id id, Tox_Er
     }
 
     tox_lock(tox);
-    const int32_t ret = conference_by_id(tox->m->conferences_object, id);
+    const int32_t ret = (tox->m != nullptr && tox->m->conferences_object != nullptr)
+                        ? conference_by_id(tox->m->conferences_object, id)
+                        : -1;
     tox_unlock(tox);
 
     if (ret == -1) {
@@ -3026,7 +2859,8 @@ static void set_custom_packet_error(int ret, Tox_Err_Friend_Custom_Packet *_Null
 }
 
 // cppcheck-suppress constParameterPointer
-bool tox_friend_send_lossy_packet(Tox *tox, uint32_t friend_number, const uint8_t *data, size_t length,
+bool tox_friend_send_lossy_packet(Tox *tox, uint32_t friend_number,
+                                  const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) data, size_t length,
                                   Tox_Err_Friend_Custom_Packet *error)
 {
     assert(tox != nullptr);
@@ -3052,7 +2886,15 @@ bool tox_friend_send_lossy_packet(Tox *tox, uint32_t friend_number, const uint8_
     }
 
     tox_lock(tox);
-    const int ret = m_send_custom_lossy_packet(tox->m, m_friend_number(friend_number), data, length);
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr) {
+        tox_unlock(tox);
+        SET_ERROR_PARAMETER(error, TOX_ERR_FRIEND_CUSTOM_PACKET_FRIEND_NOT_FOUND);
+        return false;
+    }
+
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    const int ret = m_send_custom_lossy_packet(tox->m, &env, m_friend_number(friend_number), data, (uint32_t)length);
     tox_unlock(tox);
 
     set_custom_packet_error(ret, error);
@@ -3071,7 +2913,8 @@ void tox_callback_friend_lossy_packet(Tox *tox, tox_friend_lossy_packet_cb *call
 }
 
 // cppcheck-suppress constParameterPointer
-bool tox_friend_send_lossless_packet(Tox *tox, uint32_t friend_number, const uint8_t *data,
+bool tox_friend_send_lossless_packet(Tox *tox, uint32_t friend_number,
+                                     const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) data,
                                      size_t length, Tox_Err_Friend_Custom_Packet *error)
 {
     assert(tox != nullptr);
@@ -3092,7 +2935,15 @@ bool tox_friend_send_lossless_packet(Tox *tox, uint32_t friend_number, const uin
     }
 
     tox_lock(tox);
-    const int ret = send_custom_lossless_packet(tox->m, m_friend_number(friend_number), data, length);
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr) {
+        tox_unlock(tox);
+        SET_ERROR_PARAMETER(error, TOX_ERR_FRIEND_CUSTOM_PACKET_FRIEND_NOT_FOUND);
+        return false;
+    }
+
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    const int ret = send_custom_lossless_packet(tox->m, &env, m_friend_number(friend_number), data, (uint32_t)length);
     tox_unlock(tox);
 
     set_custom_packet_error(ret, error);
@@ -3100,7 +2951,8 @@ bool tox_friend_send_lossless_packet(Tox *tox, uint32_t friend_number, const uin
     return ret == 0;
 }
 
-bool tox_friend_send_lossless_packet_any_id(Tox *tox, uint32_t friend_number, const uint8_t *data,
+bool tox_friend_send_lossless_packet_any_id(Tox *tox, uint32_t friend_number,
+        const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(length) data,
         size_t length, Tox_Err_Friend_Custom_Packet *error)
 {
     assert(tox != nullptr);
@@ -3121,7 +2973,15 @@ bool tox_friend_send_lossless_packet_any_id(Tox *tox, uint32_t friend_number, co
     }
 
     tox_lock(tox);
-    const int ret = m_send_lossless_packet(tox->m, m_friend_number(friend_number), data, length);
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr) {
+        tox_unlock(tox);
+        SET_ERROR_PARAMETER(error, TOX_ERR_FRIEND_CUSTOM_PACKET_FRIEND_NOT_FOUND);
+        return false;
+    }
+
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    const int ret = m_send_lossless_packet(tox->m, &env, m_friend_number(friend_number), data, (uint32_t)length);
     tox_unlock(tox);
 
     set_custom_packet_error(ret, error);
@@ -3138,13 +2998,17 @@ void tox_callback_friend_lossless_packet(Tox *tox, tox_friend_lossless_packet_cb
     }
 }
 
-void tox_self_get_dht_id(const Tox *tox, Tox_Dht_Id dht_id)
+void tox_self_get_dht_id(const Tox *tox, Tox_Dht_Id _Nullable dht_id)
 {
     assert(tox != nullptr);
 
     if (dht_id != nullptr) {
         tox_lock(tox);
-        memcpy(dht_id, dht_get_self_public_key(tox->m->dht), CRYPTO_PUBLIC_KEY_SIZE);
+
+        if (tox->m != nullptr && tox->m->dht != nullptr) {
+            memcpy(dht_id, dht_get_self_public_key(tox->m->dht), CRYPTO_PUBLIC_KEY_SIZE);
+        }
+
         tox_unlock(tox);
     }
 }
@@ -3292,8 +3156,11 @@ void tox_callback_group_join_fail(Tox *tox, tox_group_join_fail_cb *callback)
     tox->group_join_fail_callback = callback;
 }
 
-uint32_t tox_group_new(Tox *tox, Tox_Group_Privacy_State privacy_state, const uint8_t *group_name,
-                       size_t group_name_length, const uint8_t *name, size_t name_length, Tox_Err_Group_New *error)
+uint32_t tox_group_new(Tox *tox, Tox_Group_Privacy_State privacy_state,
+                       const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(group_name_length) group_name,
+                       size_t group_name_length,
+                       const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(name_length) name,
+                       size_t name_length, Tox_Err_Group_New *error)
 {
     assert(tox != nullptr);
 
@@ -3303,13 +3170,30 @@ uint32_t tox_group_new(Tox *tox, Tox_Group_Privacy_State privacy_state, const ui
     }
 
     tox_lock(tox);
-    const int ret = gc_group_add(tox->m->group_handler, (Group_Privacy_State) privacy_state,
-                                 group_name, group_name_length, name, name_length);
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr || tox->ev == nullptr) {
+        tox_unlock(tox);
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_NEW_INIT);
+        return UINT32_MAX;
+    }
+
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    GC_Session *c = TOX_TAKE(tox->m->group_handler);
+
+    if (c == nullptr) {
+        tox_unlock(tox);
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_NEW_INIT);
+        return UINT32_MAX;
+    }
+
+    const int ret = gc_group_add(c, tox->m, &env, tox->ev, (Group_Privacy_State) privacy_state,
+                                 group_name, (uint16_t)group_name_length, name, name_length);
+    m_put_group_handler(tox->m, &env, tox->ev, c);
     tox_unlock(tox);
 
     if (ret >= 0) {
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_NEW_OK);
-        return ret;
+        return (uint32_t)ret;
     }
 
     switch (ret) {
@@ -3340,13 +3224,15 @@ uint32_t tox_group_new(Tox *tox, Tox_Group_Privacy_State privacy_state, const ui
     }
 
     /* can't happen */
-    LOGGER_FATAL(tox->m->log, "impossible return value: %d", ret);
+    LOGGER_FATAL(tox->log, "impossible return value: %d", ret);
 
     return UINT32_MAX;
 }
 
-uint32_t tox_group_join(Tox *tox, const Tox_Group_Chat_Id chat_id, const uint8_t *name, size_t name_length,
-                        const uint8_t *password, size_t password_length, Tox_Err_Group_Join *error)
+uint32_t tox_group_join(Tox *tox, const Tox_Group_Chat_Id _Nullable chat_id,
+                        const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(name_length) name, size_t name_length,
+                        const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(password_length) password,
+                        size_t password_length, Tox_Err_Group_Join *error)
 {
     assert(tox != nullptr);
 
@@ -3356,12 +3242,30 @@ uint32_t tox_group_join(Tox *tox, const Tox_Group_Chat_Id chat_id, const uint8_t
     }
 
     tox_lock(tox);
-    const int ret = gc_group_join(tox->m->group_handler, chat_id, name, name_length, password, password_length);
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr || tox->ev == nullptr) {
+        tox_unlock(tox);
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_JOIN_INIT);
+        return UINT32_MAX;
+    }
+
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    GC_Session *c = TOX_TAKE(tox->m->group_handler);
+
+    if (c == nullptr) {
+        tox_unlock(tox);
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_JOIN_INIT);
+        return UINT32_MAX;
+    }
+
+    const int ret = gc_group_join(c, tox->m, &env, tox->ev, chat_id, name, name_length,
+                                  password, (uint16_t)password_length);
+    m_put_group_handler(tox->m, &env, tox->ev, c);
     tox_unlock(tox);
 
     if (ret >= 0) {
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_JOIN_OK);
-        return ret;
+        return (uint32_t)ret;
     }
 
     switch (ret) {
@@ -3397,7 +3301,7 @@ uint32_t tox_group_join(Tox *tox, const Tox_Group_Chat_Id chat_id, const uint8_t
     }
 
     /* can't happen */
-    LOGGER_FATAL(tox->m->log, "impossible return value: %d", ret);
+    LOGGER_FATAL(tox->log, "impossible return value: %d", ret);
 
     return UINT32_MAX;
 }
@@ -3407,7 +3311,9 @@ bool tox_group_is_connected(const Tox *tox, uint32_t group_number, Tox_Err_Group
     assert(tox != nullptr);
 
     tox_lock(tox);
-    const GC_Chat *chat = gc_get_group(tox->m->group_handler, gc_group_number(group_number));
+    const GC_Chat *chat = (tox->m != nullptr && tox->m->group_handler != nullptr)
+                          ? gc_get_group_const(tox->m->group_handler, gc_group_number(group_number))
+                          : nullptr;
 
     if (chat == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_IS_CONNECTED_GROUP_NOT_FOUND);
@@ -3423,26 +3329,46 @@ bool tox_group_is_connected(const Tox *tox, uint32_t group_number, Tox_Err_Group
     return ret;
 }
 
-bool tox_group_disconnect(const Tox *tox, uint32_t group_number, Tox_Err_Group_Disconnect *error)
+bool tox_group_disconnect(Tox *tox, uint32_t group_number, Tox_Err_Group_Disconnect *error)
 {
     assert(tox != nullptr);
 
     tox_lock(tox);
-    GC_Chat *chat = gc_get_group(tox->m->group_handler, gc_group_number(group_number));
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_DISCONNECT_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return false;
+    }
+
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    GC_Session *c = TOX_TAKE(tox->m->group_handler);
+
+    if (c == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_DISCONNECT_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return false;
+    }
+
+    const int gnum = gc_group_number(group_number);
+    const GC_Chat *chat = gc_get_group_const(c, gnum);
 
     if (chat == nullptr) {
+        m_put_group_handler(tox->m, &env, tox->ev, c);
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_DISCONNECT_GROUP_NOT_FOUND);
         tox_unlock(tox);
         return false;
     }
 
     if (chat->connection_state == CS_DISCONNECTED) {
+        m_put_group_handler(tox->m, &env, tox->ev, c);
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_DISCONNECT_ALREADY_DISCONNECTED);
         tox_unlock(tox);
         return false;
     }
 
-    const bool ret = gc_disconnect_from_group(tox->m->group_handler, chat);
+    const bool ret = gc_disconnect_from_group(c, tox->m, &env, gnum);
+    m_put_group_handler(tox->m, &env, tox->ev, c);
 
     tox_unlock(tox);
 
@@ -3456,7 +3382,8 @@ bool tox_group_disconnect(const Tox *tox, uint32_t group_number, Tox_Err_Group_D
     return true;
 }
 
-bool tox_group_leave(Tox *tox, uint32_t group_number, const uint8_t *part_message, size_t length,
+bool tox_group_leave(Tox *tox, uint32_t group_number,
+                     const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) part_message, size_t length,
                      Tox_Err_Group_Leave *error)
 {
     assert(tox != nullptr);
@@ -3467,15 +3394,33 @@ bool tox_group_leave(Tox *tox, uint32_t group_number, const uint8_t *part_messag
     }
 
     tox_lock(tox);
-    GC_Chat *chat = gc_get_group(tox->m->group_handler, gc_group_number(group_number));
 
-    if (chat == nullptr) {
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_LEAVE_GROUP_NOT_FOUND);
         tox_unlock(tox);
         return false;
     }
 
-    const int ret = gc_group_exit(tox->m->group_handler, chat, part_message, length);
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    GC_Session *c = TOX_TAKE(tox->m->group_handler);
+
+    if (c == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_LEAVE_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return false;
+    }
+
+    const int gnum = gc_group_number(group_number);
+
+    if (gc_get_group_const(c, gnum) == nullptr) {
+        m_put_group_handler(tox->m, &env, tox->ev, c);
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_LEAVE_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return false;
+    }
+
+    const int ret = gc_group_exit(c, tox->m, &env, gnum, part_message, (uint16_t)length);
+    m_put_group_handler(tox->m, &env, tox->ev, c);
     tox_unlock(tox);
 
     switch (ret) {
@@ -3496,12 +3441,13 @@ bool tox_group_leave(Tox *tox, uint32_t group_number, const uint8_t *part_messag
     }
 
     /* can't happen */
-    LOGGER_FATAL(tox->m->log, "impossible return value: %d", ret);
+    LOGGER_FATAL(tox->log, "impossible return value: %d", ret);
 
     return false;
 }
 
-bool tox_group_self_set_name(Tox *tox, uint32_t group_number, const uint8_t *name, size_t length,
+bool tox_group_self_set_name(Tox *tox, uint32_t group_number,
+                             const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) name, size_t length,
                              Tox_Err_Group_Self_Name_Set *error)
 {
     assert(tox != nullptr);
@@ -3512,7 +3458,24 @@ bool tox_group_self_set_name(Tox *tox, uint32_t group_number, const uint8_t *nam
     }
 
     tox_lock(tox);
-    const int ret = gc_set_self_nick(tox->m, gc_group_number(group_number), name, length);
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SELF_NAME_SET_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return false;
+    }
+
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    GC_Session *c = TOX_TAKE(tox->m->group_handler);
+
+    if (c == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SELF_NAME_SET_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return false;
+    }
+
+    const int ret = gc_set_self_nick(c, tox->m, &env, gc_group_number(group_number), name, (uint16_t)length);
+    m_put_group_handler(tox->m, &env, tox->ev, c);
     tox_unlock(tox);
 
     switch (ret) {
@@ -3543,7 +3506,7 @@ bool tox_group_self_set_name(Tox *tox, uint32_t group_number, const uint8_t *nam
     }
 
     /* can't happen */
-    LOGGER_FATAL(tox->m->log, "impossible return value: %d", ret);
+    LOGGER_FATAL(tox->log, "impossible return value: %d", ret);
 
     return false;
 }
@@ -3553,7 +3516,9 @@ size_t tox_group_self_get_name_size(const Tox *tox, uint32_t group_number, Tox_E
     assert(tox != nullptr);
 
     tox_lock(tox);
-    const GC_Chat *chat = gc_get_group(tox->m->group_handler, gc_group_number(group_number));
+    const GC_Chat *chat = (tox->m != nullptr && tox->m->group_handler != nullptr)
+                          ? gc_get_group_const(tox->m->group_handler, gc_group_number(group_number))
+                          : nullptr;
 
     if (chat == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SELF_QUERY_GROUP_NOT_FOUND);
@@ -3569,13 +3534,16 @@ size_t tox_group_self_get_name_size(const Tox *tox, uint32_t group_number, Tox_E
     return ret;
 }
 
-bool tox_group_self_get_name(const Tox *tox, uint32_t group_number, uint8_t *name, size_t name_size,
+bool tox_group_self_get_name(const Tox *tox, uint32_t group_number,
+                             uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(name_size) name, size_t name_size,
                              Tox_Err_Group_Self_Query *error)
 {
     assert(tox != nullptr);
 
     tox_lock(tox);
-    const GC_Chat *chat = gc_get_group(tox->m->group_handler, gc_group_number(group_number));
+    const GC_Chat *chat = (tox->m != nullptr && tox->m->group_handler != nullptr)
+                          ? gc_get_group_const(tox->m->group_handler, gc_group_number(group_number))
+                          : nullptr;
 
     if (chat == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SELF_QUERY_GROUP_NOT_FOUND);
@@ -3583,7 +3551,8 @@ bool tox_group_self_get_name(const Tox *tox, uint32_t group_number, uint8_t *nam
         return false;
     }
 
-    const bool copied = gc_get_self_nick(chat, name, buffer_room(name_size));
+    const uint32_t room = name_size > UINT32_MAX ? UINT32_MAX : (uint32_t)name_size;
+    const bool copied = gc_get_self_nick(chat, name, room);
     tox_unlock(tox);
 
     if (!copied) {
@@ -3600,7 +3569,24 @@ bool tox_group_self_set_status(Tox *tox, uint32_t group_number, Tox_User_Status 
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const int ret = gc_set_self_status(tox->m, gc_group_number(group_number), (Group_Peer_Status) status);
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SELF_STATUS_SET_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return false;
+    }
+
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    GC_Session *c = TOX_TAKE(tox->m->group_handler);
+
+    if (c == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SELF_STATUS_SET_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return false;
+    }
+
+    const int ret = gc_set_self_status(c, tox->m, &env, gc_group_number(group_number), (Group_Peer_Status) status);
+    m_put_group_handler(tox->m, &env, tox->ev, c);
     tox_unlock(tox);
 
     switch (ret) {
@@ -3621,7 +3607,7 @@ bool tox_group_self_set_status(Tox *tox, uint32_t group_number, Tox_User_Status 
     }
 
     /* can't happen */
-    LOGGER_FATAL(tox->m->log, "impossible return value: %d", ret);
+    LOGGER_FATAL(tox->log, "impossible return value: %d", ret);
 
     return false;
 }
@@ -3631,7 +3617,9 @@ Tox_User_Status tox_group_self_get_status(const Tox *tox, uint32_t group_number,
     assert(tox != nullptr);
 
     tox_lock(tox);
-    const GC_Chat *chat = gc_get_group(tox->m->group_handler, gc_group_number(group_number));
+    const GC_Chat *chat = (tox->m != nullptr && tox->m->group_handler != nullptr)
+                          ? gc_get_group_const(tox->m->group_handler, gc_group_number(group_number))
+                          : nullptr;
 
     if (chat == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SELF_QUERY_GROUP_NOT_FOUND);
@@ -3652,7 +3640,9 @@ Tox_Group_Role tox_group_self_get_role(const Tox *tox, uint32_t group_number, To
     assert(tox != nullptr);
 
     tox_lock(tox);
-    const GC_Chat *chat = gc_get_group(tox->m->group_handler, gc_group_number(group_number));
+    const GC_Chat *chat = (tox->m != nullptr && tox->m->group_handler != nullptr)
+                          ? gc_get_group_const(tox->m->group_handler, gc_group_number(group_number))
+                          : nullptr;
 
     if (chat == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SELF_QUERY_GROUP_NOT_FOUND);
@@ -3673,7 +3663,9 @@ uint32_t tox_group_self_get_peer_id(const Tox *tox, uint32_t group_number, Tox_E
     assert(tox != nullptr);
 
     tox_lock(tox);
-    const GC_Chat *chat = gc_get_group(tox->m->group_handler, gc_group_number(group_number));
+    const GC_Chat *chat = (tox->m != nullptr && tox->m->group_handler != nullptr)
+                          ? gc_get_group_const(tox->m->group_handler, gc_group_number(group_number))
+                          : nullptr;
 
     if (chat == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SELF_QUERY_GROUP_NOT_FOUND);
@@ -3689,13 +3681,15 @@ uint32_t tox_group_self_get_peer_id(const Tox *tox, uint32_t group_number, Tox_E
     return gc_peer_id_to_int(ret);
 }
 
-bool tox_group_self_get_public_key(const Tox *tox, uint32_t group_number, Tox_Public_Key public_key,
+bool tox_group_self_get_public_key(const Tox *tox, uint32_t group_number, Tox_Public_Key _Nullable public_key,
                                    Tox_Err_Group_Self_Query *error)
 {
     assert(tox != nullptr);
 
     tox_lock(tox);
-    const GC_Chat *chat = gc_get_group(tox->m->group_handler, gc_group_number(group_number));
+    const GC_Chat *chat = (tox->m != nullptr && tox->m->group_handler != nullptr)
+                          ? gc_get_group_const(tox->m->group_handler, gc_group_number(group_number))
+                          : nullptr;
 
     if (chat == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SELF_QUERY_GROUP_NOT_FOUND);
@@ -3717,7 +3711,9 @@ size_t tox_group_peer_get_name_size(const Tox *tox, uint32_t group_number, uint3
     assert(tox != nullptr);
 
     tox_lock(tox);
-    const GC_Chat *chat = gc_get_group(tox->m->group_handler, gc_group_number(group_number));
+    const GC_Chat *chat = (tox->m != nullptr && tox->m->group_handler != nullptr)
+                          ? gc_get_group_const(tox->m->group_handler, gc_group_number(group_number))
+                          : nullptr;
 
     if (chat == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_PEER_QUERY_GROUP_NOT_FOUND);
@@ -3733,17 +3729,20 @@ size_t tox_group_peer_get_name_size(const Tox *tox, uint32_t group_number, uint3
         return SIZE_MAX;
     } else {
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_PEER_QUERY_OK);
-        return ret;
+        return (size_t)ret;
     }
 }
 
-bool tox_group_peer_get_name(const Tox *tox, uint32_t group_number, uint32_t peer_number, uint8_t *name,
+bool tox_group_peer_get_name(const Tox *tox, uint32_t group_number, uint32_t peer_number,
+                             uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(name_size) name,
                              size_t name_size, Tox_Err_Group_Peer_Query *error)
 {
     assert(tox != nullptr);
 
     tox_lock(tox);
-    const GC_Chat *chat = gc_get_group(tox->m->group_handler, gc_group_number(group_number));
+    const GC_Chat *chat = (tox->m != nullptr && tox->m->group_handler != nullptr)
+                          ? gc_get_group_const(tox->m->group_handler, gc_group_number(group_number))
+                          : nullptr;
 
     if (chat == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_PEER_QUERY_GROUP_NOT_FOUND);
@@ -3751,7 +3750,8 @@ bool tox_group_peer_get_name(const Tox *tox, uint32_t group_number, uint32_t pee
         return false;
     }
 
-    const int ret = gc_get_peer_nick(chat, gc_peer_id_from_int(peer_number), name, buffer_room(name_size));
+    const uint32_t room = name_size > UINT32_MAX ? UINT32_MAX : (uint32_t)name_size;
+    const int ret = gc_get_peer_nick(chat, gc_peer_id_from_int(peer_number), name, room);
     tox_unlock(tox);
 
     if (ret == -1) {
@@ -3773,7 +3773,9 @@ Tox_User_Status tox_group_peer_get_status(const Tox *tox, uint32_t group_number,
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const GC_Chat *chat = gc_get_group(tox->m->group_handler, gc_group_number(group_number));
+    const GC_Chat *chat = (tox->m != nullptr && tox->m->group_handler != nullptr)
+                          ? gc_get_group_const(tox->m->group_handler, gc_group_number(group_number))
+                          : nullptr;
 
     if (chat == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_PEER_QUERY_GROUP_NOT_FOUND);
@@ -3799,7 +3801,9 @@ Tox_Group_Role tox_group_peer_get_role(const Tox *tox, uint32_t group_number, ui
     assert(tox != nullptr);
 
     tox_lock(tox);
-    const GC_Chat *chat = gc_get_group(tox->m->group_handler, gc_group_number(group_number));
+    const GC_Chat *chat = (tox->m != nullptr && tox->m->group_handler != nullptr)
+                          ? gc_get_group_const(tox->m->group_handler, gc_group_number(group_number))
+                          : nullptr;
 
     if (chat == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_PEER_QUERY_GROUP_NOT_FOUND);
@@ -3820,13 +3824,15 @@ Tox_Group_Role tox_group_peer_get_role(const Tox *tox, uint32_t group_number, ui
 }
 
 bool tox_group_peer_get_public_key(const Tox *tox, uint32_t group_number, uint32_t peer_number,
-                                   Tox_Public_Key public_key,
+                                   Tox_Public_Key _Nullable public_key,
                                    Tox_Err_Group_Peer_Query *error)
 {
     assert(tox != nullptr);
 
     tox_lock(tox);
-    const GC_Chat *chat = gc_get_group(tox->m->group_handler, gc_group_number(group_number));
+    const GC_Chat *chat = (tox->m != nullptr && tox->m->group_handler != nullptr)
+                          ? gc_get_group_const(tox->m->group_handler, gc_group_number(group_number))
+                          : nullptr;
 
     if (chat == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_PEER_QUERY_GROUP_NOT_FOUND);
@@ -3852,7 +3858,9 @@ Tox_Connection tox_group_peer_get_connection_status(const Tox *tox, uint32_t gro
     assert(tox != nullptr);
 
     tox_lock(tox);
-    const GC_Chat *chat = gc_get_group(tox->m->group_handler, gc_group_number(group_number));
+    const GC_Chat *chat = (tox->m != nullptr && tox->m->group_handler != nullptr && tox->mono_time != nullptr)
+                          ? gc_get_group_const(tox->m->group_handler, gc_group_number(group_number))
+                          : nullptr;
 
     if (chat == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_PEER_QUERY_GROUP_NOT_FOUND);
@@ -3860,7 +3868,7 @@ Tox_Connection tox_group_peer_get_connection_status(const Tox *tox, uint32_t gro
         return TOX_CONNECTION_NONE;
     }
 
-    const unsigned int ret = gc_get_peer_connection_status(chat, gc_peer_id_from_int(peer_number));
+    const unsigned int ret = gc_get_peer_connection_status(chat, tox->mono_time, gc_peer_id_from_int(peer_number));
     tox_unlock(tox);
 
     if (ret == 0) {
@@ -3872,35 +3880,55 @@ Tox_Connection tox_group_peer_get_connection_status(const Tox *tox, uint32_t gro
     return (Tox_Connection)ret;
 }
 
-bool tox_group_set_topic(Tox *tox, uint32_t group_number, const uint8_t *topic, size_t length,
+bool tox_group_set_topic(Tox *tox, uint32_t group_number,
+                         const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) topic, size_t length,
                          Tox_Err_Group_Topic_Set *error)
 {
     assert(tox != nullptr);
 
     // A NULL topic unsets it, whatever its length.
-    const size_t topic_length = topic != nullptr ? length : 0;
-
-    if (topic_length > TOX_GROUP_MAX_TOPIC_LENGTH) {
+    if (topic != nullptr && length > TOX_GROUP_MAX_TOPIC_LENGTH) {
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_TOPIC_SET_TOO_LONG);
         return false;
     }
 
     tox_lock(tox);
-    GC_Chat *chat = gc_get_group(tox->m->group_handler, gc_group_number(group_number));
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_TOPIC_SET_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return false;
+    }
+
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    GC_Session *c = TOX_TAKE(tox->m->group_handler);
+
+    if (c == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_TOPIC_SET_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return false;
+    }
+
+    GC_Chat *chat = gc_get_group(c, gc_group_number(group_number));
 
     if (chat == nullptr) {
+        m_put_group_handler(tox->m, &env, tox->ev, c);
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_TOPIC_SET_GROUP_NOT_FOUND);
         tox_unlock(tox);
         return false;
     }
 
     if (chat->connection_state == CS_DISCONNECTED) {
+        m_put_group_handler(tox->m, &env, tox->ev, c);
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_TOPIC_SET_DISCONNECTED);
         tox_unlock(tox);
         return false;
     }
 
-    const int ret = gc_set_topic(chat, topic, topic_length);
+    const int ret = topic != nullptr
+                    ? gc_set_topic(chat, tox->m, &env, topic, (uint16_t)length)
+                    : gc_set_topic(chat, tox->m, &env, nullptr, 0);
+    m_put_group_handler(tox->m, &env, tox->ev, c);
     tox_unlock(tox);
 
     switch (ret) {
@@ -3931,7 +3959,7 @@ bool tox_group_set_topic(Tox *tox, uint32_t group_number, const uint8_t *topic, 
     }
 
     /* can't happen */
-    LOGGER_FATAL(tox->m->log, "impossible return value: %d", ret);
+    LOGGER_FATAL(tox->log, "impossible return value: %d", ret);
 
     return false;
 }
@@ -3941,7 +3969,9 @@ size_t tox_group_get_topic_size(const Tox *tox, uint32_t group_number, Tox_Err_G
     assert(tox != nullptr);
 
     tox_lock(tox);
-    const GC_Chat *chat = gc_get_group(tox->m->group_handler, gc_group_number(group_number));
+    const GC_Chat *chat = (tox->m != nullptr && tox->m->group_handler != nullptr)
+                          ? gc_get_group_const(tox->m->group_handler, gc_group_number(group_number))
+                          : nullptr;
 
     if (chat == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_STATE_QUERY_GROUP_NOT_FOUND);
@@ -3969,12 +3999,16 @@ static bool group_state_copied(bool copied, Tox_Err_Group_State_Query *_Nullable
     return true;
 }
 
-bool tox_group_get_topic(const Tox *tox, uint32_t group_number, uint8_t *topic, size_t topic_size, Tox_Err_Group_State_Query *error)
+bool tox_group_get_topic(const Tox *tox, uint32_t group_number,
+                         uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(topic_size) topic, size_t topic_size,
+                         Tox_Err_Group_State_Query *error)
 {
     assert(tox != nullptr);
 
     tox_lock(tox);
-    const GC_Chat *chat = gc_get_group(tox->m->group_handler, gc_group_number(group_number));
+    const GC_Chat *chat = (tox->m != nullptr && tox->m->group_handler != nullptr)
+                          ? gc_get_group_const(tox->m->group_handler, gc_group_number(group_number))
+                          : nullptr;
 
     if (chat == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_STATE_QUERY_GROUP_NOT_FOUND);
@@ -3982,7 +4016,8 @@ bool tox_group_get_topic(const Tox *tox, uint32_t group_number, uint8_t *topic, 
         return false;
     }
 
-    const bool copied = gc_get_topic(chat, topic, buffer_room(topic_size));
+    const uint32_t room = topic_size > UINT32_MAX ? UINT32_MAX : (uint32_t)topic_size;
+    const bool copied = gc_get_topic(chat, topic, room);
     tox_unlock(tox);
 
     return group_state_copied(copied, error);
@@ -3993,7 +4028,9 @@ size_t tox_group_get_name_size(const Tox *tox, uint32_t group_number, Tox_Err_Gr
     assert(tox != nullptr);
 
     tox_lock(tox);
-    const GC_Chat *chat = gc_get_group(tox->m->group_handler, gc_group_number(group_number));
+    const GC_Chat *chat = (tox->m != nullptr && tox->m->group_handler != nullptr)
+                          ? gc_get_group_const(tox->m->group_handler, gc_group_number(group_number))
+                          : nullptr;
 
     if (chat == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_STATE_QUERY_GROUP_NOT_FOUND);
@@ -4009,12 +4046,16 @@ size_t tox_group_get_name_size(const Tox *tox, uint32_t group_number, Tox_Err_Gr
     return ret;
 }
 
-bool tox_group_get_name(const Tox *tox, uint32_t group_number, uint8_t *name, size_t name_size, Tox_Err_Group_State_Query *error)
+bool tox_group_get_name(const Tox *tox, uint32_t group_number,
+                        uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(name_size) name, size_t name_size,
+                        Tox_Err_Group_State_Query *error)
 {
     assert(tox != nullptr);
 
     tox_lock(tox);
-    const GC_Chat *chat = gc_get_group(tox->m->group_handler, gc_group_number(group_number));
+    const GC_Chat *chat = (tox->m != nullptr && tox->m->group_handler != nullptr)
+                          ? gc_get_group_const(tox->m->group_handler, gc_group_number(group_number))
+                          : nullptr;
 
     if (chat == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_STATE_QUERY_GROUP_NOT_FOUND);
@@ -4022,18 +4063,22 @@ bool tox_group_get_name(const Tox *tox, uint32_t group_number, uint8_t *name, si
         return false;
     }
 
-    const bool copied = gc_get_group_name(chat, name, buffer_room(name_size));
+    const uint32_t room = name_size > UINT32_MAX ? UINT32_MAX : (uint32_t)name_size;
+    const bool copied = gc_get_group_name(chat, name, room);
     tox_unlock(tox);
 
     return group_state_copied(copied, error);
 }
 
-bool tox_group_get_chat_id(const Tox *tox, uint32_t group_number, Tox_Group_Chat_Id chat_id, Tox_Err_Group_State_Query *error)
+bool tox_group_get_chat_id(const Tox *tox, uint32_t group_number, Tox_Group_Chat_Id _Nullable chat_id,
+                           Tox_Err_Group_State_Query *error)
 {
     assert(tox != nullptr);
 
     tox_lock(tox);
-    const GC_Chat *chat = gc_get_group(tox->m->group_handler, gc_group_number(group_number));
+    const GC_Chat *chat = (tox->m != nullptr && tox->m->group_handler != nullptr)
+                          ? gc_get_group_const(tox->m->group_handler, gc_group_number(group_number))
+                          : nullptr;
 
     if (chat == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_STATE_QUERY_GROUP_NOT_FOUND);
@@ -4048,7 +4093,31 @@ bool tox_group_get_chat_id(const Tox *tox, uint32_t group_number, Tox_Group_Chat
     return true;
 }
 
-Tox_Group_Number tox_group_by_id(const Tox *tox, const Tox_Group_Chat_Id chat_id, Tox_Err_Group_By_Id *error)
+static const GC_Chat *_Nullable find_group_by_chat_id(
+    const GC_Session *_Nonnull c, const uint8_t chat_id[_Nonnull CHAT_ID_SIZE])
+{
+    if (c->chats == nullptr) {
+        return nullptr;
+    }
+
+    const uint32_t limit = c->num_chats < c->chats_cap ? c->num_chats : c->chats_cap;
+
+    for (uint32_t i = 0; i < limit; ++i) {
+        const GC_Chat *chat = &c->chats[i];
+
+        if (!gc_group_is_valid(chat)) {
+            continue;
+        }
+
+        if (memcmp(chat_id, get_chat_id(&chat->chat_public_key), CHAT_ID_SIZE) == 0) {
+            return chat;
+        }
+    }
+
+    return nullptr;
+}
+
+Tox_Group_Number tox_group_by_id(const Tox *tox, const Tox_Group_Chat_Id _Nullable chat_id, Tox_Err_Group_By_Id *error)
 {
     assert(tox != nullptr);
 
@@ -4058,7 +4127,9 @@ Tox_Group_Number tox_group_by_id(const Tox *tox, const Tox_Group_Chat_Id chat_id
     }
 
     tox_lock(tox);
-    const GC_Chat *chat = gc_get_group_by_public_key(tox->m->group_handler, chat_id);
+    const GC_Chat *chat = (tox->m != nullptr && tox->m->group_handler != nullptr)
+                          ? find_group_by_chat_id(tox->m->group_handler, chat_id)
+                          : nullptr;
 
     if (chat == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_BY_ID_NOT_FOUND);
@@ -4067,7 +4138,7 @@ Tox_Group_Number tox_group_by_id(const Tox *tox, const Tox_Group_Chat_Id chat_id
     }
 
     SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_BY_ID_OK);
-    const uint32_t ret = chat->group_number;
+    const uint32_t ret = (uint32_t)chat->group_number;
     tox_unlock(tox);
 
     return ret;
@@ -4078,19 +4149,24 @@ uint32_t tox_group_get_group_list_size(const Tox *tox)
     assert(tox != nullptr);
 
     tox_lock(tox);
-    const uint32_t ret = gc_count_groups(tox->m->group_handler);
+    const uint32_t ret = (tox->m != nullptr && tox->m->group_handler != nullptr)
+                         ? gc_count_groups(tox->m->group_handler)
+                         : 0;
     tox_unlock(tox);
 
     return ret;
 }
 
-bool tox_group_get_group_list(const Tox *tox, Tox_Group_Number group_list[], size_t group_list_count,
-                              Tox_Err_Group_Get_Group_List *error)
+bool tox_group_get_group_list(const Tox *tox,
+                              Tox_Group_Number *_Nullable TOX_API_COUNTED_BY_OR_NULL(group_list_count) group_list,
+                              size_t group_list_count, Tox_Err_Group_Get_Group_List *error)
 {
     assert(tox != nullptr);
 
     tox_lock(tox);
-    const uint32_t count = gc_count_groups(tox->m->group_handler);
+    const uint32_t count = (tox->m != nullptr && tox->m->group_handler != nullptr)
+                           ? gc_count_groups(tox->m->group_handler)
+                           : 0;
 
     if (count == 0) {
         tox_unlock(tox);
@@ -4116,7 +4192,9 @@ Tox_Group_Privacy_State tox_group_get_privacy_state(const Tox *tox, uint32_t gro
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const GC_Chat *chat = gc_get_group(tox->m->group_handler, gc_group_number(group_number));
+    const GC_Chat *chat = (tox->m != nullptr && tox->m->group_handler != nullptr)
+                          ? gc_get_group_const(tox->m->group_handler, gc_group_number(group_number))
+                          : nullptr;
 
     if (chat == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_STATE_QUERY_GROUP_NOT_FOUND);
@@ -4137,7 +4215,9 @@ Tox_Group_Topic_Lock tox_group_get_topic_lock(const Tox *tox, uint32_t group_num
     assert(tox != nullptr);
 
     tox_lock(tox);
-    const GC_Chat *chat = gc_get_group(tox->m->group_handler, gc_group_number(group_number));
+    const GC_Chat *chat = (tox->m != nullptr && tox->m->group_handler != nullptr)
+                          ? gc_get_group_const(tox->m->group_handler, gc_group_number(group_number))
+                          : nullptr;
 
     if (chat == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_STATE_QUERY_GROUP_NOT_FOUND);
@@ -4159,7 +4239,9 @@ Tox_Group_Voice_State tox_group_get_voice_state(const Tox *tox, uint32_t group_n
     assert(tox != nullptr);
 
     tox_lock(tox);
-    const GC_Chat *chat = gc_get_group(tox->m->group_handler, gc_group_number(group_number));
+    const GC_Chat *chat = (tox->m != nullptr && tox->m->group_handler != nullptr)
+                          ? gc_get_group_const(tox->m->group_handler, gc_group_number(group_number))
+                          : nullptr;
 
     if (chat == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_STATE_QUERY_GROUP_NOT_FOUND);
@@ -4180,7 +4262,9 @@ uint16_t tox_group_get_peer_limit(const Tox *tox, uint32_t group_number, Tox_Err
     assert(tox != nullptr);
 
     tox_lock(tox);
-    const GC_Chat *chat = gc_get_group(tox->m->group_handler, gc_group_number(group_number));
+    const GC_Chat *chat = (tox->m != nullptr && tox->m->group_handler != nullptr)
+                          ? gc_get_group_const(tox->m->group_handler, gc_group_number(group_number))
+                          : nullptr;
 
     if (chat == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_STATE_QUERY_GROUP_NOT_FOUND);
@@ -4201,7 +4285,9 @@ size_t tox_group_get_password_size(const Tox *tox, uint32_t group_number, Tox_Er
     assert(tox != nullptr);
 
     tox_lock(tox);
-    const GC_Chat *chat = gc_get_group(tox->m->group_handler, gc_group_number(group_number));
+    const GC_Chat *chat = (tox->m != nullptr && tox->m->group_handler != nullptr)
+                          ? gc_get_group_const(tox->m->group_handler, gc_group_number(group_number))
+                          : nullptr;
 
     if (chat == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_STATE_QUERY_GROUP_NOT_FOUND);
@@ -4217,13 +4303,16 @@ size_t tox_group_get_password_size(const Tox *tox, uint32_t group_number, Tox_Er
     return ret;
 }
 
-bool tox_group_get_password(const Tox *tox, uint32_t group_number, uint8_t *password, size_t password_size,
+bool tox_group_get_password(const Tox *tox, uint32_t group_number,
+                            uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(password_size) password, size_t password_size,
                             Tox_Err_Group_State_Query *error)
 {
     assert(tox != nullptr);
 
     tox_lock(tox);
-    const GC_Chat *chat = gc_get_group(tox->m->group_handler, gc_group_number(group_number));
+    const GC_Chat *chat = (tox->m != nullptr && tox->m->group_handler != nullptr)
+                          ? gc_get_group_const(tox->m->group_handler, gc_group_number(group_number))
+                          : nullptr;
 
     if (chat == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_STATE_QUERY_GROUP_NOT_FOUND);
@@ -4231,14 +4320,16 @@ bool tox_group_get_password(const Tox *tox, uint32_t group_number, uint8_t *pass
         return false;
     }
 
-    const bool copied = gc_get_password(chat, password, buffer_room(password_size));
+    const uint32_t room = password_size > UINT32_MAX ? UINT32_MAX : (uint32_t)password_size;
+    const bool copied = gc_get_password(chat, password, room);
     tox_unlock(tox);
 
     return group_state_copied(copied, error);
 }
 
 Tox_Group_Message_Id tox_group_send_message(
-    const Tox *tox, uint32_t group_number, Tox_Message_Type message_type, const uint8_t *message,
+    Tox *tox, uint32_t group_number, Tox_Message_Type message_type,
+    const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) message,
     size_t length, Tox_Err_Group_Send_Message *error)
 {
     assert(tox != nullptr);
@@ -4249,22 +4340,41 @@ Tox_Group_Message_Id tox_group_send_message(
     }
 
     tox_lock(tox);
-    const GC_Chat *chat = gc_get_group(tox->m->group_handler, gc_group_number(group_number));
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SEND_MESSAGE_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return UINT32_MAX;
+    }
+
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    GC_Session *c = TOX_TAKE(tox->m->group_handler);
+
+    if (c == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SEND_MESSAGE_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return UINT32_MAX;
+    }
+
+    GC_Chat *chat = gc_get_group(c, gc_group_number(group_number));
 
     if (chat == nullptr) {
+        m_put_group_handler(tox->m, &env, tox->ev, c);
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SEND_MESSAGE_GROUP_NOT_FOUND);
         tox_unlock(tox);
         return UINT32_MAX;
     }
 
     if (chat->connection_state == CS_DISCONNECTED) {
+        m_put_group_handler(tox->m, &env, tox->ev, c);
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SEND_MESSAGE_DISCONNECTED);
         tox_unlock(tox);
         return UINT32_MAX;
     }
 
     uint32_t message_id = 0;
-    const int ret = gc_send_message(chat, message, length, message_type, &message_id);
+    const int ret = gc_send_message(chat, tox->m, &env, message, (uint16_t)length, (uint8_t)message_type, &message_id);
+    m_put_group_handler(tox->m, &env, tox->ev, c);
     tox_unlock(tox);
 
     switch (ret) {
@@ -4300,13 +4410,15 @@ Tox_Group_Message_Id tox_group_send_message(
     }
 
     /* can't happen */
-    LOGGER_FATAL(tox->m->log, "impossible return value: %d", ret);
+    LOGGER_FATAL(tox->log, "impossible return value: %d", ret);
 
     return UINT32_MAX;
 }
 
-Tox_Group_Message_Id tox_group_send_private_message(const Tox *tox, uint32_t group_number, uint32_t peer_number,
-        Tox_Message_Type message_type, const uint8_t *message, size_t length, Tox_Err_Group_Send_Private_Message *error)
+Tox_Group_Message_Id tox_group_send_private_message(
+    Tox *tox, uint32_t group_number, uint32_t peer_number,
+    Tox_Message_Type message_type, const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) message,
+    size_t length, Tox_Err_Group_Send_Private_Message *error)
 {
     assert(tox != nullptr);
 
@@ -4316,22 +4428,42 @@ Tox_Group_Message_Id tox_group_send_private_message(const Tox *tox, uint32_t gro
     }
 
     tox_lock(tox);
-    const GC_Chat *chat = gc_get_group(tox->m->group_handler, gc_group_number(group_number));
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SEND_PRIVATE_MESSAGE_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return UINT32_MAX;
+    }
+
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    GC_Session *c = TOX_TAKE(tox->m->group_handler);
+
+    if (c == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SEND_PRIVATE_MESSAGE_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return UINT32_MAX;
+    }
+
+    GC_Chat *chat = gc_get_group(c, gc_group_number(group_number));
 
     if (chat == nullptr) {
+        m_put_group_handler(tox->m, &env, tox->ev, c);
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SEND_PRIVATE_MESSAGE_GROUP_NOT_FOUND);
         tox_unlock(tox);
         return UINT32_MAX;
     }
 
     if (chat->connection_state == CS_DISCONNECTED) {
+        m_put_group_handler(tox->m, &env, tox->ev, c);
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SEND_PRIVATE_MESSAGE_DISCONNECTED);
         tox_unlock(tox);
         return UINT32_MAX;
     }
 
     uint32_t message_id = 0;
-    const int ret = gc_send_private_message(chat, gc_peer_id_from_int(peer_number), message_type, message, length, &message_id);
+    const int ret = gc_send_private_message(chat, tox->m, &env, gc_peer_id_from_int(peer_number),
+                                            (uint8_t)message_type, message, (uint16_t)length, &message_id);
+    m_put_group_handler(tox->m, &env, tox->ev, c);
     tox_unlock(tox);
 
     switch (ret) {
@@ -4372,12 +4504,13 @@ Tox_Group_Message_Id tox_group_send_private_message(const Tox *tox, uint32_t gro
     }
 
     /* can't happen */
-    LOGGER_FATAL(tox->m->log, "impossible return value: %d", ret);
+    LOGGER_FATAL(tox->log, "impossible return value: %d", ret);
 
     return UINT32_MAX;
 }
 
-bool tox_group_send_custom_packet(const Tox *tox, uint32_t group_number, bool lossless, const uint8_t *data,
+bool tox_group_send_custom_packet(Tox *tox, uint32_t group_number, bool lossless,
+                                  const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) data,
                                   size_t length, Tox_Err_Group_Send_Custom_Packet *error)
 {
     assert(tox != nullptr);
@@ -4388,21 +4521,40 @@ bool tox_group_send_custom_packet(const Tox *tox, uint32_t group_number, bool lo
     }
 
     tox_lock(tox);
-    const GC_Chat *chat = gc_get_group(tox->m->group_handler, gc_group_number(group_number));
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SEND_CUSTOM_PACKET_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return false;
+    }
+
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    GC_Session *c = TOX_TAKE(tox->m->group_handler);
+
+    if (c == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SEND_CUSTOM_PACKET_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return false;
+    }
+
+    GC_Chat *chat = gc_get_group(c, gc_group_number(group_number));
 
     if (chat == nullptr) {
+        m_put_group_handler(tox->m, &env, tox->ev, c);
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SEND_CUSTOM_PACKET_GROUP_NOT_FOUND);
         tox_unlock(tox);
         return false;
     }
 
     if (chat->connection_state == CS_DISCONNECTED) {
+        m_put_group_handler(tox->m, &env, tox->ev, c);
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SEND_CUSTOM_PACKET_DISCONNECTED);
         tox_unlock(tox);
         return false;
     }
 
-    const int ret = gc_send_custom_packet(chat, lossless, data, length);
+    const int ret = gc_send_custom_packet(chat, tox->m, &env, lossless, data, (uint16_t)length);
+    m_put_group_handler(tox->m, &env, tox->ev, c);
     tox_unlock(tox);
 
     switch (ret) {
@@ -4428,13 +4580,13 @@ bool tox_group_send_custom_packet(const Tox *tox, uint32_t group_number, bool lo
     }
 
     /* can't happen */
-    LOGGER_FATAL(tox->m->log, "impossible return value: %d", ret);
+    LOGGER_FATAL(tox->log, "impossible return value: %d", ret);
 
     return false;
 }
 
-bool tox_group_send_custom_private_packet(const Tox *tox, uint32_t group_number, uint32_t peer_number, bool lossless,
-        const uint8_t *data, size_t length,
+bool tox_group_send_custom_private_packet(Tox *tox, uint32_t group_number, uint32_t peer_number, bool lossless,
+        const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) data, size_t length,
         Tox_Err_Group_Send_Custom_Private_Packet *error)
 {
     assert(tox != nullptr);
@@ -4445,21 +4597,41 @@ bool tox_group_send_custom_private_packet(const Tox *tox, uint32_t group_number,
     }
 
     tox_lock(tox);
-    const GC_Chat *chat = gc_get_group(tox->m->group_handler, gc_group_number(group_number));
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SEND_CUSTOM_PRIVATE_PACKET_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return false;
+    }
+
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    GC_Session *c = TOX_TAKE(tox->m->group_handler);
+
+    if (c == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SEND_CUSTOM_PRIVATE_PACKET_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return false;
+    }
+
+    GC_Chat *chat = gc_get_group(c, gc_group_number(group_number));
 
     if (chat == nullptr) {
+        m_put_group_handler(tox->m, &env, tox->ev, c);
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SEND_CUSTOM_PRIVATE_PACKET_GROUP_NOT_FOUND);
         tox_unlock(tox);
         return false;
     }
 
     if (chat->connection_state == CS_DISCONNECTED) {
+        m_put_group_handler(tox->m, &env, tox->ev, c);
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SEND_CUSTOM_PRIVATE_PACKET_DISCONNECTED);
         tox_unlock(tox);
         return false;
     }
 
-    const int ret = gc_send_custom_private_packet(chat, lossless, gc_peer_id_from_int(peer_number), data, length);
+    const int ret = gc_send_custom_private_packet(chat, tox->m, &env, lossless, gc_peer_id_from_int(peer_number),
+                    data, (uint16_t)length);
+    m_put_group_handler(tox->m, &env, tox->ev, c);
     tox_unlock(tox);
 
     switch (ret) {
@@ -4490,38 +4662,59 @@ bool tox_group_send_custom_private_packet(const Tox *tox, uint32_t group_number,
     }
 
     /* can't happen */
-    LOGGER_FATAL(tox->m->log, "impossible return value: %d", ret);
+    LOGGER_FATAL(tox->log, "impossible return value: %d", ret);
 
     return false;
 }
 
-bool tox_group_invite_friend(const Tox *tox, uint32_t group_number, uint32_t friend_number,
+bool tox_group_invite_friend(Tox *tox, uint32_t group_number, uint32_t friend_number,
                              Tox_Err_Group_Invite_Friend *error)
 {
     assert(tox != nullptr);
 
     tox_lock(tox);
-    GC_Chat *chat = gc_get_group(tox->m->group_handler, gc_group_number(group_number));
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_INVITE_FRIEND_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return false;
+    }
+
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    GC_Session *c = TOX_TAKE(tox->m->group_handler);
+
+    if (c == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_INVITE_FRIEND_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return false;
+    }
+
+    const int gnum = gc_group_number(group_number);
+    const GC_Chat *chat = gc_get_group_const(c, gnum);
 
     if (chat == nullptr) {
+        m_put_group_handler(tox->m, &env, tox->ev, c);
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_INVITE_FRIEND_GROUP_NOT_FOUND);
         tox_unlock(tox);
         return false;
     }
 
     if (chat->connection_state == CS_DISCONNECTED) {
+        m_put_group_handler(tox->m, &env, tox->ev, c);
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_INVITE_FRIEND_DISCONNECTED);
         tox_unlock(tox);
         return false;
     }
 
     if (!friend_is_valid(tox->m, m_friend_number(friend_number))) {
+        m_put_group_handler(tox->m, &env, tox->ev, c);
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_INVITE_FRIEND_FRIEND_NOT_FOUND);
         tox_unlock(tox);
         return false;
     }
 
-    const int ret = gc_invite_friend(tox->m->group_handler, chat, m_friend_number(friend_number), send_group_invite_packet);
+    const int ret = gc_invite_friend(c, tox->m, &env, gnum, m_friend_number(friend_number));
+    m_put_group_handler(tox->m, &env, tox->ev, c);
     tox_unlock(tox);
 
     switch (ret) {
@@ -4547,13 +4740,15 @@ bool tox_group_invite_friend(const Tox *tox, uint32_t group_number, uint32_t fri
     }
 
     /* can't happen */
-    LOGGER_FATAL(tox->m->log, "impossible return value: %d", ret);
+    LOGGER_FATAL(tox->log, "impossible return value: %d", ret);
 
     return false;
 }
 
-uint32_t tox_group_invite_accept(Tox *tox, uint32_t friend_number, const uint8_t *invite_data, size_t length,
-                                 const uint8_t *name, size_t name_length, const uint8_t *password,
+uint32_t tox_group_invite_accept(Tox *tox, uint32_t friend_number,
+                                 const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) invite_data, size_t length,
+                                 const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(name_length) name, size_t name_length,
+                                 const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(password_length) password,
                                  size_t password_length, Tox_Err_Group_Invite_Accept *error)
 {
     assert(tox != nullptr);
@@ -4575,13 +4770,31 @@ uint32_t tox_group_invite_accept(Tox *tox, uint32_t friend_number, const uint8_t
     }
 
     tox_lock(tox);
-    const int ret = gc_accept_invite(tox->m->group_handler, m_friend_number(friend_number), invite_data, length, name, name_length, password,
-                                     password_length);
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr || tox->ev == nullptr) {
+        tox_unlock(tox);
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_INVITE_ACCEPT_INIT_FAILED);
+        return UINT32_MAX;
+    }
+
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    GC_Session *c = TOX_TAKE(tox->m->group_handler);
+
+    if (c == nullptr) {
+        tox_unlock(tox);
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_INVITE_ACCEPT_INIT_FAILED);
+        return UINT32_MAX;
+    }
+
+    const int ret = gc_accept_invite(c, tox->m, &env, tox->ev, &tox->events_state,
+                                     m_friend_number(friend_number), invite_data, (uint16_t)length,
+                                     name, name_length, password, (uint16_t)password_length);
+    m_put_group_handler(tox->m, &env, tox->ev, c);
     tox_unlock(tox);
 
     if (ret >= 0) {
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_INVITE_ACCEPT_OK);
-        return ret;
+        return (uint32_t)ret;
     }
 
     switch (ret) {
@@ -4622,12 +4835,13 @@ uint32_t tox_group_invite_accept(Tox *tox, uint32_t friend_number, const uint8_t
     }
 
     /* can't happen */
-    LOGGER_FATAL(tox->m->log, "impossible return value: %d", ret);
+    LOGGER_FATAL(tox->log, "impossible return value: %d", ret);
 
     return UINT32_MAX;
 }
 
-bool tox_group_set_password(Tox *tox, uint32_t group_number, const uint8_t *password, size_t length,
+bool tox_group_set_password(Tox *tox, uint32_t group_number,
+                            const uint8_t *_Nullable TOX_API_COUNTED_BY_OR_NULL(length) password, size_t length,
                             Tox_Err_Group_Set_Password *error)
 {
     assert(tox != nullptr);
@@ -4638,21 +4852,40 @@ bool tox_group_set_password(Tox *tox, uint32_t group_number, const uint8_t *pass
     }
 
     tox_lock(tox);
-    GC_Chat *chat = gc_get_group(tox->m->group_handler, gc_group_number(group_number));
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SET_PASSWORD_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return false;
+    }
+
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    GC_Session *c = TOX_TAKE(tox->m->group_handler);
+
+    if (c == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SET_PASSWORD_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return false;
+    }
+
+    GC_Chat *chat = gc_get_group(c, gc_group_number(group_number));
 
     if (chat == nullptr) {
+        m_put_group_handler(tox->m, &env, tox->ev, c);
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SET_PASSWORD_GROUP_NOT_FOUND);
         tox_unlock(tox);
         return false;
     }
 
     if (chat->connection_state == CS_DISCONNECTED) {
+        m_put_group_handler(tox->m, &env, tox->ev, c);
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SET_PASSWORD_DISCONNECTED);
         tox_unlock(tox);
         return false;
     }
 
-    const int ret = gc_founder_set_password(chat, password, length);
+    const int ret = gc_founder_set_password(chat, tox->m, &env, password, (uint16_t)length);
+    m_put_group_handler(tox->m, &env, tox->ev, c);
     tox_unlock(tox);
 
     switch (ret) {
@@ -4683,7 +4916,7 @@ bool tox_group_set_password(Tox *tox, uint32_t group_number, const uint8_t *pass
     }
 
     /* can't happen */
-    LOGGER_FATAL(tox->m->log, "impossible return value: %d", ret);
+    LOGGER_FATAL(tox->log, "impossible return value: %d", ret);
 
     return false;
 }
@@ -4694,7 +4927,25 @@ bool tox_group_set_privacy_state(Tox *tox, uint32_t group_number, Tox_Group_Priv
     assert(tox != nullptr);
 
     tox_lock(tox);
-    const int ret = gc_founder_set_privacy_state(tox->m, gc_group_number(group_number), (Group_Privacy_State) privacy_state);
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SET_PRIVACY_STATE_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return false;
+    }
+
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    GC_Session *c = TOX_TAKE(tox->m->group_handler);
+
+    if (c == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SET_PRIVACY_STATE_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return false;
+    }
+
+    const int ret = gc_founder_set_privacy_state(c, tox->m, &env, gc_group_number(group_number),
+                    (Group_Privacy_State) privacy_state);
+    m_put_group_handler(tox->m, &env, tox->ev, c);
     tox_unlock(tox);
 
     switch (ret) {
@@ -4730,7 +4981,7 @@ bool tox_group_set_privacy_state(Tox *tox, uint32_t group_number, Tox_Group_Priv
     }
 
     /* can't happen */
-    LOGGER_FATAL(tox->m->log, "impossible return value: %d", ret);
+    LOGGER_FATAL(tox->log, "impossible return value: %d", ret);
 
     return false;
 }
@@ -4741,7 +4992,25 @@ bool tox_group_set_topic_lock(Tox *tox, uint32_t group_number, Tox_Group_Topic_L
     assert(tox != nullptr);
 
     tox_lock(tox);
-    const int ret = gc_founder_set_topic_lock(tox->m, gc_group_number(group_number), (Group_Topic_Lock) topic_lock);
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SET_TOPIC_LOCK_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return false;
+    }
+
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    GC_Session *c = TOX_TAKE(tox->m->group_handler);
+
+    if (c == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SET_TOPIC_LOCK_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return false;
+    }
+
+    const int ret = gc_founder_set_topic_lock(c, tox->m, &env, gc_group_number(group_number),
+                    (Group_Topic_Lock) topic_lock);
+    m_put_group_handler(tox->m, &env, tox->ev, c);
     tox_unlock(tox);
 
     switch (ret) {
@@ -4782,7 +5051,7 @@ bool tox_group_set_topic_lock(Tox *tox, uint32_t group_number, Tox_Group_Topic_L
     }
 
     /* can't happen */
-    LOGGER_FATAL(tox->m->log, "impossible return value: %d", ret);
+    LOGGER_FATAL(tox->log, "impossible return value: %d", ret);
 
     return false;
 }
@@ -4792,7 +5061,25 @@ bool tox_group_set_voice_state(Tox *tox, uint32_t group_number, Tox_Group_Voice_
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const int ret = gc_founder_set_voice_state(tox->m, gc_group_number(group_number), (Group_Voice_State)voice_state);
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SET_VOICE_STATE_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return false;
+    }
+
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    GC_Session *c = TOX_TAKE(tox->m->group_handler);
+
+    if (c == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SET_VOICE_STATE_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return false;
+    }
+
+    const int ret = gc_founder_set_voice_state(c, tox->m, &env, gc_group_number(group_number),
+                    (Group_Voice_State)voice_state);
+    m_put_group_handler(tox->m, &env, tox->ev, c);
     tox_unlock(tox);
 
     switch (ret) {
@@ -4828,7 +5115,7 @@ bool tox_group_set_voice_state(Tox *tox, uint32_t group_number, Tox_Group_Voice_
     }
 
     /* can't happen */
-    LOGGER_FATAL(tox->m->log, "impossible return value: %d", ret);
+    LOGGER_FATAL(tox->log, "impossible return value: %d", ret);
 
     return false;
 }
@@ -4839,21 +5126,40 @@ bool tox_group_set_peer_limit(Tox *tox, uint32_t group_number, uint16_t peer_lim
     assert(tox != nullptr);
 
     tox_lock(tox);
-    GC_Chat *chat = gc_get_group(tox->m->group_handler, gc_group_number(group_number));
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SET_PEER_LIMIT_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return false;
+    }
+
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    GC_Session *c = TOX_TAKE(tox->m->group_handler);
+
+    if (c == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SET_PEER_LIMIT_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return false;
+    }
+
+    GC_Chat *chat = gc_get_group(c, gc_group_number(group_number));
 
     if (chat == nullptr) {
+        m_put_group_handler(tox->m, &env, tox->ev, c);
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SET_PEER_LIMIT_GROUP_NOT_FOUND);
         tox_unlock(tox);
         return false;
     }
 
     if (chat->connection_state == CS_DISCONNECTED) {
+        m_put_group_handler(tox->m, &env, tox->ev, c);
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SET_PEER_LIMIT_DISCONNECTED);
         tox_unlock(tox);
         return false;
     }
 
-    const int ret = gc_founder_set_max_peers(chat, peer_limit);
+    const int ret = gc_founder_set_max_peers(chat, tox->m, &env, peer_limit);
+    m_put_group_handler(tox->m, &env, tox->ev, c);
     tox_unlock(tox);
 
     switch (ret) {
@@ -4879,7 +5185,7 @@ bool tox_group_set_peer_limit(Tox *tox, uint32_t group_number, uint16_t peer_lim
     }
 
     /* can't happen */
-    LOGGER_FATAL(tox->m->log, "impossible return value: %d", ret);
+    LOGGER_FATAL(tox->log, "impossible return value: %d", ret);
 
     return false;
 }
@@ -4890,7 +5196,9 @@ bool tox_group_set_ignore(Tox *tox, uint32_t group_number, uint32_t peer_number,
     assert(tox != nullptr);
 
     tox_lock(tox);
-    const GC_Chat *chat = gc_get_group(tox->m->group_handler, gc_group_number(group_number));
+    GC_Chat *chat = (tox->m != nullptr && tox->m->group_handler != nullptr)
+                    ? gc_get_group(tox->m->group_handler, gc_group_number(group_number))
+                    : nullptr;
 
     if (chat == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SET_IGNORE_GROUP_NOT_FOUND);
@@ -4919,7 +5227,7 @@ bool tox_group_set_ignore(Tox *tox, uint32_t group_number, uint32_t peer_number,
     }
 
     /* can't happen */
-    LOGGER_FATAL(tox->m->log, "impossible return value: %d", ret);
+    LOGGER_FATAL(tox->log, "impossible return value: %d", ret);
 
     return false;
 }
@@ -4930,7 +5238,25 @@ bool tox_group_set_role(Tox *tox, uint32_t group_number, uint32_t peer_number, T
     assert(tox != nullptr);
 
     tox_lock(tox);
-    const int ret = gc_set_peer_role(tox->m, gc_group_number(group_number), gc_peer_id_from_int(peer_number), (Group_Role) role);
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SET_ROLE_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return false;
+    }
+
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    GC_Session *c = TOX_TAKE(tox->m->group_handler);
+
+    if (c == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_SET_ROLE_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return false;
+    }
+
+    const int ret = gc_set_peer_role(c, tox->m, &env, gc_group_number(group_number),
+                                     gc_peer_id_from_int(peer_number), (Group_Role) role);
+    m_put_group_handler(tox->m, &env, tox->ev, c);
     tox_unlock(tox);
 
     switch (ret) {
@@ -4971,18 +5297,35 @@ bool tox_group_set_role(Tox *tox, uint32_t group_number, uint32_t peer_number, T
     }
 
     /* can't happen */
-    LOGGER_FATAL(tox->m->log, "impossible return value: %d", ret);
+    LOGGER_FATAL(tox->log, "impossible return value: %d", ret);
 
     return false;
 }
 
-bool tox_group_kick_peer(const Tox *tox, uint32_t group_number, uint32_t peer_number,
+bool tox_group_kick_peer(Tox *tox, uint32_t group_number, uint32_t peer_number,
                          Tox_Err_Group_Kick_Peer *error)
 {
     assert(tox != nullptr);
 
     tox_lock(tox);
-    const int ret = gc_kick_peer(tox->m, gc_group_number(group_number), gc_peer_id_from_int(peer_number));
+
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_KICK_PEER_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return false;
+    }
+
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    GC_Session *c = TOX_TAKE(tox->m->group_handler);
+
+    if (c == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_KICK_PEER_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return false;
+    }
+
+    const int ret = gc_kick_peer(c, tox->m, &env, gc_group_number(group_number), gc_peer_id_from_int(peer_number));
+    m_put_group_handler(tox->m, &env, tox->ev, c);
     tox_unlock(tox);
 
     switch (ret) {
@@ -5023,7 +5366,7 @@ bool tox_group_kick_peer(const Tox *tox, uint32_t group_number, uint32_t peer_nu
     }
 
     /* can't happen */
-    LOGGER_FATAL(tox->m->log, "impossible return value: %d", ret);
+    LOGGER_FATAL(tox->log, "impossible return value: %d", ret);
 
     return false;
 }
@@ -5039,7 +5382,7 @@ struct Tox_Iterate_Options {
     int32_t iterate_timeout_ms;
 };
 
-Tox_Iterate_Options *tox_iterate_options_new(Tox_Err_Iterate_Options_New *error)
+Tox_Iterate_Options *TOX_OWNED _Nullable tox_iterate_options_new(Tox_Err_Iterate_Options_New *error)
 {
     // cppcheck-suppress misra-c2012-21.3
     Tox_Iterate_Options *options = (Tox_Iterate_Options *)calloc(1, sizeof(Tox_Iterate_Options));
@@ -5057,7 +5400,7 @@ Tox_Iterate_Options *tox_iterate_options_new(Tox_Err_Iterate_Options_New *error)
     return nullptr;
 }
 
-void tox_iterate_options_free(Tox_Iterate_Options *options)
+void tox_iterate_options_free(Tox_Iterate_Options *TOX_OWNED _Nullable options)
 {
     // cppcheck-suppress misra-c2012-21.3
     free(options);
@@ -5095,15 +5438,33 @@ bool tox_group_reconnect(Tox *tox, uint32_t group_number, Tox_Err_Group_Reconnec
     assert(tox != nullptr);
 
     tox_lock(tox);
-    GC_Chat *chat = gc_get_group(tox->m->group_handler, group_number);
 
-    if (chat == nullptr) {
+    if (tox->m == nullptr || tox->log == nullptr || tox->mono_time == nullptr || tox->ev == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_RECONNECT_GROUP_NOT_FOUND);
         tox_unlock(tox);
         return false;
     }
 
-    const int ret = gc_rejoin_group(tox->m->group_handler, chat, nullptr, 0);
+    const Messenger_Env env = { tox->log, tox->mono_time };
+    GC_Session *c = TOX_TAKE(tox->m->group_handler);
+
+    if (c == nullptr) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_RECONNECT_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return false;
+    }
+
+    const int gnum = gc_group_number(group_number);
+
+    if (gc_get_group_const(c, gnum) == nullptr) {
+        m_put_group_handler(tox->m, &env, tox->ev, c);
+        SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_RECONNECT_GROUP_NOT_FOUND);
+        tox_unlock(tox);
+        return false;
+    }
+
+    const int ret = gc_rejoin_group(c, tox->m, &env, tox->ev, gnum, nullptr, 0);
+    m_put_group_handler(tox->m, &env, tox->ev, c);
     tox_unlock(tox);
 
     switch (ret) {

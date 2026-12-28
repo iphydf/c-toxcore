@@ -5,6 +5,7 @@
 #include "events_alloc.h"
 
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../attributes.h"
@@ -12,6 +13,7 @@
 #include "../bin_unpack.h"
 #include "../ccompat.h"
 #include "../mem.h"
+#include "../os_memory.h"
 #include "../tox.h"
 #include "../tox_event.h"
 #include "../tox_event_struct.h"
@@ -31,7 +33,7 @@ struct Tox_Event_File_Recv {
     uint64_t file_serial;
     uint32_t kind;
     uint64_t file_size;
-    uint8_t *_Nullable filename;
+    uint8_t *TOX_OWNED _Nullable TOX_COUNTED_BY_OR_NULL(filename_length) filename;
     uint32_t filename_length;
 };
 
@@ -44,6 +46,20 @@ uint32_t tox_event_file_recv_get_friend_number(const Tox_Event_File_Recv *file_r
 {
     assert(file_recv != nullptr);
     return file_recv->friend_number;
+}
+
+static bool unpack_field_filename(Tox_Event_File_Recv *_Nonnull event, Bin_Unpack *_Nonnull bu)
+{
+    Bin_Unpack_Bytes tmp = {nullptr, 0};
+    if (!bin_unpack_bin(bu, &tmp)) {
+        free(TOX_TAKE(tmp.data));
+        return false;
+    }
+    uint8_t *old = TOX_TAKE(event->filename);
+    uint8_t *new_data = TOX_TAKE(tmp.data);
+    TOX_SET(event->filename, event->filename_length, new_data, tmp.length);
+    free(old);
+    return true;
 }
 
 static bool tox_event_file_recv_set_friend_public_key(Tox_Event_File_Recv *_Nonnull file_recv, const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE])
@@ -103,14 +119,12 @@ uint64_t tox_event_file_recv_get_file_size(const Tox_Event_File_Recv *file_recv)
 }
 
 static bool tox_event_file_recv_set_filename(Tox_Event_File_Recv *_Nonnull file_recv,
-        const Memory *_Nonnull mem, const uint8_t *_Nullable filename, uint32_t filename_length)
+        const Memory *_Nonnull mem, const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(filename_length) filename, uint32_t filename_length)
 {
     assert(file_recv != nullptr);
-    if (file_recv->filename != nullptr) {
-        mem_delete(mem, file_recv->filename);
-        file_recv->filename = nullptr;
-        file_recv->filename_length = 0;
-    }
+    uint8_t *old_filename = TOX_TAKE(file_recv->filename);
+    TOX_SET(file_recv->filename, file_recv->filename_length, nullptr, 0);
+    free(old_filename);
 
     if (filename == nullptr) {
         assert(filename_length == 0);
@@ -118,8 +132,7 @@ static bool tox_event_file_recv_set_filename(Tox_Event_File_Recv *_Nonnull file_
     }
 
     if (filename_length == 0) {
-        file_recv->filename = nullptr;
-        file_recv->filename_length = 0;
+        TOX_SET(file_recv->filename, file_recv->filename_length, nullptr, 0);
         return true;
     }
 
@@ -130,8 +143,7 @@ static bool tox_event_file_recv_set_filename(Tox_Event_File_Recv *_Nonnull file_
     }
 
     memcpy(filename_copy, filename, filename_length);
-    file_recv->filename = filename_copy;
-    file_recv->filename_length = filename_length;
+    TOX_SET(file_recv->filename, file_recv->filename_length, filename_copy, filename_length);
     return true;
 }
 uint32_t tox_event_file_recv_get_filename_length(const Tox_Event_File_Recv *file_recv)
@@ -147,13 +159,13 @@ const uint8_t *tox_event_file_recv_get_filename(const Tox_Event_File_Recv *file_
 
 static void tox_event_file_recv_construct(Tox_Event_File_Recv *_Nonnull file_recv)
 {
-    *file_recv = (Tox_Event_File_Recv) {
-        0
-    };
+    (void)file_recv;
 }
-static void tox_event_file_recv_destruct(Tox_Event_File_Recv *_Nonnull file_recv, const Memory *_Nonnull mem)
+static void tox_event_file_recv_destruct(Tox_Event_File_Recv *TOX_EMPTIES _Nonnull file_recv, const Memory *_Nonnull mem)
 {
-    mem_delete(mem, file_recv->filename);
+    uint8_t *old_filename = TOX_TAKE(file_recv->filename);
+    TOX_SET(file_recv->filename, file_recv->filename_length, nullptr, 0);
+    free(old_filename);
 }
 
 bool tox_event_file_recv_pack(
@@ -182,7 +194,7 @@ static bool tox_event_file_recv_unpack_into(Tox_Event_File_Recv *_Nonnull event,
            && bin_unpack_u64(bu, &event->file_serial)
            && bin_unpack_u32(bu, &event->kind)
            && bin_unpack_u64(bu, &event->file_size)
-           && bin_unpack_bin(bu, &event->filename, &event->filename_length);
+           && unpack_field_filename(event, bu);
 }
 
 /*****************************************************
@@ -196,10 +208,10 @@ const Tox_Event_File_Recv *tox_event_get_file_recv(const Tox_Event *event)
     return event->type == TOX_EVENT_TYPE_FILE_RECV ? event->data.file_recv : nullptr;
 }
 
-Tox_Event_File_Recv *tox_event_file_recv_new(const Memory *mem)
+Tox_Event_File_Recv *TOX_OWNED _Nullable tox_event_file_recv_new(const Memory *mem)
 {
     Tox_Event_File_Recv *const file_recv =
-        (Tox_Event_File_Recv *)mem_alloc(mem, sizeof(Tox_Event_File_Recv));
+        (Tox_Event_File_Recv *)calloc(1, sizeof(Tox_Event_File_Recv));
 
     if (file_recv == nullptr) {
         return nullptr;
@@ -209,48 +221,46 @@ Tox_Event_File_Recv *tox_event_file_recv_new(const Memory *mem)
     return file_recv;
 }
 
-void tox_event_file_recv_free(Tox_Event_File_Recv *file_recv, const Memory *mem)
+void tox_event_file_recv_free(Tox_Event_File_Recv *TOX_OWNED _Nullable file_recv, const Memory *mem)
 {
+    (void)mem;
     if (file_recv != nullptr) {
         tox_event_file_recv_destruct(file_recv, mem);
+        free(file_recv);
     }
-    mem_delete(mem, file_recv);
 }
 
-static void tox_events_add_file_recv(Tox_Events_State *_Nonnull state, Tox_Event_File_Recv *_Nonnull file_recv)
+static void tox_events_add_file_recv(Tox_Events_State *_Nonnull state, Tox_Event_File_Recv *TOX_OWNED _Nonnull file_recv)
 {
+    const Memory *mem = os_memory();
     if (state->events == nullptr) {
-        tox_event_file_recv_free(file_recv, state->mem);
+        tox_event_file_recv_free(file_recv, mem);
         return;
     }
 
-    Tox_Event event;
+    Tox_Event event = {0};
     event.type = TOX_EVENT_TYPE_FILE_RECV;
     event.data.file_recv = file_recv;
 
     if (!tox_events_add(state->events, &event)) {
-        tox_event_file_recv_free(file_recv, state->mem);
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
     }
 }
 
-bool tox_event_file_recv_unpack(
-    Tox_Event_File_Recv **event, Bin_Unpack *bu, const Memory *mem)
+Tox_Event_File_Recv *TOX_OWNED _Nullable tox_event_file_recv_unpack(Bin_Unpack *bu, const Memory *mem)
 {
-    assert(event != nullptr);
-    Tox_Event_File_Recv *const unpacked = tox_event_file_recv_new(mem);
+    Tox_Event_File_Recv *TOX_SINGLE const unpacked = tox_event_file_recv_new(mem);
 
     if (unpacked == nullptr) {
-        return false;
+        return nullptr;
     }
 
     if (!tox_event_file_recv_unpack_into(unpacked, bu)) {
         tox_event_file_recv_free(unpacked, mem);
-        return false;
+        return nullptr;
     }
 
-    *event = unpacked;
-    return true;
+    return unpacked;
 }
 
 /*****************************************************
@@ -266,10 +276,10 @@ void tox_events_handle_file_recv(
     uint64_t file_serial,
     uint32_t kind,
     uint64_t file_size,
-    const uint8_t *filename, size_t filename_length,
+    const uint8_t *TOX_COUNTED_BY_OR_NULL(filename_length) filename, size_t filename_length,
     Tox_Events_State *state)
 {
-    Tox_Event_File_Recv *file_recv = tox_event_file_recv_new(state->mem);
+    Tox_Event_File_Recv *TOX_SINGLE file_recv = tox_event_file_recv_new(os_memory());
 
     if (file_recv == nullptr) {
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
@@ -282,8 +292,8 @@ void tox_events_handle_file_recv(
     tox_event_file_recv_set_file_serial(file_recv, file_serial);
     tox_event_file_recv_set_kind(file_recv, kind);
     tox_event_file_recv_set_file_size(file_recv, file_size);
-    if (!tox_event_file_recv_set_filename(file_recv, state->mem, filename, filename_length)) {
-        tox_event_file_recv_free(file_recv, state->mem);
+    if (!tox_event_file_recv_set_filename(file_recv, os_memory(), filename, filename_length)) {
+        tox_event_file_recv_free(file_recv, os_memory());
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
         return;
     }

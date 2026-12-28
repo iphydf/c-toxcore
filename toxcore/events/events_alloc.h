@@ -20,22 +20,20 @@ extern "C" {
 struct Memory;
 
 struct Tox_Events {
-    Tox_Event *_Nullable events;
+    Tox_Event *TOX_OWNED _Nullable TOX_COUNTED_BY_OR_NULL(events_capacity) events;
     uint32_t events_count;
     uint32_t events_capacity;
-
-    const struct Memory *_Nonnull mem;
 };
 
 typedef struct Tox_Events_State {
     Tox_Err_Events_Iterate error;
-    const struct Memory *_Nonnull mem;
-    Tox_Events *_Nullable events;
+    Tox_Events *TOX_OWNED _Nullable events;
 } Tox_Events_State;
 
 Tox_Events_State *_Nonnull tox_events_alloc(Tox_Events_State *_Nonnull state);
 
-bool tox_events_add(Tox_Events *_Nonnull events, const Tox_Event *_Nonnull event);
+/** Moves ownership of `*event` into `events`. On failure, `*event` is left intact for the caller to destruct. */
+bool tox_events_add(Tox_Events *_Nonnull events, Tox_Event *TOX_EMPTIES _Nonnull event);
 
 #ifdef __cplusplus
 } /* extern "C" */

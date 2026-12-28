@@ -13,14 +13,6 @@
 #include "../toxcore/logger.h"
 #include "../toxcore/util.h"
 
-#define MSI_MAXMSG_SIZE 256
-
-/**
- * Protocol:
- *
- * `|id [1 byte]| |size [1 byte]| |data [$size bytes]| |...{repeat}| |0 {end byte}|`
- */
-
 typedef enum MSIHeaderID {
     ID_REQUEST = 1,
     ID_ERROR,
@@ -54,296 +46,179 @@ typedef struct MSIMessage {
     MSIHeaderCapabilities capabilities;
 } MSIMessage;
 
-static void msg_init(MSIMessage *_Nonnull dest, MSIRequest request);
-static void kill_call(const Logger *_Nonnull log, MSISession *_Nonnull session, MSICall *_Nonnull call);
-static int msg_parse_in(const Logger *_Nonnull log, MSIMessage *_Nonnull dest, const uint8_t *_Nonnull data, uint16_t length);
-static int send_message(const Logger *_Nonnull log, MSISession *_Nonnull session, uint32_t friend_number, const MSIMessage *_Nonnull msg);
-static int send_error(const Logger *_Nonnull log, MSISession *_Nonnull session, uint32_t friend_number, MSIError error);
-static MSICall *_Nullable get_call(MSISession *_Nonnull session, uint32_t friend_number);
-static MSICall *_Nullable new_call(MSISession *_Nonnull session, uint32_t friend_number);
-static bool invoke_callback(const Logger *_Nonnull log, MSICall *_Nonnull call, MSICallbackID cb);
-static void handle_init(const Logger *_Nonnull log, MSISession *_Nonnull session, MSICall *_Nonnull call, const MSIMessage *_Nonnull msg);
-static void handle_push(const Logger *_Nonnull log, MSISession *_Nonnull session, MSICall *_Nonnull call, const MSIMessage *_Nonnull msg);
-static void handle_pop(const Logger *_Nonnull log, MSISession *_Nonnull session, MSICall *_Nonnull call, const MSIMessage *_Nonnull msg);
+struct MSISession {
+    MSICall *TOX_OWNED _Nullable TOX_COUNTED_BY_OR_NULL(calls_cap) calls;
+    uint32_t calls_count;
+    uint32_t calls_cap;
 
-/*
- * Public functions
- */
+    pthread_mutex_t mutex;
+};
 
-MSISession *msi_new(const Logger *log, msi_send_packet_cb *send_packet, void *send_packet_user_data,
-                    const MSICallbacks *callbacks, void *user_data)
+#define MSI_HEADER_SIZE 3U
+
+static void msg_init(MSIMessage *_Nonnull dest, MSIRequest request)
 {
-    MSISession *retu = (MSISession *)calloc(1, sizeof(MSISession));
-
-    if (retu == nullptr) {
-        LOGGER_ERROR(log, "Allocation failed! Program might misbehave!");
-        return nullptr;
-    }
-
-    if (create_recursive_mutex(retu->mutex) != 0) {
-        LOGGER_ERROR(log, "Failed to init mutex! Program might misbehave");
-        free(retu);
-        return nullptr;
-    }
-
-    retu->send_packet = send_packet;
-    retu->send_packet_user_data = send_packet_user_data;
-    retu->user_data = user_data;
-
-    retu->invite_callback = callbacks->invite;
-    retu->start_callback = callbacks->start;
-    retu->end_callback = callbacks->end;
-    retu->error_callback = callbacks->error;
-    retu->peertimeout_callback = callbacks->peertimeout;
-    retu->capabilities_callback = callbacks->capabilities;
-
-    LOGGER_DEBUG(log, "New msi session: %p ", (void *)retu);
-    return retu;
-}
-
-int msi_kill(const Logger *log, MSISession *session)
-{
-    if (session == nullptr) {
-        LOGGER_ERROR(log, "Tried to terminate non-existing session");
-        return -1;
-    }
-
-    if (pthread_mutex_trylock(session->mutex) != 0) {
-        LOGGER_ERROR(log, "Failed to acquire lock on msi mutex");
-        return -1;
-    }
-
-    MSIMessage msg;
-    msg_init(&msg, REQU_POP);
-
-    while (session->calls != nullptr) {
-        MSICall *call = session->calls;
-        send_message(log, session, call->friend_number, &msg);
-        kill_call(log, session, call);
-    }
-
-    pthread_mutex_unlock(session->mutex);
-    pthread_mutex_destroy(session->mutex);
-
-    LOGGER_DEBUG(log, "Terminated session: %p", (void *)session);
-    free(session);
-    return 0;
-}
-
-void msi_call_timeout(MSISession *session, const Logger *log, uint32_t friend_number)
-{
-    if (session == nullptr) {
-        return;
-    }
-
-    pthread_mutex_lock(session->mutex);
-    MSICall *call = get_call(session, friend_number);
-
-    if (call == nullptr) {
-        pthread_mutex_unlock(session->mutex);
-        return;
-    }
-
-    invoke_callback(log, call, MSI_ON_PEERTIMEOUT); /* Failure is ignored */
-    call = get_call(session, friend_number);
-
-    if (call != nullptr) {
-        kill_call(log, session, call);
-    }
-
-    pthread_mutex_unlock(session->mutex);
-}
-
-int msi_invite(const Logger *log, MSISession *session, MSICall **call, uint32_t friend_number, uint8_t capabilities)
-{
-    LOGGER_DEBUG(log, "msi_invite:session:%p", (void *)session);
-
-    if (session == nullptr) {
-        return -1;
-    }
-
-    LOGGER_DEBUG(log, "Session: %p Inviting friend: %u", (void *)session, friend_number);
-
-    if (pthread_mutex_trylock(session->mutex) != 0) {
-        LOGGER_ERROR(log, "Failed to acquire lock on msi mutex");
-        return -1;
-    }
-
-    if (get_call(session, friend_number) != nullptr) {
-        LOGGER_ERROR(log, "Already in a call");
-        pthread_mutex_unlock(session->mutex);
-        return -1;
-    }
-
-    MSIMessage msg;
-    msg_init(&msg, REQU_INIT);
-
-    msg.capabilities.exists = true;
-    msg.capabilities.value = capabilities;
-
-    // Nothing resends it, so a call the friend won't hear of is no call.
-    if (send_message(log, session, friend_number, &msg) != 0) {
-        LOGGER_WARNING(log, "Failed to send the invite to friend %u", friend_number);
-        pthread_mutex_unlock(session->mutex);
-        return -1;
-    }
-
-    MSICall *temp = new_call(session, friend_number);
-
-    if (temp == nullptr) {
-        // The friend stops ringing.
-        msg_init(&msg, REQU_POP);
-        send_message(log, session, friend_number, &msg);
-        pthread_mutex_unlock(session->mutex);
-        return -1;
-    }
-
-    temp->self_capabilities = capabilities;
-    temp->state = MSI_CALL_REQUESTING;
-
-    *call = temp;
-
-    LOGGER_DEBUG(log, "Invite sent");
-    pthread_mutex_unlock(session->mutex);
-    return 0;
-}
-
-int msi_hangup(const Logger *log, MSICall *call)
-{
-    if (call == nullptr || call->session == nullptr) {
-        return -1;
-    }
-
-    MSISession *session = call->session;
-
-    LOGGER_DEBUG(log, "Session: %p Hanging up call with friend: %u", (void *)call->session,
-                 call->friend_number);
-
-    if (pthread_mutex_trylock(session->mutex) != 0) {
-        LOGGER_ERROR(log, "Failed to acquire lock on msi mutex");
-        return -1;
-    }
-
-    if (call->state == MSI_CALL_INACTIVE) {
-        LOGGER_ERROR(log, "Call is in invalid state!");
-        pthread_mutex_unlock(session->mutex);
-        return -1;
-    }
-
-    MSIMessage msg;
-    msg_init(&msg, REQU_POP);
-
-    // Nothing resends it, so a call the friend won't hear ended goes on.
-    if (send_message(log, session, call->friend_number, &msg) != 0) {
-        LOGGER_WARNING(log, "Failed to send the hangup to friend %u", call->friend_number);
-        pthread_mutex_unlock(session->mutex);
-        return -1;
-    }
-
-    kill_call(log, session, call);
-    pthread_mutex_unlock(session->mutex);
-    return 0;
-}
-
-int msi_answer(const Logger *log, MSICall *call, uint8_t capabilities)
-{
-    if (call == nullptr || call->session == nullptr) {
-        return -1;
-    }
-
-    MSISession *session = call->session;
-
-    LOGGER_DEBUG(log, "Session: %p Answering call from: %u", (void *)call->session,
-                 call->friend_number);
-
-    if (pthread_mutex_trylock(session->mutex) != 0) {
-        LOGGER_ERROR(log, "Failed to acquire lock on msi mutex");
-        return -1;
-    }
-
-    if (call->state != MSI_CALL_REQUESTED) {
-        /* Though sending in invalid state will not cause anything weird
-         * Its better to not do it like a maniac */
-        LOGGER_ERROR(log, "Call is in invalid state!");
-        pthread_mutex_unlock(session->mutex);
-        return -1;
-    }
-
-    MSIMessage msg;
-    msg_init(&msg, REQU_PUSH);
-
-    msg.capabilities.exists = true;
-    msg.capabilities.value = capabilities;
-
-    // Nothing resends it, so a call the friend won't hear answered still rings.
-    if (send_message(log, session, call->friend_number, &msg) != 0) {
-        LOGGER_WARNING(log, "Failed to send the answer to friend %u", call->friend_number);
-        pthread_mutex_unlock(session->mutex);
-        return -1;
-    }
-
-    call->self_capabilities = capabilities;
-    call->state = MSI_CALL_ACTIVE;
-    pthread_mutex_unlock(session->mutex);
-
-    return 0;
-}
-
-int msi_change_capabilities(const Logger *log, MSICall *call, uint8_t capabilities)
-{
-    if (call == nullptr || call->session == nullptr) {
-        return -1;
-    }
-
-    MSISession *session = call->session;
-
-    LOGGER_DEBUG(log, "Session: %p Trying to change capabilities to friend %u", (void *)call->session,
-                 call->friend_number);
-
-    if (pthread_mutex_trylock(session->mutex) != 0) {
-        LOGGER_ERROR(log, "Failed to acquire lock on msi mutex");
-        return -1;
-    }
-
-    if (call->state != MSI_CALL_ACTIVE) {
-        LOGGER_ERROR(log, "Call is in invalid state!");
-        pthread_mutex_unlock(session->mutex);
-        return -1;
-    }
-
-    MSIMessage msg;
-    msg_init(&msg, REQU_PUSH);
-
-    msg.capabilities.exists = true;
-    msg.capabilities.value = capabilities;
-
-    // Nothing resends it, so one the friend won't hear of is no change.
-    if (send_message(log, session, call->friend_number, &msg) != 0) {
-        LOGGER_WARNING(log, "Failed to send capabilities to friend %u", call->friend_number);
-        pthread_mutex_unlock(session->mutex);
-        return -1;
-    }
-
-    call->self_capabilities = capabilities;
-
-    pthread_mutex_unlock(session->mutex);
-    return 0;
-}
-
-/**
- * Private functions
- */
-static void msg_init(MSIMessage *dest, MSIRequest request)
-{
-    memset(dest, 0, sizeof(*dest));
+    *dest = (MSIMessage) {
+        0
+    };
     dest->request.exists = true;
     dest->request.value = request;
 }
 
-/** Size of a header. It has an id, the size of the value and the value itself. All values are 1 byte. */
-#define MSI_HEADER_SIZE 3
+static void msg_pack_header(uint8_t dest[_Nonnull MSI_HEADER_SIZE], MSIHeaderID id, uint8_t value)
+{
+    dest[0] = (uint8_t)id;
+    dest[1] = 1;
+    dest[2] = value;
+}
 
-/** Set the field of the message that the header is for. */
+static bool build_packet(const Logger *_Nonnull log, uint32_t friend_number,
+                         const MSIMessage *_Nonnull msg, MSI_Out_Packet *_Nonnull out_packet)
+{
+    *out_packet = (MSI_Out_Packet) {
+        0
+    };
+
+    if (!msg->request.exists) {
+        LOGGER_DEBUG(log, "Must have request field");
+        return false;
+    }
+
+    uint16_t size = 0;
+
+    msg_pack_header(&out_packet->data[size], ID_REQUEST, (uint8_t)msg->request.value);
+    size = (uint16_t)(size + MSI_HEADER_SIZE);
+
+    if (msg->error.exists) {
+        msg_pack_header(&out_packet->data[size], ID_ERROR, (uint8_t)msg->error.value);
+        size = (uint16_t)(size + MSI_HEADER_SIZE);
+    }
+
+    if (msg->capabilities.exists) {
+        msg_pack_header(&out_packet->data[size], ID_CAPABILITIES, msg->capabilities.value);
+        size = (uint16_t)(size + MSI_HEADER_SIZE);
+    }
+
+    out_packet->data[size] = 0;
+    ++size;
+
+    out_packet->friend_number = friend_number;
+    out_packet->length = size;
+    return true;
+}
+
+static void push_packet(const Logger *_Nonnull log, MSI_Result *_Nonnull res,
+                        uint32_t friend_number, const MSIMessage *_Nonnull msg)
+{
+    if (res->packet_count >= MSI_MAX_OUT_PACKETS) {
+        LOGGER_WARNING(log, "MSI outgoing packet queue full");
+        return;
+    }
+
+    if (build_packet(log, friend_number, msg, &res->packets[res->packet_count])) {
+        ++res->packet_count;
+    }
+}
+
+static void push_error_packet(const Logger *_Nonnull log, MSI_Result *_Nonnull res,
+                              uint32_t friend_number, MSIError error)
+{
+    LOGGER_DEBUG(log, "Building error: %u to friend: %u", (unsigned)error, friend_number);
+
+    MSIMessage msg;
+    msg_init(&msg, REQU_POP);
+    msg.error.exists = true;
+    msg.error.value = error;
+
+    push_packet(log, res, friend_number, &msg);
+}
+
+static void push_event(const Logger *_Nonnull log, MSI_Result *_Nonnull res,
+                       MSICallbackID id, const MSICall *_Nonnull call)
+{
+    if (res->event_count >= MSI_MAX_EVENTS) {
+        LOGGER_WARNING(log, "MSI event queue full");
+        return;
+    }
+
+    res->events[res->event_count].id = id;
+    res->events[res->event_count].call = *call;
+    ++res->event_count;
+}
+
+static int32_t find_call_index(const MSISession *_Nonnull session, uint32_t friend_number)
+{
+    if (session->calls == nullptr) {
+        return -1;
+    }
+
+    const uint32_t count = session->calls_count < session->calls_cap ? session->calls_count : session->calls_cap;
+
+    for (uint32_t i = 0; i < count; ++i) {
+        if (session->calls[i].friend_number == friend_number) {
+            return (int32_t)i;
+        }
+    }
+
+    return -1;
+}
+
+static int32_t add_call(MSISession *_Nonnull session, uint32_t friend_number)
+{
+    if (session->calls_count == session->calls_cap) {
+        const uint32_t new_cap = session->calls_cap == 0 ? 4U : session->calls_cap * 2U;
+        if (new_cap <= session->calls_cap) {
+            return -1;
+        }
+
+        MSICall *new_calls = (MSICall *)calloc(new_cap, sizeof(MSICall));
+        if (new_calls == nullptr) {
+            return -1;
+        }
+
+        if (session->calls != nullptr && session->calls_count > 0) {
+            const uint32_t copy_n = session->calls_count < session->calls_cap ? session->calls_count : session->calls_cap;
+            memcpy(new_calls, session->calls, (size_t)copy_n * sizeof(MSICall));
+        }
+
+        MSICall *old = TOX_TAKE(session->calls);
+        TOX_SET(session->calls, session->calls_cap, new_calls, new_cap);
+        free(old);
+    }
+
+    if (session->calls == nullptr || session->calls_count >= session->calls_cap) {
+        return -1;
+    }
+
+    const uint32_t idx = session->calls_count;
+    session->calls[idx] = (MSICall) {
+        0
+    };
+    session->calls[idx].friend_number = friend_number;
+    ++session->calls_count;
+    return (int32_t)idx;
+}
+
+static void remove_call_at(const Logger *_Nonnull log, MSISession *_Nonnull session, uint32_t idx)
+{
+    if (session->calls == nullptr || idx >= session->calls_count || idx >= session->calls_cap) {
+        return;
+    }
+
+    LOGGER_DEBUG(log, "Killing call for friend: %u", session->calls[idx].friend_number);
+
+    const uint32_t last = session->calls_count - 1U;
+    if (idx != last && last < session->calls_cap) {
+        session->calls[idx] = session->calls[last];
+    }
+    if (last < session->calls_cap) {
+        session->calls[last] = (MSICall) {
+            0
+        };
+    }
+    --session->calls_count;
+}
+
 static bool msg_set_field(const Logger *_Nonnull log, MSIMessage *_Nonnull dest, uint8_t id, uint8_t value)
 {
     switch (id) {
@@ -370,7 +245,6 @@ static bool msg_set_field(const Logger *_Nonnull log, MSIMessage *_Nonnull dest,
         }
 
         case ID_CAPABILITIES: {
-            /* Ignore bits that aren't capabilities. They would turn into other call states. */
             dest->capabilities.value = value & (MSI_CAP_S_AUDIO | MSI_CAP_S_VIDEO | MSI_CAP_R_AUDIO | MSI_CAP_R_VIDEO);
             dest->capabilities.exists = true;
             return true;
@@ -383,37 +257,36 @@ static bool msg_set_field(const Logger *_Nonnull log, MSIMessage *_Nonnull dest,
     }
 }
 
-static int msg_parse_in(const Logger *log, MSIMessage *dest, const uint8_t *data, uint16_t length)
+static int msg_parse_in(const Logger *_Nonnull log, MSIMessage *_Nonnull dest,
+                        const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length)
 {
-    /* Parse raw data received from socket into MSIMessage struct */
-    assert(dest != nullptr);
-
-    if (length == 0 || data[length - 1] != 0) { /* End byte must have value 0 */
+    if (length == 0 || data[length - 1U] != 0) {
         LOGGER_ERROR(log, "Invalid end byte");
         return -1;
     }
 
-    memset(dest, 0, sizeof(*dest));
+    *dest = (MSIMessage) {
+        0
+    };
 
     uint16_t pos = 0;
 
-    while (data[pos] != 0) {/* until end byte is hit */
-        /* The end byte comes after the header. */
-        if (length - pos < MSI_HEADER_SIZE + 1) {
+    while (pos < length && data[pos] != 0) {
+        if ((uint16_t)(length - pos) < MSI_HEADER_SIZE + 1U) {
             LOGGER_ERROR(log, "Read over length!");
             return -1;
         }
 
-        if (data[pos + 1] != 1) {
+        if (data[pos + 1U] != 1) {
             LOGGER_ERROR(log, "Invalid data size!");
             return -1;
         }
 
-        if (!msg_set_field(log, dest, data[pos], data[pos + 2])) {
+        if (!msg_set_field(log, dest, data[pos], data[pos + 2U])) {
             return -1;
         }
 
-        pos += MSI_HEADER_SIZE;
+        pos = (uint16_t)(pos + MSI_HEADER_SIZE);
     }
 
     if (!dest->request.exists) {
@@ -424,280 +297,93 @@ static int msg_parse_in(const Logger *log, MSIMessage *dest, const uint8_t *data
     return 0;
 }
 
-/** Write a header for sending. */
-static void msg_pack_header(uint8_t dest[_Nonnull MSI_HEADER_SIZE], MSIHeaderID id, uint8_t value)
-{
-    dest[0] = id;
-    dest[1] = 1;
-    dest[2] = value;
-}
-
-static int send_message(const Logger *log, MSISession *session, uint32_t friend_number, const MSIMessage *msg)
-{
-    /* Parse and send message */
-    uint8_t parsed[MSI_MAXMSG_SIZE];
-
-    uint16_t size = 0;
-
-    if (!msg->request.exists) {
-        LOGGER_DEBUG(log, "Must have request field");
-        return -1;
-    }
-
-    msg_pack_header(&parsed[size], ID_REQUEST, (uint8_t)msg->request.value);
-    size += MSI_HEADER_SIZE;
-
-    if (msg->error.exists) {
-        msg_pack_header(&parsed[size], ID_ERROR, (uint8_t)msg->error.value);
-        size += MSI_HEADER_SIZE;
-    }
-
-    if (msg->capabilities.exists) {
-        msg_pack_header(&parsed[size], ID_CAPABILITIES, msg->capabilities.value);
-        size += MSI_HEADER_SIZE;
-    }
-
-    parsed[size] = 0;
-    ++size;
-
-    if (session->send_packet != nullptr && session->send_packet(session->send_packet_user_data, friend_number, parsed, size) == 0) {
-        LOGGER_DEBUG(log, "Sent message");
-        return 0;
-    }
-
-    return -1;
-}
-
-static int send_error(const Logger *log, MSISession *session, uint32_t friend_number, MSIError error)
-{
-    /* Send error message */
-    LOGGER_DEBUG(log, "Sending error: %u to friend: %u", error, friend_number);
-
-    MSIMessage msg;
-    msg_init(&msg, REQU_POP);
-
-    msg.error.exists = true;
-    msg.error.value = error;
-
-    send_message(log, session, friend_number, &msg);
-    return 0;
-}
-
-static int invoke_callback_inner(const Logger *_Nonnull log, MSICall *_Nonnull call, MSICallbackID id)
-{
-    MSISession *session = call->session;
-    LOGGER_DEBUG(log, "invoking callback function: %u", id);
-
-    switch (id) {
-        case MSI_ON_INVITE:
-            return session->invite_callback(session->user_data, call);
-
-        case MSI_ON_START:
-            return session->start_callback(session->user_data, call);
-
-        case MSI_ON_END:
-            return session->end_callback(session->user_data, call);
-
-        case MSI_ON_ERROR:
-            return session->error_callback(session->user_data, call);
-
-        case MSI_ON_PEERTIMEOUT:
-            return session->peertimeout_callback(session->user_data, call);
-
-        case MSI_ON_CAPABILITIES:
-            return session->capabilities_callback(session->user_data, call);
-    }
-
-    LOGGER_FATAL(log, "invalid callback id: %u", id);
-    return -1;
-}
-
-static bool invoke_callback(const Logger *log, MSICall *call, MSICallbackID cb)
-{
-    assert(call != nullptr);
-
-    if (invoke_callback_inner(log, call, cb) != 0) {
-        LOGGER_WARNING(log,
-                       "Callback state handling failed, sending error");
-
-        /* If no callback present or error happened while handling,
-         * an error message will be sent to friend
-         */
-        if (call->error == MSI_E_NONE) {
-            call->error = MSI_E_HANDLE;
-        }
-
-        return false;
-    }
-
-    return true;
-}
-
-static MSICall *get_call(MSISession *session, uint32_t friend_number)
-{
-    assert(session != nullptr);
-
-    for (MSICall *it = session->calls; it != nullptr; it = it->next) {
-        if (it->friend_number == friend_number) {
-            return it;
-        }
-    }
-
-    return nullptr;
-}
-
-static MSICall *new_call(MSISession *session, uint32_t friend_number)
-{
-    assert(session != nullptr);
-
-    MSICall *rc = (MSICall *)calloc(1, sizeof(MSICall));
-
-    if (rc == nullptr) {
-        return nullptr;
-    }
-
-    rc->session = session;
-    rc->friend_number = friend_number;
-    rc->prev = nullptr;
-    rc->next = session->calls;
-
-    if (session->calls != nullptr) {
-        session->calls->prev = rc;
-    }
-
-    session->calls = rc;
-    return rc;
-}
-
-static void kill_call(const Logger *log, MSISession *session, MSICall *call)
-{
-    /* Assume that session mutex is locked */
-    LOGGER_DEBUG(log, "Killing call: %p", (void *)call);
-
-    if (call->prev != nullptr) {
-        call->prev->next = call->next;
-    } else {
-        session->calls = call->next;
-    }
-
-    if (call->next != nullptr) {
-        call->next->prev = call->prev;
-    }
-
-    free(call);
-}
-
-
-static void send_answer(const Logger *_Nonnull log, const MSICall *_Nonnull call)
+static void push_answer_packet(const Logger *_Nonnull log, MSI_Result *_Nonnull res, const MSICall *_Nonnull call)
 {
     MSIMessage msg;
     msg_init(&msg, REQU_PUSH);
-
     msg.capabilities.exists = true;
     msg.capabilities.value = call->self_capabilities;
-
-    send_message(log, call->session, call->friend_number, &msg);
+    push_packet(log, res, call->friend_number, &msg);
 }
 
-static bool try_handle_init(const Logger *_Nonnull log, MSICall *_Nonnull call, const MSIMessage *_Nonnull msg)
+static void handle_init(const Logger *_Nonnull log, MSISession *_Nonnull session, uint32_t call_idx,
+                        const MSIMessage *_Nonnull msg, MSI_Result *_Nonnull out_result)
 {
+    if (session->calls == nullptr || call_idx >= session->calls_cap) {
+        return;
+    }
+
+    MSICall *call = &session->calls[call_idx];
+    LOGGER_DEBUG(log, "Handling 'init' friend: %u", call->friend_number);
+
     if (!msg->capabilities.exists) {
-        LOGGER_WARNING(log, "Session: %p Invalid capabilities on 'init'", (void *)call->session);
+        LOGGER_WARNING(log, "Invalid capabilities on 'init'");
         call->error = MSI_E_INVALID_MESSAGE;
-        return false;
+        push_error_packet(log, out_result, call->friend_number, call->error);
+        push_event(log, out_result, MSI_ON_ERROR, call);
+        remove_call_at(log, session, call_idx);
+        return;
     }
 
     switch (call->state) {
         case MSI_CALL_INACTIVE: {
-            /* Call requested */
             call->peer_capabilities = msg->capabilities.value;
             call->state = MSI_CALL_REQUESTED;
-
-            if (!invoke_callback(log, call, MSI_ON_INVITE)) {
-                return false;
-            }
-
+            push_event(log, out_result, MSI_ON_INVITE, call);
             break;
         }
 
         case MSI_CALL_ACTIVE: {
-            /* If peer sent init while the call is already
-             * active it's probable that he is trying to
-             * re-call us while the call is not terminated
-             * on our side. We can assume that in this case
-             * we can automatically answer the re-call.
-             */
-
             LOGGER_INFO(log, "Friend is recalling us");
 
             if (call->peer_capabilities != msg->capabilities.value) {
                 LOGGER_INFO(log, "Friend is changing capabilities to: %u", msg->capabilities.value);
-
                 call->peer_capabilities = msg->capabilities.value;
-
-                if (!invoke_callback(log, call, MSI_ON_CAPABILITIES)) {
-                    return false;
-                }
+                push_event(log, out_result, MSI_ON_CAPABILITIES, call);
             }
 
-            send_answer(log, call);
-
-            /* If peer changed capabilities during re-call they will
-             * be handled accordingly during the next step
-             */
+            push_answer_packet(log, out_result, call);
             break;
         }
 
         case MSI_CALL_REQUESTING: {
             LOGGER_INFO(log, "Friend called us at the same time");
-
-            // They want to talk to us, so we answer right away.
             call->peer_capabilities = msg->capabilities.value;
             call->state = MSI_CALL_ACTIVE;
             call->crossed = true;
-            send_answer(log, call);
-
-            if (!invoke_callback(log, call, MSI_ON_START)) {
-                return false;
-            }
-
+            push_answer_packet(log, out_result, call);
+            push_event(log, out_result, MSI_ON_START, call);
             break;
         }
 
         case MSI_CALL_REQUESTED: {
-            LOGGER_WARNING(log, "Session: %p Invalid state on 'init'", (void *)call->session);
+            LOGGER_WARNING(log, "Invalid state on 'init'");
             call->error = MSI_E_INVALID_STATE;
-            return false;
+            push_error_packet(log, out_result, call->friend_number, call->error);
+            push_event(log, out_result, MSI_ON_ERROR, call);
+            remove_call_at(log, session, call_idx);
+            break;
         }
     }
-
-    return true;
 }
 
-static void handle_init(const Logger *log, MSISession *session, MSICall *call, const MSIMessage *msg)
+static void handle_push(const Logger *_Nonnull log, MSISession *_Nonnull session, uint32_t call_idx,
+                        const MSIMessage *_Nonnull msg, MSI_Result *_Nonnull out_result)
 {
-    assert(call != nullptr);
-    LOGGER_DEBUG(log,
-                 "Session: %p Handling 'init' friend: %u", (void *)session, call->friend_number);
-
-    if (!try_handle_init(log, call, msg)) {
-        send_error(log, session, call->friend_number, call->error);
-        invoke_callback(log, call, MSI_ON_ERROR);
-        kill_call(log, session, call);
+    if (session->calls == nullptr || call_idx >= session->calls_cap) {
+        return;
     }
-}
 
-static void handle_push(const Logger *log, MSISession *session, MSICall *call, const MSIMessage *msg)
-{
-    assert(call != nullptr);
-
-    LOGGER_DEBUG(log, "Session: %p Handling 'push' friend: %u", (void *)session,
-                 call->friend_number);
+    MSICall *call = &session->calls[call_idx];
+    LOGGER_DEBUG(log, "Handling 'push' friend: %u", call->friend_number);
 
     if (!msg->capabilities.exists) {
-        LOGGER_WARNING(log, "Session: %p Invalid capabilities on 'push'", (void *)session);
+        LOGGER_WARNING(log, "Invalid capabilities on 'push'");
         call->error = MSI_E_INVALID_MESSAGE;
-        goto FAILURE;
+        push_error_packet(log, out_result, call->friend_number, call->error);
+        push_event(log, out_result, MSI_ON_ERROR, call);
+        remove_call_at(log, session, call_idx);
+        return;
     }
 
     switch (call->state) {
@@ -706,12 +392,8 @@ static void handle_push(const Logger *log, MSISession *session, MSICall *call, c
 
             if (call->peer_capabilities != msg->capabilities.value) {
                 LOGGER_INFO(log, "Friend is changing capabilities to: %u", msg->capabilities.value);
-
                 call->peer_capabilities = msg->capabilities.value;
-
-                if (!invoke_callback(log, call, MSI_ON_CAPABILITIES)) {
-                    goto FAILURE;
-                }
+                push_event(log, out_result, MSI_ON_CAPABILITIES, call);
             }
 
             break;
@@ -719,46 +401,34 @@ static void handle_push(const Logger *log, MSISession *session, MSICall *call, c
 
         case MSI_CALL_REQUESTING: {
             LOGGER_INFO(log, "Friend answered our call");
-
-            /* Call started */
             call->peer_capabilities = msg->capabilities.value;
             call->state = MSI_CALL_ACTIVE;
-
-            if (!invoke_callback(log, call, MSI_ON_START)) {
-                goto FAILURE;
-            }
-
+            push_event(log, out_result, MSI_ON_START, call);
             break;
         }
 
-        case MSI_CALL_INACTIVE: // fall-through
+        case MSI_CALL_INACTIVE:
         case MSI_CALL_REQUESTED: {
             LOGGER_WARNING(log, "Ignoring invalid push");
             break;
         }
     }
-
-    return;
-
-FAILURE:
-    send_error(log, session, call->friend_number, call->error);
-    invoke_callback(log, call, MSI_ON_ERROR);
-    kill_call(log, session, call);
 }
 
-static void handle_pop(const Logger *log, MSISession *session, MSICall *call, const MSIMessage *msg)
+static void handle_pop(const Logger *_Nonnull log, MSISession *_Nonnull session, uint32_t call_idx,
+                       const MSIMessage *_Nonnull msg, MSI_Result *_Nonnull out_result)
 {
-    assert(call != nullptr);
+    if (session->calls == nullptr || call_idx >= session->calls_cap) {
+        return;
+    }
 
-    LOGGER_DEBUG(log, "Session: %p Handling 'pop', friend id: %u", (void *)session,
-                 call->friend_number);
-
-    /* callback errors are ignored */
+    MSICall *call = &session->calls[call_idx];
+    LOGGER_DEBUG(log, "Handling 'pop', friend id: %u", call->friend_number);
 
     if (msg->error.exists) {
-        LOGGER_WARNING(log, "Friend detected an error: %u", msg->error.value);
+        LOGGER_WARNING(log, "Friend detected an error: %u", (unsigned)msg->error.value);
         call->error = msg->error.value;
-        invoke_callback(log, call, MSI_ON_ERROR);
+        push_event(log, out_result, MSI_ON_ERROR, call);
     } else {
         switch (call->state) {
             case MSI_CALL_INACTIVE: {
@@ -767,47 +437,377 @@ static void handle_pop(const Logger *log, MSISession *session, MSICall *call, co
             }
 
             case MSI_CALL_ACTIVE: {
-                /* Hangup */
                 LOGGER_INFO(log, "Friend hung up on us");
-                invoke_callback(log, call, MSI_ON_END);
+                push_event(log, out_result, MSI_ON_END, call);
                 break;
             }
 
             case MSI_CALL_REQUESTING: {
-                /* Reject */
                 LOGGER_INFO(log, "Friend rejected our call");
-                invoke_callback(log, call, MSI_ON_END);
+                push_event(log, out_result, MSI_ON_END, call);
                 break;
             }
 
             case MSI_CALL_REQUESTED: {
-                /* Cancel */
                 LOGGER_INFO(log, "Friend canceled call invite");
-                invoke_callback(log, call, MSI_ON_END);
+                push_event(log, out_result, MSI_ON_END, call);
                 break;
             }
         }
     }
 
     if (call->crossed) {
-        // The friend may get the invite after hanging up. Stop the ringing.
         MSIMessage out_msg;
         msg_init(&out_msg, REQU_POP);
-        send_message(log, session, call->friend_number, &out_msg);
+        push_packet(log, out_result, call->friend_number, &out_msg);
     }
 
-    kill_call(log, session, call);
+    remove_call_at(log, session, call_idx);
 }
 
-void msi_handle_packet(MSISession *session, const Logger *log, uint32_t friend_number, const uint8_t *data,
-                       size_t length)
+/*
+ * Public functions
+ */
+
+MSISession *TOX_OWNED msi_new(const Logger *log)
 {
+    MSISession *retu = (MSISession *)calloc(1, sizeof(MSISession));
+
+    if (retu == nullptr) {
+        LOGGER_ERROR(log, "Allocation failed! Program might misbehave!");
+        return nullptr;
+    }
+
+    if (create_recursive_mutex(&retu->mutex) != 0) {
+        LOGGER_ERROR(log, "Failed to init mutex! Program might misbehave");
+        free(retu);
+        return nullptr;
+    }
+
+    LOGGER_DEBUG(log, "New msi session created");
+    return retu;
+}
+
+bool msi_pop_next_call(const Logger *log, MSISession *session, MSI_Out_Packet *out_packet)
+{
+    *out_packet = (MSI_Out_Packet) {
+        0
+    };
+
+    if (pthread_mutex_trylock(&session->mutex) != 0) {
+        LOGGER_ERROR(log, "Failed to acquire lock on msi mutex");
+        return false;
+    }
+
+    if (session->calls == nullptr || session->calls_count == 0 || session->calls_cap == 0) {
+        pthread_mutex_unlock(&session->mutex);
+        return false;
+    }
+
+    const uint32_t friend_number = session->calls[0].friend_number;
+    MSIMessage msg;
+    msg_init(&msg, REQU_POP);
+    const bool built = build_packet(log, friend_number, &msg, out_packet);
+    remove_call_at(log, session, 0);
+
+    pthread_mutex_unlock(&session->mutex);
+    return built;
+}
+
+int msi_kill(const Logger *_Nullable log, MSISession *TOX_OWNED session)
+{
+    if (session == nullptr) {
+        if (log != nullptr) {
+            LOGGER_ERROR(log, "Tried to terminate non-existing session");
+        }
+        return -1;
+    }
+
+    pthread_mutex_destroy(&session->mutex);
+
+    MSICall *calls = TOX_TAKE(session->calls);
+    TOX_SET(session->calls, session->calls_cap, nullptr, 0);
+    free(calls);
+
+    if (log != nullptr) {
+        LOGGER_DEBUG(log, "Terminated msi session");
+    }
+    free(session);
+    return 0;
+}
+
+bool msi_get_call(MSISession *session, uint32_t friend_number, MSICall *out_call)
+{
+    *out_call = (MSICall) {
+        0
+    };
+
+    pthread_mutex_lock(&session->mutex);
+    const int32_t idx = find_call_index(session, friend_number);
+    const bool found = idx >= 0 && session->calls != nullptr && (uint32_t)idx < session->calls_cap;
+
+    if (found) {
+        *out_call = session->calls[idx];
+    }
+
+    pthread_mutex_unlock(&session->mutex);
+    return found;
+}
+
+int msi_invite(const Logger *log, MSISession *session, uint32_t friend_number, uint8_t capabilities,
+               MSICall *out_call, MSI_Out_Packet *out_packet)
+{
+    *out_call = (MSICall) {
+        0
+    };
+    *out_packet = (MSI_Out_Packet) {
+        0
+    };
+
+    LOGGER_DEBUG(log, "Inviting friend: %u", friend_number);
+
+    if (pthread_mutex_trylock(&session->mutex) != 0) {
+        LOGGER_ERROR(log, "Failed to acquire lock on msi mutex");
+        return -1;
+    }
+
+    if (find_call_index(session, friend_number) >= 0) {
+        LOGGER_ERROR(log, "Already in a call");
+        pthread_mutex_unlock(&session->mutex);
+        return -1;
+    }
+
+    MSIMessage msg;
+    msg_init(&msg, REQU_INIT);
+    msg.capabilities.exists = true;
+    msg.capabilities.value = capabilities;
+
+    if (!build_packet(log, friend_number, &msg, out_packet)) {
+        pthread_mutex_unlock(&session->mutex);
+        return -1;
+    }
+
+    const int32_t idx = add_call(session, friend_number);
+
+    if (idx < 0 || session->calls == nullptr || (uint32_t)idx >= session->calls_cap) {
+        pthread_mutex_unlock(&session->mutex);
+        return -1;
+    }
+
+    session->calls[idx].self_capabilities = capabilities;
+    session->calls[idx].state = MSI_CALL_REQUESTING;
+    *out_call = session->calls[idx];
+
+    LOGGER_DEBUG(log, "Invite prepared");
+    pthread_mutex_unlock(&session->mutex);
+    return 0;
+}
+
+void msi_invite_rollback(const Logger *log, MSISession *session, uint32_t friend_number)
+{
+    pthread_mutex_lock(&session->mutex);
+    const int32_t idx = find_call_index(session, friend_number);
+    if (idx >= 0) {
+        remove_call_at(log, session, (uint32_t)idx);
+    }
+    pthread_mutex_unlock(&session->mutex);
+}
+
+int msi_hangup_prepare(const Logger *log, MSISession *session, uint32_t friend_number,
+                       MSI_Out_Packet *out_packet)
+{
+    *out_packet = (MSI_Out_Packet) {
+        0
+    };
+
+    if (pthread_mutex_trylock(&session->mutex) != 0) {
+        LOGGER_ERROR(log, "Failed to acquire lock on msi mutex");
+        return -1;
+    }
+
+    const int32_t idx = find_call_index(session, friend_number);
+
+    if (idx < 0 || session->calls == nullptr || (uint32_t)idx >= session->calls_cap) {
+        pthread_mutex_unlock(&session->mutex);
+        return -1;
+    }
+
+    if (session->calls[idx].state == MSI_CALL_INACTIVE) {
+        LOGGER_ERROR(log, "Call is in invalid state!");
+        pthread_mutex_unlock(&session->mutex);
+        return -1;
+    }
+
+    MSIMessage msg;
+    msg_init(&msg, REQU_POP);
+    const bool built = build_packet(log, friend_number, &msg, out_packet);
+
+    pthread_mutex_unlock(&session->mutex);
+    return built ? 0 : -1;
+}
+
+int msi_hangup_commit(const Logger *log, MSISession *session, uint32_t friend_number)
+{
+    if (pthread_mutex_trylock(&session->mutex) != 0) {
+        LOGGER_ERROR(log, "Failed to acquire lock on msi mutex");
+        return -1;
+    }
+
+    const int32_t idx = find_call_index(session, friend_number);
+
+    if (idx < 0) {
+        pthread_mutex_unlock(&session->mutex);
+        return -1;
+    }
+
+    remove_call_at(log, session, (uint32_t)idx);
+    pthread_mutex_unlock(&session->mutex);
+    return 0;
+}
+
+int msi_answer_prepare(const Logger *log, MSISession *session, uint32_t friend_number,
+                       uint8_t capabilities, MSI_Out_Packet *out_packet)
+{
+    *out_packet = (MSI_Out_Packet) {
+        0
+    };
+
+    if (pthread_mutex_trylock(&session->mutex) != 0) {
+        LOGGER_ERROR(log, "Failed to acquire lock on msi mutex");
+        return -1;
+    }
+
+    const int32_t idx = find_call_index(session, friend_number);
+
+    if (idx < 0 || session->calls == nullptr || (uint32_t)idx >= session->calls_cap) {
+        pthread_mutex_unlock(&session->mutex);
+        return -1;
+    }
+
+    if (session->calls[idx].state != MSI_CALL_REQUESTED) {
+        LOGGER_ERROR(log, "Call is in invalid state!");
+        pthread_mutex_unlock(&session->mutex);
+        return -1;
+    }
+
+    MSIMessage msg;
+    msg_init(&msg, REQU_PUSH);
+    msg.capabilities.exists = true;
+    msg.capabilities.value = capabilities;
+    const bool built = build_packet(log, friend_number, &msg, out_packet);
+
+    pthread_mutex_unlock(&session->mutex);
+    return built ? 0 : -1;
+}
+
+int msi_answer_commit(const Logger *log, MSISession *session, uint32_t friend_number,
+                      uint8_t capabilities, MSICall *out_call)
+{
+    *out_call = (MSICall) {
+        0
+    };
+
+    if (pthread_mutex_trylock(&session->mutex) != 0) {
+        LOGGER_ERROR(log, "Failed to acquire lock on msi mutex");
+        return -1;
+    }
+
+    const int32_t idx = find_call_index(session, friend_number);
+
+    if (idx < 0 || session->calls == nullptr || (uint32_t)idx >= session->calls_cap) {
+        pthread_mutex_unlock(&session->mutex);
+        return -1;
+    }
+
+    if (session->calls[idx].state != MSI_CALL_REQUESTED) {
+        LOGGER_ERROR(log, "Call is in invalid state!");
+        pthread_mutex_unlock(&session->mutex);
+        return -1;
+    }
+
+    session->calls[idx].self_capabilities = capabilities;
+    session->calls[idx].state = MSI_CALL_ACTIVE;
+    *out_call = session->calls[idx];
+
+    pthread_mutex_unlock(&session->mutex);
+    return 0;
+}
+
+int msi_change_capabilities_prepare(const Logger *log, MSISession *session, uint32_t friend_number,
+                                    uint8_t capabilities, MSI_Out_Packet *out_packet)
+{
+    *out_packet = (MSI_Out_Packet) {
+        0
+    };
+
+    if (pthread_mutex_trylock(&session->mutex) != 0) {
+        LOGGER_ERROR(log, "Failed to acquire lock on msi mutex");
+        return -1;
+    }
+
+    const int32_t idx = find_call_index(session, friend_number);
+
+    if (idx < 0 || session->calls == nullptr || (uint32_t)idx >= session->calls_cap) {
+        pthread_mutex_unlock(&session->mutex);
+        return -1;
+    }
+
+    if (session->calls[idx].state != MSI_CALL_ACTIVE) {
+        LOGGER_ERROR(log, "Call is in invalid state!");
+        pthread_mutex_unlock(&session->mutex);
+        return -1;
+    }
+
+    MSIMessage msg;
+    msg_init(&msg, REQU_PUSH);
+    msg.capabilities.exists = true;
+    msg.capabilities.value = capabilities;
+    const bool built = build_packet(log, friend_number, &msg, out_packet);
+
+    pthread_mutex_unlock(&session->mutex);
+    return built ? 0 : -1;
+}
+
+int msi_change_capabilities_commit(const Logger *log, MSISession *session, uint32_t friend_number,
+                                   uint8_t capabilities)
+{
+    if (pthread_mutex_trylock(&session->mutex) != 0) {
+        LOGGER_ERROR(log, "Failed to acquire lock on msi mutex");
+        return -1;
+    }
+
+    const int32_t idx = find_call_index(session, friend_number);
+
+    if (idx < 0 || session->calls == nullptr || (uint32_t)idx >= session->calls_cap) {
+        pthread_mutex_unlock(&session->mutex);
+        return -1;
+    }
+
+    if (session->calls[idx].state != MSI_CALL_ACTIVE) {
+        LOGGER_ERROR(log, "Call is in invalid state!");
+        pthread_mutex_unlock(&session->mutex);
+        return -1;
+    }
+
+    session->calls[idx].self_capabilities = capabilities;
+    pthread_mutex_unlock(&session->mutex);
+    return 0;
+}
+
+void msi_handle_packet(MSISession *session, const Logger *log, uint32_t friend_number,
+                       const uint8_t *TOX_COUNTED_BY(length) data, size_t length,
+                       MSI_Result *out_result)
+{
+    *out_result = (MSI_Result) {
+        0
+    };
+
     if (session == nullptr) {
         return;
     }
 
-    if (length < 1) {
-        LOGGER_ERROR(log, "MSI packet is empty");
+    if (length < 1 || length > UINT16_MAX) {
+        LOGGER_ERROR(log, "MSI packet has invalid length");
         return;
     }
 
@@ -815,57 +815,108 @@ void msi_handle_packet(MSISession *session, const Logger *log, uint32_t friend_n
 
     MSIMessage msg;
 
-    if (msg_parse_in(log, &msg, data, length) == -1) {
+    if (msg_parse_in(log, &msg, data, (uint16_t)length) == -1) {
         LOGGER_WARNING(log, "Error parsing message");
-        send_error(log, session, friend_number, MSI_E_INVALID_MESSAGE);
+        push_error_packet(log, out_result, friend_number, MSI_E_INVALID_MESSAGE);
         return;
     }
 
     LOGGER_DEBUG(log, "Successfully parsed message");
 
-    pthread_mutex_lock(session->mutex);
-    MSICall *call = get_call(session, friend_number);
+    pthread_mutex_lock(&session->mutex);
+    int32_t idx = find_call_index(session, friend_number);
 
-    if (call == nullptr) {
+    if (idx < 0) {
         if (msg.request.value != REQU_INIT) {
-            /* A pop for a call we ended too needs no answer. */
             if (msg.request.value != REQU_POP) {
-                send_error(log, session, friend_number, MSI_E_STRAY_MESSAGE);
+                push_error_packet(log, out_result, friend_number, MSI_E_STRAY_MESSAGE);
             }
 
-            pthread_mutex_unlock(session->mutex);
+            pthread_mutex_unlock(&session->mutex);
             return;
         }
 
-        call = new_call(session, friend_number);
+        idx = add_call(session, friend_number);
 
-        if (call == nullptr) {
-            send_error(log, session, friend_number, MSI_E_SYSTEM);
-            pthread_mutex_unlock(session->mutex);
+        if (idx < 0) {
+            push_error_packet(log, out_result, friend_number, MSI_E_SYSTEM);
+            pthread_mutex_unlock(&session->mutex);
             return;
         }
 
-        handle_init(log, session, call, &msg);
-        pthread_mutex_unlock(session->mutex);
+        handle_init(log, session, (uint32_t)idx, &msg, out_result);
+        pthread_mutex_unlock(&session->mutex);
         return;
     }
 
     switch (msg.request.value) {
         case REQU_INIT: {
-            handle_init(log, session, call, &msg);
+            handle_init(log, session, (uint32_t)idx, &msg, out_result);
             break;
         }
 
         case REQU_PUSH: {
-            handle_push(log, session, call, &msg);
+            handle_push(log, session, (uint32_t)idx, &msg, out_result);
             break;
         }
 
         case REQU_POP: {
-            handle_pop(log, session, call, &msg); /* always kills the call */
+            handle_pop(log, session, (uint32_t)idx, &msg, out_result);
             break;
         }
     }
 
-    pthread_mutex_unlock(session->mutex);
+    pthread_mutex_unlock(&session->mutex);
+}
+
+void msi_handle_callback_error(MSISession *session, const Logger *log, uint32_t friend_number,
+                               MSIError error, MSI_Result *out_result)
+{
+    *out_result = (MSI_Result) {
+        0
+    };
+
+    pthread_mutex_lock(&session->mutex);
+    const int32_t idx = find_call_index(session, friend_number);
+
+    if (idx < 0 || session->calls == nullptr || (uint32_t)idx >= session->calls_cap) {
+        pthread_mutex_unlock(&session->mutex);
+        return;
+    }
+
+    MSICall *call = &session->calls[idx];
+    if (call->error == MSI_E_NONE) {
+        call->error = error == MSI_E_NONE ? MSI_E_HANDLE : error;
+    }
+
+    push_error_packet(log, out_result, call->friend_number, call->error);
+    push_event(log, out_result, MSI_ON_ERROR, call);
+    remove_call_at(log, session, (uint32_t)idx);
+
+    pthread_mutex_unlock(&session->mutex);
+}
+
+void msi_call_timeout(MSISession *session, const Logger *log, uint32_t friend_number,
+                      MSI_Result *out_result)
+{
+    *out_result = (MSI_Result) {
+        0
+    };
+
+    if (session == nullptr) {
+        return;
+    }
+
+    pthread_mutex_lock(&session->mutex);
+    const int32_t idx = find_call_index(session, friend_number);
+
+    if (idx < 0 || session->calls == nullptr || (uint32_t)idx >= session->calls_cap) {
+        pthread_mutex_unlock(&session->mutex);
+        return;
+    }
+
+    push_event(log, out_result, MSI_ON_PEERTIMEOUT, &session->calls[idx]);
+    remove_call_at(log, session, (uint32_t)idx);
+
+    pthread_mutex_unlock(&session->mutex);
 }

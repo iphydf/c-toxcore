@@ -5,6 +5,7 @@
 #include "events_alloc.h"
 
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../attributes.h"
@@ -12,6 +13,7 @@
 #include "../bin_unpack.h"
 #include "../ccompat.h"
 #include "../mem.h"
+#include "../os_memory.h"
 #include "../tox.h"
 #include "../tox_event.h"
 #include "../tox_event_struct.h"
@@ -102,11 +104,9 @@ uint16_t tox_event_file_chunk_request_get_length(const Tox_Event_File_Chunk_Requ
 
 static void tox_event_file_chunk_request_construct(Tox_Event_File_Chunk_Request *_Nonnull file_chunk_request)
 {
-    *file_chunk_request = (Tox_Event_File_Chunk_Request) {
-        0
-    };
+    (void)file_chunk_request;
 }
-static void tox_event_file_chunk_request_destruct(Tox_Event_File_Chunk_Request *_Nonnull file_chunk_request, const Memory *_Nonnull mem)
+static void tox_event_file_chunk_request_destruct(Tox_Event_File_Chunk_Request *TOX_EMPTIES _Nonnull file_chunk_request, const Memory *_Nonnull mem)
 {
     return;
 }
@@ -149,10 +149,10 @@ const Tox_Event_File_Chunk_Request *tox_event_get_file_chunk_request(const Tox_E
     return event->type == TOX_EVENT_TYPE_FILE_CHUNK_REQUEST ? event->data.file_chunk_request : nullptr;
 }
 
-Tox_Event_File_Chunk_Request *tox_event_file_chunk_request_new(const Memory *mem)
+Tox_Event_File_Chunk_Request *TOX_OWNED _Nullable tox_event_file_chunk_request_new(const Memory *mem)
 {
     Tox_Event_File_Chunk_Request *const file_chunk_request =
-        (Tox_Event_File_Chunk_Request *)mem_alloc(mem, sizeof(Tox_Event_File_Chunk_Request));
+        (Tox_Event_File_Chunk_Request *)calloc(1, sizeof(Tox_Event_File_Chunk_Request));
 
     if (file_chunk_request == nullptr) {
         return nullptr;
@@ -162,48 +162,46 @@ Tox_Event_File_Chunk_Request *tox_event_file_chunk_request_new(const Memory *mem
     return file_chunk_request;
 }
 
-void tox_event_file_chunk_request_free(Tox_Event_File_Chunk_Request *file_chunk_request, const Memory *mem)
+void tox_event_file_chunk_request_free(Tox_Event_File_Chunk_Request *TOX_OWNED _Nullable file_chunk_request, const Memory *mem)
 {
+    (void)mem;
     if (file_chunk_request != nullptr) {
         tox_event_file_chunk_request_destruct(file_chunk_request, mem);
+        free(file_chunk_request);
     }
-    mem_delete(mem, file_chunk_request);
 }
 
-static void tox_events_add_file_chunk_request(Tox_Events_State *_Nonnull state, Tox_Event_File_Chunk_Request *_Nonnull file_chunk_request)
+static void tox_events_add_file_chunk_request(Tox_Events_State *_Nonnull state, Tox_Event_File_Chunk_Request *TOX_OWNED _Nonnull file_chunk_request)
 {
+    const Memory *mem = os_memory();
     if (state->events == nullptr) {
-        tox_event_file_chunk_request_free(file_chunk_request, state->mem);
+        tox_event_file_chunk_request_free(file_chunk_request, mem);
         return;
     }
 
-    Tox_Event event;
+    Tox_Event event = {0};
     event.type = TOX_EVENT_TYPE_FILE_CHUNK_REQUEST;
     event.data.file_chunk_request = file_chunk_request;
 
     if (!tox_events_add(state->events, &event)) {
-        tox_event_file_chunk_request_free(file_chunk_request, state->mem);
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
     }
 }
 
-bool tox_event_file_chunk_request_unpack(
-    Tox_Event_File_Chunk_Request **event, Bin_Unpack *bu, const Memory *mem)
+Tox_Event_File_Chunk_Request *TOX_OWNED _Nullable tox_event_file_chunk_request_unpack(Bin_Unpack *bu, const Memory *mem)
 {
-    assert(event != nullptr);
-    Tox_Event_File_Chunk_Request *const unpacked = tox_event_file_chunk_request_new(mem);
+    Tox_Event_File_Chunk_Request *TOX_SINGLE const unpacked = tox_event_file_chunk_request_new(mem);
 
     if (unpacked == nullptr) {
-        return false;
+        return nullptr;
     }
 
     if (!tox_event_file_chunk_request_unpack_into(unpacked, bu)) {
         tox_event_file_chunk_request_free(unpacked, mem);
-        return false;
+        return nullptr;
     }
 
-    *event = unpacked;
-    return true;
+    return unpacked;
 }
 
 /*****************************************************
@@ -221,7 +219,7 @@ void tox_events_handle_file_chunk_request(
     size_t length,
     Tox_Events_State *state)
 {
-    Tox_Event_File_Chunk_Request *file_chunk_request = tox_event_file_chunk_request_new(state->mem);
+    Tox_Event_File_Chunk_Request *TOX_SINGLE file_chunk_request = tox_event_file_chunk_request_new(os_memory());
 
     if (file_chunk_request == nullptr) {
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;

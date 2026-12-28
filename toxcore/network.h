@@ -3,9 +3,6 @@
  * Copyright © 2013 Tox project.
  */
 
-/**
- * Datatypes, functions and includes for the core networking.
- */
 #ifndef C_TOXCORE_TOXCORE_NETWORK_H
 #define C_TOXCORE_TOXCORE_NETWORK_H
 
@@ -26,32 +23,31 @@
 extern "C" {
 #endif
 
-#define MAX_UDP_PACKET_SIZE 2048
+#define MAX_UDP_PACKET_SIZE 2048U
 
 typedef enum Net_Packet_Type {
-    NET_PACKET_PING_REQUEST         = 0x00, /* Ping request packet ID. */
-    NET_PACKET_PING_RESPONSE        = 0x01, /* Ping response packet ID. */
-    NET_PACKET_NODES_REQUEST        = 0x02, /* Nodes request packet ID. */
-    NET_PACKET_NODES_RESPONSE       = 0x04, /* Nodes response packet ID. */
-    NET_PACKET_COOKIE_REQUEST       = 0x18, /* Cookie request packet */
-    NET_PACKET_COOKIE_RESPONSE      = 0x19, /* Cookie response packet */
-    NET_PACKET_CRYPTO_HS            = 0x1a, /* Crypto handshake packet */
-    NET_PACKET_CRYPTO_DATA          = 0x1b, /* Crypto data packet */
-    NET_PACKET_CRYPTO_NOISE_HS      = 0x1c, /* Noise IK handshake packet */
-    NET_PACKET_CRYPTO               = 0x20, /* Encrypted data packet ID. */
-    NET_PACKET_LAN_DISCOVERY        = 0x21, /* LAN discovery packet ID. */
+    NET_PACKET_PING_REQUEST         = 0x00,
+    NET_PACKET_PING_RESPONSE        = 0x01,
+    NET_PACKET_NODES_REQUEST        = 0x02,
+    NET_PACKET_NODES_RESPONSE       = 0x04,
+    NET_PACKET_COOKIE_REQUEST       = 0x18,
+    NET_PACKET_COOKIE_RESPONSE      = 0x19,
+    NET_PACKET_CRYPTO_HS            = 0x1a,
+    NET_PACKET_CRYPTO_DATA          = 0x1b,
+    NET_PACKET_CRYPTO_NOISE_HS      = 0x1c,
+    NET_PACKET_CRYPTO               = 0x20,
+    NET_PACKET_LAN_DISCOVERY        = 0x21,
 
-    NET_PACKET_GC_HANDSHAKE         = 0x5a, /* Group chat handshake packet ID */
-    NET_PACKET_GC_LOSSLESS          = 0x5b, /* Group chat lossless packet ID */
-    NET_PACKET_GC_LOSSY             = 0x5c, /* Group chat lossy packet ID */
+    NET_PACKET_GC_HANDSHAKE         = 0x5a,
+    NET_PACKET_GC_LOSSLESS          = 0x5b,
+    NET_PACKET_GC_LOSSY             = 0x5c,
 
-    /* See: `docs/Prevent_Tracking.txt` and `onion.{c,h}` */
     NET_PACKET_ONION_SEND_INITIAL   = 0x80,
     NET_PACKET_ONION_SEND_1         = 0x81,
     NET_PACKET_ONION_SEND_2         = 0x82,
 
-    NET_PACKET_ANNOUNCE_REQUEST_OLD  = 0x83, /* TODO: DEPRECATE */
-    NET_PACKET_ANNOUNCE_RESPONSE_OLD = 0x84, /* TODO: DEPRECATE */
+    NET_PACKET_ANNOUNCE_REQUEST_OLD  = 0x83,
+    NET_PACKET_ANNOUNCE_RESPONSE_OLD = 0x84,
 
     NET_PACKET_ONION_DATA_REQUEST   = 0x85,
     NET_PACKET_ONION_DATA_RESPONSE  = 0x86,
@@ -73,9 +69,9 @@ typedef enum Net_Packet_Type {
     NET_PACKET_STORE_ANNOUNCE_REQUEST  = 0x97,
     NET_PACKET_STORE_ANNOUNCE_RESPONSE = 0x98,
 
-    BOOTSTRAP_INFO_PACKET_ID        = 0xf0, /* Only used for bootstrap nodes */
+    BOOTSTRAP_INFO_PACKET_ID        = 0xf0,
 
-    NET_PACKET_MAX                  = 0xff, /* This type must remain within a single uint8. */
+    NET_PACKET_MAX                  = 0xff,
 } Net_Packet_Type;
 
 #define TOX_PORTRANGE_FROM 33445
@@ -90,7 +86,6 @@ IP6 get_ip6_broadcast(void);
 
 Socket net_socket(const Network *_Nonnull ns, IP_Type domain, int type, int protocol);
 
-/** How a node is reached: with UDP packets, or with a TCP connection to it as a relay. */
 typedef enum Transport {
     TRANSPORT_UDP,
     TRANSPORT_TCP,
@@ -98,12 +93,10 @@ typedef enum Transport {
 
 typedef bitwise uint32_t TCP_Connections_Number_Value;
 
-/** The number of one of our connections to a TCP server, in TCP_Connections. */
 typedef struct TCP_Connections_Number {
     TCP_Connections_Number_Value value;
 } TCP_Connections_Number;
 
-/** A client of our TCP server: its connection and the number that tells it apart from earlier clients there. */
 typedef struct TCP_Client_Id {
     uint32_t con_id;
     uint64_t identifier;
@@ -115,357 +108,119 @@ typedef enum Destination_Type {
     DESTINATION_TYPE_TCP_CLIENT,
 } Destination_Type;
 
-typedef union Destination_Value {
-    IP_Port udp;
-    TCP_Connections_Number tcp_server;
-    TCP_Client_Id tcp_client;
-} Destination_Value;
-
-/**
- * Where a packet goes: a UDP address, one of our connections to a TCP server
- * (by its number in TCP_Connections) or a client of our TCP server.
- */
 typedef struct Destination {
     Destination_Type type;
-    Destination_Value value;
+    union TOX_TAGGED_BY(type) {
+        IP_Port udp TOX_WHEN(DESTINATION_TYPE_UDP);
+        TCP_Connections_Number tcp_server TOX_WHEN(DESTINATION_TYPE_TCP_SERVER);
+        TCP_Client_Id tcp_client TOX_WHEN(DESTINATION_TYPE_TCP_CLIENT);
+    } value;
 } Destination;
 
-/** @brief The destination for packets to the UDP address `ip_port`. */
 Destination destination_udp(const IP_Port *_Nonnull ip_port);
 
-/**
- * Check if socket is valid.
- *
- * @return true if valid, false otherwise.
- */
 bool sock_valid(Socket sock);
 
-/**
- * Calls send(sockfd, buf, len, MSG_NOSIGNAL).
- *
- * @param ns System network object.
- * @param log Logger object.
- * @param sock Socket to send data with.
- * @param buf Data to send.
- * @param len Length of data.
- * @param ip_port IP and port to send data to.
- */
-int net_send(const Network *_Nonnull ns, const Logger *_Nonnull log, Socket sock, const uint8_t *_Nonnull buf, size_t len, const IP_Port *_Nonnull ip_port);
-/**
- * Calls recv(sockfd, buf, len, MSG_NOSIGNAL).
- *
- * @param ns System network object.
- * @param log Logger object.
- * @param sock Socket to receive data with.
- * @param buf Buffer to store received data.
- * @param len Length of buffer.
- * @param ip_port IP and port of the sender.
- */
-int net_recv(const Network *_Nonnull ns, const Logger *_Nonnull log, Socket sock, uint8_t *_Nonnull buf, size_t len, const IP_Port *_Nonnull ip_port);
-/**
- * Calls listen(sockfd, backlog).
- */
+int net_send(const Network *_Nonnull ns, const Logger *_Nonnull log, Socket sock,
+             const uint8_t *_Nonnull TOX_COUNTED_BY(len) buf, size_t len, const IP_Port *_Nonnull ip_port);
+int net_recv(const Network *_Nonnull ns, const Logger *_Nonnull log, Socket sock,
+             uint8_t *_Nonnull TOX_COUNTED_BY(len) buf, size_t len, const IP_Port *_Nonnull ip_port);
 int net_listen(const Network *_Nonnull ns, Socket sock, int backlog);
-/**
- * Calls accept(sockfd, nullptr, nullptr).
- */
 Socket net_accept(const Network *_Nonnull ns, Socket sock);
 
-/**
- * return the size of data in the tcp recv buffer.
- * return 0 on failure.
- */
 uint16_t net_socket_data_recv_buffer(const Network *_Nonnull ns, Socket sock);
 
-/** Does the IP6 struct a contain an IPv4 address in an IPv6 one? */
 bool ipv6_ipv4_in_v6(const IP6 *_Nonnull a);
 
 #define TOX_ENABLE_IPV6_DEFAULT true
-
 #define TOX_INET6_ADDRSTRLEN 66
 #define TOX_INET_ADDRSTRLEN 22
+#define IP_NTOA_LEN 96
 
-/** this would be TOX_INET6_ADDRSTRLEN, but it might be too short for the error message */
-#define IP_NTOA_LEN 96 // TODO(irungentoo): magic number. Why not INET6_ADDRSTRLEN ?
+uint16_t net_ip_ntoa(const IP *_Nullable ip, char buf[_Nonnull IP_NTOA_LEN], bool *_Nullable ip_is_valid);
+bool ip_parse_addr(const IP *_Nullable ip, char *_Nullable TOX_COUNTED_BY_OR_NULL(length) address, size_t length);
+bool addr_parse_ip(const char *_Nullable address, IP *_Nullable to);
 
-/** Contains a null terminated string of an IP address. */
-typedef struct Ip_Ntoa {
-    char     buf[IP_NTOA_LEN];  // a string formatted IP address or an error message.
-    uint16_t length;  // the length of the string (not including the null byte).
-    bool     ip_is_valid;  // if this is false `buf` will contain an error message.
-} Ip_Ntoa;
-
-/** @brief Converts IP into a null terminated string.
- *
- * Writes error message into the buffer on error.
- *
- * @param ip_str contains a buffer of the required size.
- *
- * @return Pointer to the buffer inside `ip_str` containing the IP string.
- */
-const char *_Nonnull net_ip_ntoa(const IP *_Nonnull ip, Ip_Ntoa *_Nonnull ip_str);
-
-/**
- * Parses IP structure into an address string.
- *
- * @param ip IP of TOX_AF_INET or TOX_AF_INET6 families.
- * @param length length of the address buffer.
- *   Must be at least TOX_INET_ADDRSTRLEN for TOX_AF_INET
- *   and TOX_INET6_ADDRSTRLEN for TOX_AF_INET6
- *
- * @param address dotted notation (IPv4: quad, IPv6: 16) or colon notation (IPv6).
- *
- * @return true on success, false on failure.
- */
-bool ip_parse_addr(const IP *_Nonnull ip, char *_Nonnull address, size_t length);
-
-/**
- * Directly parses the input into an IP structure.
- *
- * Tries IPv4 first, then IPv6.
- *
- * @param address dotted notation (IPv4: quad, IPv6: 16) or colon notation (IPv6).
- * @param to family and the value is set on success.
- *
- * @return true on success, false on failure.
- */
-bool addr_parse_ip(const char *_Nonnull address, IP *_Nonnull to);
-
-/**
- * Compares two IP structures.
- *
- * Unset means unequal.
- *
- * @return false when not equal or when uninitialized.
- */
 bool ip_equal(const IP *_Nullable a, const IP *_Nullable b);
-/**
- * Compares two IP_Port structures.
- *
- * Unset means unequal.
- *
- * @return false when not equal or when uninitialized.
- */
 bool ipport_equal(const IP_Port *_Nullable a, const IP_Port *_Nullable b);
-/**
- * @brief IP_Port comparison function with `memcmp` signature.
- *
- * Casts the void pointers to `IP_Port *` for comparison.
- *
- * @retval -1 if `a < b`
- * @retval 0 if `a == b`
- * @retval 1 if `a > b`
- */
-int ipport_cmp_handler(const void *_Nonnull a, const void *_Nonnull b, size_t size);
+int ipport_cmp_handler(const uint8_t *_Nonnull TOX_COUNTED_BY(size) a, const uint8_t *_Nonnull TOX_COUNTED_BY(size) b, size_t size);
 
-/** nulls out ip */
-void ip_reset(IP *_Nonnull ip);
-/** nulls out ip_port */
-void ipport_reset(IP_Port *_Nonnull ipport);
-/** nulls out ip, sets family according to flag */
-void ip_init(IP *_Nonnull ip, bool ipv6enabled);
-/** checks if ip is valid */
-bool ip_isset(const IP *_Nonnull ip);
-/** checks if ip is valid */
-bool ipport_isset(const IP_Port *_Nonnull ipport);
-/** copies an ip structure (careful about direction) */
-void ip_copy(IP *_Nonnull target, const IP *_Nonnull source);
-/** copies an ip_port structure (careful about direction) */
-void ipport_copy(IP_Port *_Nonnull target, const IP_Port *_Nonnull source);
+void ip_reset(IP *_Nullable ip);
+void ipport_reset(IP_Port *_Nullable ipport);
+void ip_init(IP *_Nullable ip, bool ipv6enabled);
+bool ip_isset(const IP *_Nullable ip);
+bool ipport_isset(const IP_Port *_Nullable ipport);
+void ip_copy(IP *_Nullable target, const IP *_Nullable source);
+void ipport_copy(IP_Port *_Nullable target, const IP_Port *_Nullable source);
 
-/**
- * @brief Resolves string into an IP address.
- *
- * @param[in,out] ns Network object.
- * @param[in] address a hostname (or something parseable to an IP address).
- * @param[in,out] to to.type MUST be initialized, either set to a specific IP version
- *   (IP_TYPE_V4/IP_TYPE_V6) or to IP_TYPE_UNSPEC, if both IP versions are
- *   acceptable.
- * @param[out] extra can be NULL and is only set in special circumstances, see returns.
- * @param[in] dns_enabled if false, DNS resolution is skipped.
- *
- * Returns in `*to` a matching address (IPv6 or IPv4).
- * Returns in `*extra`, if not NULL, an IPv4 address, if `to->type` was `IP_TYPE_UNSPEC`.
- *
- * @return true on success, false on failure
- */
-bool addr_resolve_or_parse_ip(const Network *_Nonnull ns, const Memory *_Nonnull mem, const char *_Nonnull address, IP *_Nonnull to, IP *_Nullable extra, bool dns_enabled);
-/** @brief Function to receive data, ip and port of sender is put into ip_port.
- * Packet data is put into data.
- * Packet length is put into length.
- */
-typedef int packet_handler_cb(void *_Nullable object, const IP_Port *_Nonnull source, const uint8_t *_Nonnull packet, uint16_t length, void *_Nullable userdata);
+bool addr_resolve_or_parse_ip(const Network *_Nonnull ns, const Memory *_Nonnull mem, const char *_Nonnull address,
+                              IP *_Nonnull to, IP *_Nullable extra, bool dns_enabled);
 
 typedef struct Networking_Core Networking_Core;
 
 IP_Type net_ip_type(const Networking_Core *_Nonnull net);
 uint16_t net_port(const Networking_Core *_Nonnull net);
 
-/** Close the socket. */
 void kill_sock(const Network *_Nonnull ns, Socket sock);
-
-/**
- * Set socket as nonblocking
- *
- * @return true on success, false on failure.
- */
 bool set_socket_nonblock(const Network *_Nonnull ns, Socket sock);
-
-/**
- * Set socket to not emit SIGPIPE
- *
- * @return true on success, false on failure.
- */
 bool set_socket_nosigpipe(const Network *_Nonnull ns, Socket sock);
-
-/**
- * Enable SO_REUSEADDR on socket.
- *
- * @return true on success, false on failure.
- */
 bool set_socket_reuseaddr(const Network *_Nonnull ns, Socket sock);
-
-/**
- * Set socket to dual (IPv4 + IPv6 socket)
- *
- * @return true on success, false on failure.
- */
 bool set_socket_dualstack(const Network *_Nonnull ns, Socket sock);
 
-/* Basic network functions: */
-
-/**
- * An outgoing network packet.
- *
- * Use `net_send_packet` to send it to an IP/port endpoint.
- */
-typedef struct Net_Packet {
-    const uint8_t *_Nonnull data;
+typedef struct TOX_VIEW Net_Packet {
+    const uint8_t *_Nonnull TOX_COUNTED_BY(length) data;
     uint16_t length;
 } Net_Packet;
 
-/**
- * Check for the situation when socket TOX_AF_INET, but target IP is not. And log the error.
- * This function can be used for UDP sockets only.
- *
- * @return true if socket is compatible with address.
- */
-bool net_socket_family_compatible(const Networking_Core *_Nonnull net, const IP_Port *_Nonnull ip_port, bool log_warning);
+bool net_socket_family_compatible(const Networking_Core *_Nonnull net, const Logger *_Nonnull log,
+                                  const IP_Port *_Nonnull ip_port, bool log_warning);
+
+int net_send_packet(Networking_Core *_Nonnull net, const Logger *_Nonnull log,
+                    const IP_Port *_Nonnull ip_port, Net_Packet packet);
+
+int sendpacket(Networking_Core *_Nonnull net, const Logger *_Nonnull log,
+               const IP_Port *_Nonnull ip_port, const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length);
 
 /**
- * Function to send a network packet to a given IP/port.
+ * Receives the next UDP packet into `buf`, logging and recording it in net_profile.
+ * Returns packet length (>= 1) on success, 0 for empty packet, or -1 if no packet available.
  */
-int net_send_packet(const Networking_Core *_Nonnull net, const IP_Port *_Nonnull ip_port, Net_Packet packet);
+int networking_recv_packet(Networking_Core *_Nonnull net, const Logger *_Nonnull log, Ev *_Nonnull ev,
+                           IP_Port *_Nonnull source, uint8_t *_Nonnull TOX_COUNTED_BY(max_len) buf, uint16_t max_len);
 
-/**
- * Function to send packet(data) of length length to ip_port.
- *
- * @deprecated Use net_send_packet instead.
- */
-int sendpacket(const Networking_Core *_Nonnull net, const IP_Port *_Nonnull ip_port, const uint8_t *_Nonnull data, uint16_t length);
-
-/** Function to call when packet beginning with byte is received. */
-void networking_registerhandler(Networking_Core *_Nonnull net, uint8_t byte, packet_handler_cb *_Nullable cb, void *_Nullable object);
-/** Call this several times a second. */
-void networking_poll(Networking_Core *_Nonnull net, void *_Nullable userdata);
 typedef enum Net_Err_Connect {
     NET_ERR_CONNECT_OK,
     NET_ERR_CONNECT_INVALID_FAMILY,
     NET_ERR_CONNECT_FAILED,
 } Net_Err_Connect;
 
-const char *_Nonnull net_err_connect_to_string(Net_Err_Connect err);
+const char *TOX_STATIC _Nonnull net_err_connect_to_string(Net_Err_Connect err);
 
-/** @brief Connect a socket to the address specified by the ip_port.
- *
- * @param[out] err Set to NET_ERR_CONNECT_OK on success, otherwise an error code.
- *
- * @retval true on success, false on failure.
- */
-bool net_connect(const Network *_Nonnull ns, const Memory *_Nonnull mem, const Logger *_Nonnull log, Socket sock, const IP_Port *_Nonnull ip_port, Net_Err_Connect *_Nonnull err);
+bool net_connect(const Network *_Nonnull ns, const Memory *_Nonnull mem, const Logger *_Nonnull log,
+                 Socket sock, const IP_Port *_Nonnull ip_port, Net_Err_Connect *_Nonnull err);
 
-/** @brief High-level getaddrinfo implementation.
- *
- * Given node, which identifies an Internet host, `net_getipport()` fills an array
- * with one or more IP_Port structures, each of which contains an Internet
- * address that can be specified by calling `net_connect()`, the port is ignored.
- *
- * Skip all addresses with socktype != type (use type = -1 to get all addresses)
- * To correctly deallocate array memory use `net_freeipport()`.
- *
- * @param ns Network object.
- * @param mem Memory allocator.
- * @param node The node parameter identifies the host or service on which to connect.
- * @param[out] res An array of IP_Port structures will be allocated into this pointer.
- * @param tox_type The type of socket to use (stream or datagram), only relevant for DNS lookups.
- * @param dns_enabled If false, DNS resolution is skipped, when passed a hostname, this function will return an error.
- *
- * @return number of elements in res array.
- * @retval 0 if res array empty.
- * @retval -1 on error.
- */
-int32_t net_getipport(const Network *_Nonnull ns, const Memory *_Nonnull mem, const char *_Nonnull node, IP_Port *_Nullable *_Nonnull res, int tox_type, bool dns_enabled);
+#define NET_MAX_ADDRINFO_RESULTS 64U
 
-/** Deallocates memory allocated by net_getipport */
-void net_freeipport(const Memory *_Nonnull mem, IP_Port *_Nullable ip_ports);
+int32_t net_getipport(const Network *_Nonnull ns, const Memory *_Nonnull mem, const char *_Nonnull node,
+                      IP_Port *_Nonnull TOX_COUNTED_BY(max_addrs) res, uint32_t max_addrs, int tox_type, bool dns_enabled);
+
 bool bin_pack_ip_port(Bin_Pack *_Nonnull bp, const Logger *_Nonnull logger, const IP_Port *_Nonnull ip_port);
-
-/** @brief Packs the address of a node: TCP relays get their own family bytes. */
 bool bin_pack_node_address(Bin_Pack *_Nonnull bp, const Logger *_Nonnull logger, Transport transport, const IP_Port *_Nonnull ip_port);
 
-/** @brief Pack an IP_Port structure into data of max size length.
- *
- * Packed_length is the offset of data currently packed.
- *
- * @return size of packed IP_Port data on success.
- * @retval -1 on failure.
- */
-int pack_ip_port(const Logger *_Nonnull logger, uint8_t *_Nonnull data, uint16_t length, const IP_Port *_Nonnull ip_port);
+int pack_ip_port(const Logger *_Nonnull logger, uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length, const IP_Port *_Nonnull ip_port);
+int unpack_ip_port(IP_Port *_Nonnull ip_port, const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length);
+int unpack_node_address(Transport *_Nonnull transport, IP_Port *_Nonnull ip_port, const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length, bool tcp_enabled);
 
-/** @brief Unpack IP_Port structure from data of max size length into ip_port.
- *
- * len_processed is the offset of data currently unpacked.
- *
- * @return size of unpacked ip_port on success.
- * @retval -1 on failure.
- */
-int unpack_ip_port(IP_Port *_Nonnull ip_port, const uint8_t *_Nonnull data, uint16_t length);
-
-/** @brief Unpack the address of a node, which can be a TCP relay if `tcp_enabled`.
- *
- * @return size of the unpacked address on success.
- * @retval -1 on failure.
- */
-int unpack_node_address(Transport *_Nonnull transport, IP_Port *_Nonnull ip_port, const uint8_t *_Nonnull data, uint16_t length, bool tcp_enabled);
-
-/**
- * @return true on success, false on failure.
- */
 bool bind_to_port(const Network *_Nonnull ns, Socket sock, IP_Type type, uint16_t port);
 
-/** @brief Initialize networking.
- * Bind to ip and port.
- * ip must be in network order EX: 127.0.0.1 = (7F000001).
- * port is in host byte order (this means don't worry about it).
- *
- * @return Networking_Core object if no problems
- * @retval NULL if there are problems.
- *
- * If error is non NULL it is set to 0 if no issues, 1 if socket related error, 2 if other.
- */
-Networking_Core *_Nullable new_networking_ex(
-    const Logger *_Nonnull log, const Memory *_Nonnull mem, const Network *_Nonnull ns, Ev *_Nonnull ev,
+Networking_Core *TOX_OWNED _Nullable new_networking_ex(
+    const Logger *_Nonnull log, const Memory *_Nonnull mem, const Network *TOX_STATIC _Nonnull ns, Ev *_Nonnull ev,
     const IP *_Nonnull ip, uint16_t port_from, uint16_t port_to, unsigned int *_Nullable error);
-Networking_Core *_Nullable new_networking_no_udp(const Logger *_Nonnull log, const Memory *_Nonnull mem,
-        const Network *_Nonnull ns, Ev *_Nonnull ev);
+Networking_Core *TOX_OWNED _Nullable new_networking_no_udp(
+    const Logger *_Nonnull log, const Memory *_Nonnull mem, const Network *TOX_STATIC _Nonnull ns);
 
-/** Function to cleanup networking stuff (doesn't do much right now). */
-void kill_networking(Networking_Core *_Nullable net);
-/** @brief Returns a pointer to the network net_profile object associated with `net`.
- *
- * Returns null if `net` is null.
- */
-const Net_Profile *_Nullable net_get_net_profile(const Networking_Core *_Nonnull net);
+void kill_networking(Networking_Core *TOX_OWNED _Nullable net, const Logger *_Nullable log, Ev *_Nullable ev);
+const Net_Profile *_Nullable net_get_net_profile(const Networking_Core *_Nullable net);
 
 #ifdef __cplusplus
 } /* extern "C" */

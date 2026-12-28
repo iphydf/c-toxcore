@@ -11,8 +11,10 @@
 #define C_TOXCORE_TOXCORE_GROUP_CHATS_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
+#include "Messenger.h"
 #include "TCP_connection.h"
 #include "attributes.h"
 #include "bin_pack.h"
@@ -29,43 +31,35 @@
 extern "C" {
 #endif
 
-#define GC_PING_TIMEOUT 12
-#define GC_SEND_IP_PORT_INTERVAL (GC_PING_TIMEOUT * 5)
-#define GC_CONFIRMED_PEER_TIMEOUT (GC_PING_TIMEOUT * 4 + 10)
+#define GC_PING_TIMEOUT 12U
+#define GC_SEND_IP_PORT_INTERVAL (GC_PING_TIMEOUT * 5U)
+#define GC_CONFIRMED_PEER_TIMEOUT (GC_PING_TIMEOUT * 4U + 10U)
 #define GC_UNCONFIRMED_PEER_TIMEOUT GC_PING_TIMEOUT
 
-/** How often in seconds we try to connect to one of the peers that we never met. */
-#define GC_NEVER_MET_INTERVAL (60 * 3)
-
-/** How many offline peers we send in a sync response. */
-#define GC_SYNC_RESPONSE_MAX_OFFLINE_PEERS 10
-
+#define GC_NEVER_MET_INTERVAL (60U * 3U)
+#define GC_SYNC_RESPONSE_MAX_OFFLINE_PEERS 10U
 #define GC_JOIN_DATA_LENGTH (ENC_PUBLIC_KEY_SIZE + CHAT_ID_SIZE)
 
-/** Group topic lock states. */
 typedef enum Group_Topic_Lock {
-    TL_ENABLED  = 0x00,  // Only the Founder and moderators may set the topic
-    TL_DISABLED = 0x01,  // Anyone except Observers may set the topic
+    TL_ENABLED  = 0x00,
+    TL_DISABLED = 0x01,
 } Group_Topic_Lock;
 
-/** Group moderation events. */
 typedef enum Group_Moderation_Event {
-    MV_KICK      = 0x00,  // A peer has been kicked
-    MV_OBSERVER  = 0x01,  // A peer has been demoted to Observer
-    MV_USER      = 0x02,  // A peer has been demoted or promoted to User
-    MV_MOD       = 0x03,  // A peer has been promoted to or demoted from Moderator
+    MV_KICK      = 0x00,
+    MV_OBSERVER  = 0x01,
+    MV_USER      = 0x02,
+    MV_MOD       = 0x03,
 } Group_Moderation_Event;
 
-/** Messenger level group invite types */
 typedef enum Group_Invite_Message_Type {
-    GROUP_INVITE              = 0x00,  // Peer has initiated an invite
-    GROUP_INVITE_ACCEPTED     = 0x01,  // Peer has accepted the invite
-    GROUP_INVITE_CONFIRMATION = 0x02,  // Peer has confirmed the accepted invite
-    GROUP_PROBE               = 0x03,  // Peer asks whether we're in a group, without naming it
-    GROUP_PROBE_RESPONSE      = 0x04,  // Peer is in the group we asked about
+    GROUP_INVITE              = 0x00,
+    GROUP_INVITE_ACCEPTED     = 0x01,
+    GROUP_INVITE_CONFIRMATION = 0x02,
+    GROUP_PROBE               = 0x03,
+    GROUP_PROBE_RESPONSE      = 0x04,
 } Group_Invite_Message_Type;
 
-/** Group join rejection types. */
 typedef enum Group_Join_Rejected {
     GJ_GROUP_FULL       = 0x00,
     GJ_INVALID_PASSWORD = 0x01,
@@ -73,32 +67,24 @@ typedef enum Group_Join_Rejected {
     GJ_INVALID          = 0x03,
 } Group_Join_Rejected;
 
-/** Group broadcast packet types */
 typedef enum Group_Broadcast_Type {
-    GM_STATUS          = 0x00,  // Peer changed their status
-    GM_NICK            = 0x01,  // Peer changed their nickname
-    GM_PLAIN_MESSAGE   = 0x02,  // Peer sent a normal message
-    GM_ACTION_MESSAGE  = 0x03,  // Peer sent an action message
-    GM_PRIVATE_MESSAGE = 0x04,  // Peer sent a private message
-    GM_PEER_EXIT       = 0x05,  // Peer left the group
-    GM_KICK_PEER       = 0x06,  // Peer was kicked from the group
-    GM_SET_MOD         = 0x07,  // Peer was promoted to or demoted from Moderator role
-    GM_SET_OBSERVER    = 0x08,  // Peer was demoted to or promoted from Observer role
+    GM_STATUS          = 0x00,
+    GM_NICK            = 0x01,
+    GM_PLAIN_MESSAGE   = 0x02,
+    GM_ACTION_MESSAGE  = 0x03,
+    GM_PRIVATE_MESSAGE = 0x04,
+    GM_PEER_EXIT       = 0x05,
+    GM_KICK_PEER       = 0x06,
+    GM_SET_MOD         = 0x07,
+    GM_SET_OBSERVER    = 0x08,
 } Group_Broadcast_Type;
 
-/***
- * Group packet types.
- *
- * For a detailed spec, see docs/DHT_Group_Chats_Packet_Spec.md
- */
 typedef enum Group_Packet_Type {
-    /* lossy packets (ID 0 is reserved) */
     GP_PING                     = 0x01,
     GP_MESSAGE_ACK              = 0x02,
     GP_INVITE_RESPONSE_REJECT   = 0x03,
     GP_SETTINGS_PROOF           = 0x20,
 
-    /* lossless packets */
     GP_CUSTOM_PRIVATE_PACKET    = 0xee,
     GP_FRAGMENT                 = 0xef,
     GP_KEY_ROTATION             = 0xf0,
@@ -119,708 +105,258 @@ typedef enum Group_Packet_Type {
     GP_HS_RESPONSE_ACK          = 0xff,
 } Group_Packet_Type;
 
-/** Lossless message acknowledgement types. */
 typedef enum Group_Message_Ack_Type {
-    GR_ACK_RECV    = 0x00,  // indicates a message has been received
-    GR_ACK_REQ     = 0x01,  // indicates a message needs to be re-sent
+    GR_ACK_RECV    = 0x00,
+    GR_ACK_REQ     = 0x01,
 } Group_Message_Ack_Type;
 
-/** @brief Returns the GC_Connection object associated with `peer_number`.
- * Returns null if peer_number does not designate a valid peer.
- */
-GC_Connection *_Nullable get_gc_connection(const GC_Chat *_Nonnull chat, int peer_number);
+GC_Connection *_Nullable get_gc_connection(GC_Chat *_Nonnull chat, int peer_number);
+const GC_Connection *_Nullable get_gc_connection_const(const GC_Chat *_Nonnull chat, int peer_number);
 
-/** @brief Returns the jenkins hash of a 32 byte public encryption key. */
-uint32_t gc_get_pk_jenkins_hash(const uint8_t *_Nonnull public_key);
+uint32_t gc_get_pk_jenkins_hash(const uint8_t public_key[_Nonnull ENC_PUBLIC_KEY_SIZE]);
 
-/** @brief Check if peer with the public encryption key is in peer list.
- *
- * Returns the peer number if peer is in the peer list.
- * Returns -1 if peer is not in the peer list.
- *
- * If `confirmed` is true the peer number will only be returned if the peer is confirmed.
- */
-int get_peer_number_of_enc_pk(const GC_Chat *_Nonnull chat, const uint8_t *_Nonnull public_enc_key, bool confirmed);
+int get_peer_number_of_enc_pk(const GC_Chat *_Nonnull chat,
+                              const uint8_t public_enc_key[_Nonnull ENC_PUBLIC_KEY_SIZE], bool confirmed);
 
-/** @brief Encrypts `data` of size `length` using the peer's shared key and a new nonce.
- *
- * Adds encrypted header consisting of: packet type, message_id (only for lossless packets).
- * Adds plaintext header consisting of: packet identifier, self public encryption key, nonce.
- *
- * Return length of encrypted packet on success.
- * Return -1 if plaintext length is invalid.
- * Return -2 if malloc fails.
- * Return -3 if encryption fails.
- */
 int group_packet_wrap(
-    const Logger *_Nonnull log, const Memory *_Nonnull mem, const Random *_Nonnull rng, const uint8_t *_Nonnull self_pk, const uint8_t shared_key[_Nonnull CRYPTO_SHARED_KEY_SIZE],
-    uint8_t *_Nonnull packet, uint16_t packet_size, const uint8_t *_Nullable data, uint16_t length, uint64_t message_id,
-    uint8_t gp_packet_type, Net_Packet_Type net_packet_type);
-/** @brief Returns the size of a wrapped/encrypted packet with a plain size of `length`.
- *
- * `packet_type` should be either NET_PACKET_GC_LOSSY or NET_PACKET_GC_LOSSLESS.
- */
+    const Logger *_Nonnull log, const Memory *_Nonnull mem, const Random *_Nonnull rng,
+    const uint8_t self_pk[_Nonnull ENC_PUBLIC_KEY_SIZE],
+    const uint8_t shared_key[_Nonnull CRYPTO_SHARED_KEY_SIZE],
+    uint8_t *_Nonnull TOX_COUNTED_BY(packet_size) packet, uint16_t packet_size,
+    const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(length) data, uint16_t length,
+    uint64_t message_id, uint8_t gp_packet_type, Net_Packet_Type net_packet_type);
+
 uint16_t gc_get_wrapped_packet_size(uint16_t length, Net_Packet_Type packet_type);
 
-/** @brief Sends a plain message or an action, depending on type.
- *
- * `length` must not exceed MAX_GC_MESSAGE_SIZE and must not be equal to zero.
- * `message_id` should either point to a uint32_t or be NULL.
- *
- * Returns 0 on success.
- * Returns -1 if the message is too long.
- * Returns -2 if the message pointer is NULL or length is zero.
- * Returns -3 if the message type is invalid.
- * Returns -4 if the sender does not have permission to speak.
- * Returns -5 if the packet fails to send.
- */
-int gc_send_message(const GC_Chat *_Nonnull chat, const uint8_t *_Nullable message, uint16_t length, uint8_t type,
-                    uint32_t *_Nullable message_id);
-/** @brief Sends a private message to peer_id.
- *
- * `length` must not exceed MAX_GC_MESSAGE_SIZE and must not be equal to zero.
- *
- * Returns 0 on success.
- * Returns -1 if the message is too long.
- * Returns -2 if the message pointer is NULL or length is zero.
- * Returns -3 if the peer_id is invalid.
- * Returns -4 if the message type is invalid.
- * Returns -5 if the sender has the observer role.
- * Returns -6 if the packet fails to send.
- */
-int gc_send_private_message(const GC_Chat *_Nonnull chat, GC_Peer_Id peer_id, uint8_t type, const uint8_t *_Nullable message,
-                            uint16_t length, uint32_t *_Nullable message_id);
-/** @brief Sends a custom packet to the group. If lossless is true, the packet will be lossless.
- *
- * `length` must not exceed MAX_GC_MESSAGE_SIZE and must not be equal to zero.
- *
- * Returns 0 on success.
- * Returns -1 if the message is too long.
- * Returns -2 if the message pointer is NULL or length is zero.
- * Returns -3 if the packet did not successfully send to any peer.
- */
-int gc_send_custom_packet(const GC_Chat *_Nonnull chat, bool lossless, const uint8_t *_Nullable data, uint16_t length);
+int gc_send_message(GC_Chat *_Nonnull chat, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                    const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(length) message, uint16_t length,
+                    uint8_t type, uint32_t *_Nullable message_id);
 
-/** @brief Sends a custom private packet to the peer designated by peer_id.
- *
- * `length` must not exceed MAX_GC_MESSAGE_SIZE and must not be equal to zero.
- *
- * @retval 0 on success.
- * @retval -1 if the message is too long.
- * @retval -2 if the message pointer is NULL or length is zero.
- * @retval -3 if the supplied peer_id does not designate a valid peer.
- * @retval -4 if the packet fails to send.
- */
-int gc_send_custom_private_packet(const GC_Chat *_Nonnull chat, bool lossless, GC_Peer_Id peer_id, const uint8_t *_Nullable message, uint16_t length);
+int gc_send_private_message(GC_Chat *_Nonnull chat, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                            GC_Peer_Id peer_id, uint8_t type,
+                            const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(length) message, uint16_t length,
+                            uint32_t *_Nullable message_id);
 
-/** @brief Sets ignore for peer_id.
- *
- * Returns 0 on success.
- * Returns -1 if the peer_id is invalid.
- * Returns -2 if the caller attempted to ignore himself.
- */
-int gc_set_ignore(const GC_Chat *_Nonnull chat, GC_Peer_Id peer_id, bool ignore);
+int gc_send_custom_packet(GC_Chat *_Nonnull chat, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                          bool lossless, const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(length) data, uint16_t length);
 
-/** @brief Sets the group topic and broadcasts it to the group.
- *
- * If `length` is equal to zero the topic will be unset.
- *
- * Returns 0 on success.
- * Returns -1 if the topic is too long (must be `<= MAX_GC_TOPIC_SIZE`).
- * Returns -2 if the caller does not have the required permissions to set the topic.
- * Returns -3 if the packet cannot be created or signing fails.
- * Returns -4 if the packet fails
- */
-int gc_set_topic(GC_Chat *_Nonnull chat, const uint8_t *_Nullable topic, uint16_t length);
-/** @brief Copies the group topic into `topic`, which has `topic_size` bytes of room.
- *
- * It's the topic the last topic callback gave.
- *
- * @retval false if it doesn't fit.
- */
-bool gc_get_topic(const GC_Chat *_Nonnull chat, uint8_t topic[_Nullable], uint32_t topic_size);
-/** @brief Returns the topic length.
- *
- * The return value is equal to the `length` agument received by the last topic callback.
- */
+int gc_send_custom_private_packet(GC_Chat *_Nonnull chat, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                  bool lossless, GC_Peer_Id peer_id,
+                                  const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(length) message, uint16_t length);
+
+int gc_set_ignore(GC_Chat *_Nonnull chat, GC_Peer_Id peer_id, bool ignore);
+
+int gc_set_topic(GC_Chat *_Nonnull chat, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                 const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(length) topic, uint16_t length);
+
+bool gc_get_topic(const GC_Chat *_Nonnull chat, uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(topic_size) topic, uint32_t topic_size);
 uint16_t gc_get_topic_size(const GC_Chat *_Nonnull chat);
 
-/** @brief Copies the group name into `group_name`, which has `group_name_size` bytes of room.
- *
- * @retval false if it doesn't fit.
- */
-bool gc_get_group_name(const GC_Chat *_Nonnull chat, uint8_t group_name[_Nullable], uint32_t group_name_size);
-
-/** @brief Returns the group name length. */
+bool gc_get_group_name(const GC_Chat *_Nonnull chat, uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(group_name_size) group_name, uint32_t group_name_size);
 uint16_t gc_get_group_name_size(const GC_Chat *_Nonnull chat);
 
-/** @brief Copies the group password into `password`, which has `password_size` bytes of room.
- *
- * It's the password the last password callback gave.
- *
- * @retval false if it doesn't fit.
- */
-bool gc_get_password(const GC_Chat *_Nonnull chat, uint8_t password[_Nullable], uint32_t password_size);
-
-/** @brief Returns the group password length. */
+bool gc_get_password(const GC_Chat *_Nonnull chat, uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(password_size) password, uint32_t password_size);
 uint16_t gc_get_password_size(const GC_Chat *_Nonnull chat);
 
-/** @brief Returns the group privacy state.
- *
- * The value returned is equal to the data receieved by the last privacy_state callback.
- */
 Group_Privacy_State gc_get_privacy_state(const GC_Chat *_Nonnull chat);
-
-/** @brief Returns the group topic lock state.
- *
- * The value returned is equal to the data received by the last last topic_lock callback.
- */
 Group_Topic_Lock gc_get_topic_lock_state(const GC_Chat *_Nonnull chat);
-
-/** @brief Returns the group voice state.
- *
- * The value returned is equal to the data received by the last voice_state callback.
- */
 Group_Voice_State gc_get_voice_state(const GC_Chat *_Nonnull chat);
-
-/** @brief Returns the group peer limit.
- *
- * The value returned is equal to the data receieved by the last peer_limit callback.
- */
 uint16_t gc_get_max_peers(const GC_Chat *_Nonnull chat);
 
-/** @brief Sets your own nick to `nick`.
- *
- * `length` cannot exceed MAX_GC_NICK_SIZE. if `length` is zero or `name` is a
- * null pointer the function call will fail.
- *
- * Returns 0 on success.
- * Returns -1 if group_number is invalid.
- * Returns -2 if the length is too long.
- * Returns -3 if the length is zero or nick is a NULL pointer.
- * Returns -4 if the packet fails to send.
- */
-int gc_set_self_nick(const Messenger *_Nonnull m, int group_number, const uint8_t *_Nullable nick, uint16_t length);
+int gc_set_self_nick(GC_Session *_Nonnull c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                     int group_number, const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(length) nick, uint16_t length);
 
-/** @brief Copies your own name into `nick`, which has `nick_size` bytes of room.
- *
- * @retval false if it doesn't fit.
- */
-bool gc_get_self_nick(const GC_Chat *_Nonnull chat, uint8_t nick[_Nullable], uint32_t nick_size);
-
-/** @brief Return your own nick length.
- *
- * If no nick was set before calling this function it will return 0.
- */
+bool gc_get_self_nick(const GC_Chat *_Nonnull chat, uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(nick_size) nick, uint32_t nick_size);
 uint16_t gc_get_self_nick_size(const GC_Chat *_Nonnull chat);
-
-/** @brief Returns your own group role. */
 Group_Role gc_get_self_role(const GC_Chat *_Nonnull chat);
-
-/** @brief Return your own status. */
 uint8_t gc_get_self_status(const GC_Chat *_Nonnull chat);
-
-/** @brief Returns your own peer id. */
 GC_Peer_Id gc_get_self_peer_id(const GC_Chat *_Nonnull chat);
+void gc_get_self_public_key(const GC_Chat *_Nonnull chat, uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(ENC_PUBLIC_KEY_SIZE) public_key);
 
-/** @brief Copies self public key to `public_key`.
- *
- * If `public_key` is null this function has no effect.
- *
- * This key is permanently tied to our identity for `chat` until we explicitly
- * exit the group. This key is the only way for other peers to reliably identify
- * us across client restarts.
- */
-void gc_get_self_public_key(const GC_Chat *_Nonnull chat, uint8_t *_Nullable public_key);
-/** @brief Copies the nick of `peer_id` into `name`, which has `name_size` bytes of room.
- *
- * It's the nick the last nick_change callback gave.
- *
- * @return the length of the nick.
- * @retval -1 if peer_id is invalid.
- * @retval -2 if it doesn't fit.
- */
-int gc_get_peer_nick(const GC_Chat *_Nonnull chat, GC_Peer_Id peer_id, uint8_t name[_Nullable], uint32_t name_size);
-/** @brief Returns the length of the nick for the peer designated by `peer_id`.
- * Returns -1 if peer_id is invalid.
- *
- * The value returned is equal to the `length` argument received by the last
- * nick_change callback.
- */
+int gc_get_peer_nick(const GC_Chat *_Nonnull chat, GC_Peer_Id peer_id,
+                     uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(name_size) name, uint32_t name_size);
 int gc_get_peer_nick_size(const GC_Chat *_Nonnull chat, GC_Peer_Id peer_id);
 
-/** @brief Copies peer_id's public key to `public_key`.
- *
- * This key is permanently tied to the peer's identity for `chat` until they explicitly
- * exit the group. This key is the only way for to reliably identify the given peer
- * across client restarts.
- *
- * `public_key` shold have room for at least ENC_PUBLIC_KEY_SIZE bytes.
- *
- * Returns 0 on success.
- * Returns -1 if peer_id is invalid or doesn't correspond to a valid peer connection.
- * Returns -2 if `public_key` is null.
- */
-int gc_get_peer_public_key_by_peer_id(const GC_Chat *_Nonnull chat, GC_Peer_Id peer_id, uint8_t *_Nullable public_key);
-/** @brief Returns the length of the IP address for the peer designated by `peer_id`.
- * Returns -1 if peer_id is invalid.
- */
+int gc_get_peer_public_key_by_peer_id(const GC_Chat *_Nonnull chat, GC_Peer_Id peer_id,
+                                      uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(ENC_PUBLIC_KEY_SIZE) public_key);
+
 int gc_get_peer_ip_address_size(const GC_Chat *_Nonnull chat, GC_Peer_Id peer_id);
 
-/** @brief Copies peer_id's IP address to `ip_addr`.
- *
- * If the peer is forcing TCP connections this will be a placeholder value indicating
- * that their real IP address is unknown to us.
- *
- * If `peer_id` designates ourself, it will write either our own IP address or a
- * placeholder value, depending on whether or not we're forcing TCP connections.
- *
- * `ip_addr` has `ip_addr_size` bytes of room.
- *
- * Returns 0 on success.
- * Returns -1 if peer_id is invalid or doesn't correspond to a valid peer connection.
- * Returns -2 if it doesn't fit.
- */
-int gc_get_peer_ip_address(const GC_Chat *_Nonnull chat, GC_Peer_Id peer_id, uint8_t ip_addr[_Nullable], uint32_t ip_addr_size);
-/** @brief Gets the connection status for peer associated with `peer_id`.
- *
- * If `peer_id` designates ourself, the return value indicates whether we're capable
- * of making UDP connections with other peers, or are limited to TCP connections.
- *
- * Returns 2 if we have a direct (UDP) connection with a peer.
- * Returns 1 if we have an indirect (TCP) connection with a peer.
- * Returns 0 if peer_id is invalid.
- *
- * Note: Return values must correspond to Tox_Connection enum in API.
- */
-unsigned int gc_get_peer_connection_status(const GC_Chat *_Nonnull chat, GC_Peer_Id peer_id);
+int gc_get_peer_ip_address(const GC_Chat *_Nonnull chat, GC_Peer_Id peer_id,
+                           uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(ip_addr_size) ip_addr, uint32_t ip_addr_size);
 
-/** @brief Sets the caller's status to `status`.
- *
- * Returns 0 on success.
- * Returns -1 if the group_number is invalid.
- * Returns -2 if the packet failed to send.
- */
-int gc_set_self_status(const Messenger *_Nonnull m, int group_number, Group_Peer_Status status);
+unsigned int gc_get_peer_connection_status(const GC_Chat *_Nonnull chat, const Mono_Time *_Nonnull mono_time, GC_Peer_Id peer_id);
 
-/** @brief Returns the status of peer designated by `peer_id`.
- * Returns UINT8_MAX on failure.
- *
- * The status returned is equal to the last status received through the status_change
- * callback.
- */
+int gc_set_self_status(GC_Session *_Nonnull c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                       int group_number, Group_Peer_Status status);
+
 uint8_t gc_get_status(const GC_Chat *_Nonnull chat, GC_Peer_Id peer_id);
-
-/** @brief Returns the group role of peer designated by `peer_id`.
- * Returns UINT8_MAX on failure.
- *
- * The role returned is equal to the last role received through the moderation callback.
- */
 uint8_t gc_get_role(const GC_Chat *_Nonnull chat, GC_Peer_Id peer_id);
 
-/** @brief Sets the role of peer_id. role must be one of: GR_MODERATOR, GR_USER, GR_OBSERVER
- *
- * Returns 0 on success.
- * Returns -1 if the group_number is invalid.
- * Returns -2 if the peer_id is invalid.
- * Returns -3 if caller does not have sufficient permissions for the action.
- * Returns -4 if the role assignment is invalid.
- * Returns -5 if the role failed to be set.
- * Returns -6 if the caller attempted to kick himself.
- */
-int gc_set_peer_role(const Messenger *_Nonnull m, int group_number, GC_Peer_Id peer_id, Group_Role new_role);
+int gc_set_peer_role(GC_Session *_Nonnull c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                     int group_number, GC_Peer_Id peer_id, Group_Role new_role);
 
-/** @brief Sets the group password and distributes the new shared state to the group.
- *
- * This function requires that the shared state be re-signed and will only work for the group founder.
- *
- * If `password` is null or `password_length` is 0 the password will be unset for the group.
- *
- * Returns 0 on success.
- * Returns -1 if the caller does not have sufficient permissions for the action.
- * Returns -2 if the password is too long.
- * Returns -3 if the packet failed to send.
- * Returns -4 if malloc failed.
- */
-int gc_founder_set_password(GC_Chat *_Nonnull chat, const uint8_t *_Nullable password, uint16_t password_length);
-/** @brief Sets the topic lock and distributes the new shared state to the group.
- *
- * When the topic lock is enabled, only the group founder and moderators may set the topic.
- * When disabled, all peers except those with the observer role may set the topic.
- *
- * This function requires that the shared state be re-signed and will only work for the group founder.
- *
- * Returns 0 on success.
- * Returns -1 if group_number is invalid.
- * Returns -2 if `topic_lock` is an invalid type.
- * Returns -3 if the caller does not have sufficient permissions for this action.
- * Returns -4 if the group is disconnected.
- * Returns -5 if the topic lock could not be set.
- * Returns -6 if the packet failed to send.
- */
-int gc_founder_set_topic_lock(const Messenger *_Nonnull m, int group_number, Group_Topic_Lock new_lock_state);
+int gc_founder_set_password(GC_Chat *_Nonnull chat, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                            const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(password_length) password, uint16_t password_length);
 
-/** @brief Sets the group privacy state and distributes the new shared state to the group.
- *
- * This function requires that the shared state be re-signed and will only work for the group founder.
- *
- * If an attempt is made to set the privacy state to the same state that the group is already
- * in, the function call will be successful and no action will be taken.
- *
- * Returns 0 on success.
- * Returns -1 if group_number is invalid.
- * Returns -2 if the caller does not have sufficient permissions for this action.
- * Returns -3 if the group is disconnected.
- * Returns -4 if the privacy state could not be set.
- * Returns -5 if the packet failed to send.
- */
-int gc_founder_set_privacy_state(const Messenger *_Nonnull m, int group_number, Group_Privacy_State new_privacy_state);
+int gc_founder_set_topic_lock(GC_Session *_Nonnull c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                              int group_number, Group_Topic_Lock new_lock_state);
 
-/** @brief Sets the group voice state and distributes the new shared state to the group.
- *
- * This function requires that the shared state be re-signed and will only work for the group founder.
- *
- * If an attempt is made to set the voice state to the same state that the group is already
- * in, the function call will be successful and no action will be taken.
- *
- * Returns 0 on success.
- * Returns -1 if group_number is invalid.
- * Returns -2 if the caller does not have sufficient permissions for this action.
- * Returns -3 if the group is disconnected.
- * Returns -4 if the voice state could not be set.
- * Returns -5 if the packet failed to send.
- */
-int gc_founder_set_voice_state(const Messenger *_Nonnull m, int group_number, Group_Voice_State new_voice_state);
+int gc_founder_set_privacy_state(GC_Session *_Nonnull c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                 int group_number, Group_Privacy_State new_privacy_state);
 
-/** @brief Sets the peer limit to maxpeers and distributes the new shared state to the group.
- *
- * This function requires that the shared state be re-signed and will only work for the group founder.
- *
- * Returns 0 on success.
- * Returns -1 if the caller does not have sufficient permissions for this action.
- * Returns -2 if the peer limit could not be set.
- * Returns -3 if the packet failed to send.
- */
-int gc_founder_set_max_peers(GC_Chat *_Nonnull chat, uint16_t max_peers);
+int gc_founder_set_voice_state(GC_Session *_Nonnull c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                               int group_number, Group_Voice_State new_voice_state);
 
-/** @brief Removes peer designated by `peer_id` from peer list and sends a broadcast instructing
- * all other peers to remove the peer from their peerlist as well.
- *
- * This function will not trigger the peer_exit callback for the caller.
- *
- * Returns 0 on success.
- * Returns -1 if the group_number is invalid.
- * Returns -2 if the peer_id is invalid.
- * Returns -3 if the caller does not have sufficient permissions for this action.
- * Returns -4 if the action failed.
- * Returns -5 if the packet failed to send.
- * Returns -6 if the caller attempted to kick himself.
- */
-int gc_kick_peer(const Messenger *_Nonnull m, int group_number, GC_Peer_Id peer_id);
+int gc_founder_set_max_peers(GC_Chat *_Nonnull chat, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                             uint16_t max_peers);
 
-/** @brief Copies the chat_id to dest. If dest is null this function has no effect.
- *
- * `dest` should have room for at least CHAT_ID_SIZE bytes.
- */
-void gc_get_chat_id(const GC_Chat *_Nonnull chat, uint8_t *_Nullable dest);
-/** Group callbacks */
-void gc_callback_message(const Messenger *_Nonnull m, gc_message_cb *_Nullable function);
-void gc_callback_private_message(const Messenger *_Nonnull m, gc_private_message_cb *_Nullable function);
-void gc_callback_custom_packet(const Messenger *_Nonnull m, gc_custom_packet_cb *_Nullable function);
-void gc_callback_custom_private_packet(const Messenger *_Nonnull m,
-                                       gc_custom_private_packet_cb *_Nullable function);
-void gc_callback_moderation(const Messenger *_Nonnull m, gc_moderation_cb *_Nullable function);
-void gc_callback_nick_change(const Messenger *_Nonnull m, gc_nick_change_cb *_Nullable function);
-void gc_callback_status_change(const Messenger *_Nonnull m, gc_status_change_cb *_Nullable function);
-void gc_callback_topic_change(const Messenger *_Nonnull m, gc_topic_change_cb *_Nullable function);
-void gc_callback_peer_limit(const Messenger *_Nonnull m, gc_peer_limit_cb *_Nullable function);
-void gc_callback_privacy_state(const Messenger *_Nonnull m, gc_privacy_state_cb *_Nullable function);
-void gc_callback_topic_lock(const Messenger *_Nonnull m, gc_topic_lock_cb *_Nullable function);
-void gc_callback_password(const Messenger *_Nonnull m, gc_password_cb *_Nullable function);
-void gc_callback_peer_join(const Messenger *_Nonnull m, gc_peer_join_cb *_Nullable function);
-void gc_callback_peer_exit(const Messenger *_Nonnull m, gc_peer_exit_cb *_Nullable function);
-void gc_callback_self_join(const Messenger *_Nonnull m, gc_self_join_cb *_Nullable function);
-void gc_callback_rejected(const Messenger *_Nonnull m, gc_rejected_cb *_Nullable function);
-void gc_callback_voice_state(const Messenger *_Nonnull m, gc_voice_state_cb *_Nullable function);
+int gc_kick_peer(GC_Session *_Nonnull c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                 int group_number, GC_Peer_Id peer_id);
 
-/** @brief The main loop. Should be called with every Messenger iteration. */
-void do_gc(GC_Session *_Nonnull c, void *_Nullable userdata);
+void gc_get_chat_id(const GC_Chat *_Nonnull chat, uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(CHAT_ID_SIZE) dest);
 
-/** @brief Tries to connect to everyone we know in our private groups.
- *
- * Should be called when we're online again. During the outage, we may still have seen someone in our
- * local network, but everyone else has stopped trying to reach us.
- */
-void gc_find_peers(GC_Session *_Nonnull c);
+/** UDP & Onion announce dispatchers called by Messenger. */
+int gc_handle_udp_packet(GC_Session *_Nonnull c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                         Ev *_Nonnull ev, Tox_Events_State *_Nullable events,
+                         const IP_Port *_Nonnull source,
+                         const uint8_t *_Nonnull TOX_COUNTED_BY(length) packet, uint16_t length);
 
-/**
- * Make sure that DHT is initialized before calling this.
- * Returns a NULL pointer on failure.
- */
-GC_Session *_Nullable new_dht_groupchats(Messenger *_Nonnull m);
-/** @brief Cleans up groupchat structures and calls `gc_group_exit()` for every group chat */
-void kill_dht_groupchats(GC_Session *_Nullable c);
-/** @brief Loads a previously saved group and attempts to join it.
- *
- * `bu` is the packed group info.
- *
- * Returns group_number on success.
- * Returns -1 on failure.
- */
-int gc_group_load(GC_Session *_Nonnull c, Bin_Unpack *_Nonnull bu);
+bool gc_handle_announce_response(GC_Session *_Nonnull c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                 Ev *_Nonnull ev, uint32_t sendback_num,
+                                 const uint8_t *_Nonnull TOX_COUNTED_BY(data_length) data, size_t data_length);
 
-/**
- * @brief Saves info from `chat` to `bp` in binary format.
- */
-void gc_group_save(const GC_Chat *_Nonnull chat, Bin_Pack *_Nonnull bp);
+void do_gc(GC_Session *_Nonnull c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+           Ev *_Nonnull ev, Tox_Events_State *_Nullable events);
 
-/** @brief Creates a new group and adds it to the group sessions group array.
- *
- * The caller of this function has founder role privileges.
- *
- * The client should initiate its peer list with self info after calling this function, as
- * the peer_join callback will not be triggered.
- *
- * Return -1 if the nick or group name is too long.
- * Return -2 if the nick or group name is empty.
- * Return -3 if the the group object fails to initialize.
- * Return -4 if the group state fails to initialize.
- * Return -5 if the Messenger friend connection fails to initialize.
- */
-int gc_group_add(GC_Session *_Nonnull c, Group_Privacy_State privacy_state, const uint8_t *_Nullable group_name, uint16_t group_name_length, const uint8_t *_Nullable nick, size_t nick_length);
+void gc_find_peers(GC_Session *_Nonnull c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env, Ev *_Nonnull ev);
 
-/** @brief Joins a group designated by `chat_id`.
- *
- * This function creates a new GC_Chat object, adds it to the chats array, and sends a DHT
- * announcement to find peers in the group associated with `chat_id`. Once a peer has been
- * found a join attempt will be initiated.
- *
- * If the group is not password protected password should be set to NULL and password_length should be 0.
- *
- * Return group_number on success.
- * Return -1 if the group object fails to initialize.
- * Return -2 if chat_id is NULL.
- * Return -3 if nick is too long.
- * Return -4 if nick is empty or nick length is zero.
- * Return -5 if there is an error setting the group password.
- * Return -6 if the Messenger friend connection fails to initialize.
- */
-int gc_group_join(GC_Session *_Nonnull c, const uint8_t *_Nullable chat_id, const uint8_t *_Nullable nick, size_t nick_length, const uint8_t *_Nullable passwd,
-                  uint16_t passwd_len);
-/** @brief The state of a group: settings, moderator list, sanctions list, and topic.
- *
- * Stored as the packets sent during a sync.
- */
+GC_Session *TOX_OWNED _Nullable new_dht_groupchats(const Memory *_Nonnull mem);
+
+void kill_dht_groupchats(GC_Session *TOX_OWNED _Nullable c, Messenger *_Nullable m,
+                         const Messenger_Env *_Nullable env, Ev *_Nullable ev);
+
+int gc_group_load(GC_Session *_Nonnull c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                  Ev *_Nonnull ev, Bin_Unpack *_Nonnull bu);
+
+void gc_group_save(const GC_Chat *_Nonnull chat, const Logger *_Nonnull log, Bin_Pack *_Nonnull bp);
+
+int gc_group_add(GC_Session *_Nonnull c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env, Ev *_Nonnull ev,
+                 Group_Privacy_State privacy_state,
+                 const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(group_name_length) group_name, uint16_t group_name_length,
+                 const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(nick_length) nick, size_t nick_length);
+
+int gc_group_join(GC_Session *_Nonnull c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env, Ev *_Nonnull ev,
+                  const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(CHAT_ID_SIZE) chat_id,
+                  const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(nick_length) nick, size_t nick_length,
+                  const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(passwd_len) passwd, uint16_t passwd_len);
+
 typedef struct GC_State GC_State;
 
-/** @brief Joins the group `chat_id` using the secret key `self_secret_key`.
- *
- * If `chat_secret_key` is non-null, we join as the founder.
- *
- * If `state` is non-null, the group settings are loaded from it, and `privacy_state` and `passwd`
- * are ignored. The moderator list, sanctions list, and topic are only loaded if they are valid.
- * If `state` is null, the settings are received from a peer.
- *
- * @return group_number on success.
- * @retval -1 if the group object fails to initialize.
- * @retval -2 if the group is already in the session.
- * @retval -3 if nick is too long.
- * @retval -4 if nick is empty or nick length is zero.
- * @retval -5 if `state` belongs to a different group.
- * @retval -6 if `chat_secret_key` is not the secret key of the group.
- * @retval -7 if the Messenger friend connection fails to initialize.
- * @retval -8 if the password is too long.
- */
-int gc_group_join_as(GC_Session *_Nonnull c, const uint8_t chat_id[_Nonnull CHAT_ID_SIZE], Group_Privacy_State privacy_state,
+int gc_group_join_as(GC_Session *_Nonnull c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env, Ev *_Nonnull ev,
+                     const uint8_t chat_id[_Nonnull CHAT_ID_SIZE], Group_Privacy_State privacy_state,
                      const uint8_t self_secret_key[_Nonnull EXT_KEY_SEED_SIZE],
-                     const uint8_t chat_secret_key[_Nullable EXT_KEY_SEED_SIZE],
-                     const uint8_t nick[_Nullable], size_t nick_length, const uint8_t passwd[_Nullable], uint16_t passwd_len,
+                     const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(EXT_KEY_SEED_SIZE) chat_secret_key,
+                     const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(nick_length) nick, size_t nick_length,
+                     const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(passwd_len) passwd, uint16_t passwd_len,
                      const GC_State *_Nullable state);
 
 void gc_get_self_secret_key(const GC_Chat *_Nonnull chat, uint8_t secret_key[_Nonnull EXT_KEY_SEED_SIZE]);
-
-/** @retval false if we are not the founder. */
 bool gc_get_chat_secret_key(const GC_Chat *_Nonnull chat, uint8_t secret_key[_Nonnull EXT_KEY_SEED_SIZE]);
 
-/** @brief Returns the state of `chat`. Must be freed with gc_state_free.
- *
- * @retval nullptr if the group has no settings yet, or on allocation failure.
- */
-GC_State *_Nullable gc_get_state(const GC_Chat *_Nonnull chat);
+GC_State *TOX_OWNED _Nullable gc_get_state(const GC_Chat *_Nonnull chat, const Logger *_Nonnull log);
 
-/** @brief Loads a state from bytes written by gc_state_get_bytes. Must be freed with gc_state_free.
- *
- * @param bad_state set to true if `bytes` is not a valid state signed by the founder.
- *
- * @retval nullptr if the state is invalid, or on allocation failure.
- */
-GC_State *_Nullable gc_state_load(const Memory *_Nonnull mem, const uint8_t bytes[_Nonnull], uint32_t length, bool *_Nonnull bad_state);
+GC_State *TOX_OWNED _Nullable gc_state_load(const Memory *_Nonnull mem,
+        const uint8_t *_Nonnull TOX_COUNTED_BY(length) bytes, uint32_t length, bool *_Nonnull bad_state);
 
-void gc_state_free(GC_State *_Nullable state);
+void gc_state_free(GC_State *TOX_OWNED _Nullable state);
 
 uint32_t gc_state_bytes_size(const GC_State *_Nonnull state);
 
-/** @retval false if `length` is too small. */
-bool gc_state_get_bytes(const GC_State *_Nonnull state, uint8_t bytes[_Nonnull], uint32_t length);
+bool gc_state_get_bytes(const GC_State *_Nonnull state,
+                        uint8_t *_Nonnull TOX_COUNTED_BY(length) bytes, uint32_t length);
 
-/* Getters for the settings and topic of a state. */
-const uint8_t *_Nonnull gc_state_get_chat_id(const GC_State *_Nonnull state);
-const uint8_t *_Nonnull gc_state_get_group_name(const GC_State *_Nonnull state);
+const uint8_t *_Nonnull TOX_COUNTED_BY(CHAT_ID_SIZE) gc_state_get_chat_id(const GC_State *_Nonnull state);
+const uint8_t *_Nonnull TOX_COUNTED_BY(MAX_GC_GROUP_NAME_SIZE) gc_state_get_group_name(const GC_State *_Nonnull state);
 uint16_t gc_state_get_group_name_size(const GC_State *_Nonnull state);
 Group_Privacy_State gc_state_get_privacy_state(const GC_State *_Nonnull state);
-const uint8_t *_Nonnull gc_state_get_password(const GC_State *_Nonnull state);
+const uint8_t *_Nonnull TOX_COUNTED_BY(MAX_GC_PASSWORD_SIZE) gc_state_get_password(const GC_State *_Nonnull state);
 uint16_t gc_state_get_password_size(const GC_State *_Nonnull state);
 uint16_t gc_state_get_max_peers(const GC_State *_Nonnull state);
-const uint8_t *_Nonnull gc_state_get_topic(const GC_State *_Nonnull state);
+const uint8_t *_Nonnull TOX_COUNTED_BY(MAX_GC_TOPIC_SIZE) gc_state_get_topic(const GC_State *_Nonnull state);
 uint16_t gc_state_get_topic_size(const GC_State *_Nonnull state);
 Group_Topic_Lock gc_state_get_topic_lock_state(const GC_State *_Nonnull state);
 Group_Voice_State gc_state_get_voice_state(const GC_State *_Nonnull state);
 
-/** @brief Disconnects from all peers in a group but saves the group state for later use.
- *
- * Return true on sucess.
- * Return false if the group handler object or chat object is null.
- */
-bool gc_disconnect_from_group(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat);
+bool gc_disconnect_from_group(GC_Session *_Nonnull c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                              int group_number);
 
-/** @brief Disconnects from all peers in a group and attempts to reconnect.
- *
- * All self state and credentials are retained.
- *
- * Returns 0 on success.
- * Returns -1 if the group handler object or chat object is null.
- * Returns -2 if the TCP connections or the Messenger friend connection fail to initialize.
- */
-int gc_rejoin_group(GC_Session *_Nonnull c, GC_Chat *_Nonnull chat, const uint8_t *_Nullable passwd, uint16_t passwd_len);
-/** @brief Joins a group using the invite data received in a friend's group invite.
- *
- * The invite is only valid while the inviter is present in the group.
- *
- * Return group_number on success.
- * Return -1 if the invite data is malformed.
- * Return -2 if the group object fails to initialize.
- * Return -3 if nick is too long.
- * Return -4 if nick is empty or nick length is zero.
- * Return -5 if there is an error setting the password.
- * Return -6 if friend doesn't exist.
- * Return -7 if sending packet failed.
- */
-int gc_accept_invite(GC_Session *_Nonnull c, int32_t friend_number, const uint8_t *_Nonnull data, uint16_t length, const uint8_t *_Nonnull nick,
-                     size_t nick_length, const uint8_t *_Nullable passwd, uint16_t passwd_len);
-typedef bool gc_send_group_invite_packet_cb(const Messenger *_Nonnull m, uint32_t friendnumber, const uint8_t *_Nonnull packet,
-        uint16_t length);
+int gc_rejoin_group(GC_Session *_Nonnull c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env, Ev *_Nonnull ev,
+                    int group_number,
+                    const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(passwd_len) passwd, uint16_t passwd_len);
 
-/** @brief Invites friend designated by `friendnumber` to chat.
- * Packet includes: Type, chat_id, TCP node or packed IP_Port.
- *
- * Return 0 on success.
- * Return -1 if friendnumber does not exist.
- * Return -2 on failure to create the invite data.
- * Return -3 if the packet fails to send.
- */
-int gc_invite_friend(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat, int32_t friend_number, gc_send_group_invite_packet_cb *_Nonnull callback);
+int gc_accept_invite(GC_Session *_Nonnull c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                     Ev *_Nonnull ev, Tox_Events_State *_Nullable events,
+                     int32_t friend_number,
+                     const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length,
+                     const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(nick_length) nick, size_t nick_length,
+                     const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(passwd_len) passwd, uint16_t passwd_len);
 
-/** @brief Leaves a group and sends an exit broadcast packet with an optional parting message.
- *
- * All group state is permanently lost, including keys and roles.
- *
- * Return 0 on success.
- * Return -1 if the parting message is too long.
- * Return -2 if the parting message failed to send.
- */
-int gc_group_exit(GC_Session *_Nonnull c, GC_Chat *_Nonnull chat, const uint8_t *_Nullable message, uint16_t length);
+int gc_invite_friend(GC_Session *_Nonnull c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                     int group_number, int32_t friend_number);
 
-/** @brief Return true if we're in the group.
- *
- * This includes groups we haven't connected to yet, but not the ones we left.
- */
+int gc_group_exit(GC_Session *_Nonnull c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                  int group_number,
+                  const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(length) message, uint16_t length);
+
 bool gc_group_is_valid(const GC_Chat *_Nonnull chat);
-
-/** @brief Returns the number of active groups in `c`. */
 uint32_t gc_count_groups(const GC_Session *_Nonnull c);
 
-/** @brief Copy the valid group numbers into group_list, which has room for group_list_size of them.
- *
- * @return how many it copied.
- */
-uint32_t gc_get_group_list(const GC_Session *_Nonnull c, uint32_t group_list[_Nonnull], uint32_t group_list_size);
+uint32_t gc_get_group_list(const GC_Session *_Nonnull c,
+                           uint32_t *_Nullable TOX_COUNTED_BY_OR_NULL(group_list_size) group_list,
+                           uint32_t group_list_size);
 
-/** @brief Returns true if peer_number exists */
 bool gc_peer_number_is_valid(const GC_Chat *_Nonnull chat, int peer_number);
 
-/** @brief Return group_number's GC_Chat pointer on success
- * Return NULL on failure
- */
-GC_Chat *_Nullable gc_get_group(const GC_Session *_Nonnull c, int group_number);
+GC_Chat *_Nullable gc_get_group(GC_Session *_Nonnull c, int group_number);
+const GC_Chat *_Nullable gc_get_group_const(const GC_Session *_Nonnull c, int group_number);
 
-/** @brief The group number an unsigned number is.
- *
- * @retval -1, which is no group, if it's too big to be one.
- */
 int gc_group_number(uint32_t number);
 
-/** @brief Sends a lossy message acknowledgement to peer associated with `gconn`.
- *
- * If `type` is GR_ACK_RECV we send a read-receipt for read_id's packet. If `type` is GR_ACK_REQ
- * we send a request for the respective id's packet.
- *
- * Requests are limited to one per second per peer.
- *
- * @retval true on success.
- */
-bool gc_send_message_ack(const GC_Chat *_Nonnull chat, GC_Connection *_Nonnull gconn, uint64_t message_id, Group_Message_Ack_Type type);
+bool gc_send_message_ack(GC_Chat *_Nonnull chat, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                         int peer_number, uint64_t message_id, Group_Message_Ack_Type type);
 
-/** @brief Helper function for `handle_gc_lossless_packet()`.
- *
- * Note: This function may modify the peer list and change peer numbers.
- *
- * @retval true if packet is successfully handled.
- */
-bool handle_gc_lossless_helper(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat, int peer_number, const uint8_t *_Nullable data,
-                               uint16_t length, uint8_t packet_type, void *_Nullable userdata);
-/** @brief Handles an invite accept packet.
- *
- * @retval true on success.
- */
-bool handle_gc_invite_accepted_packet(const GC_Session *_Nonnull c, int friend_number, const uint8_t *_Nonnull data, uint16_t length);
+bool handle_gc_lossless_helper(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                               Ev *_Nonnull ev, Tox_Events_State *_Nullable events,
+                               GC_Chat *_Nonnull chat, int peer_number,
+                               const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(length) data, uint16_t length,
+                               uint8_t packet_type);
 
-/** @brief Return true if we aren't in the group with `chat_id`, or aren't connected to anyone in it. */
+bool handle_gc_invite_accepted_packet(GC_Session *_Nonnull c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                      Ev *_Nonnull ev, int friend_number,
+                                      const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length);
+
 bool gc_needs_invite(const GC_Session *_Nonnull c, const uint8_t chat_id[_Nonnull CHAT_ID_SIZE]);
 
-/** @brief Handles an invite confirmed packet.
- *
- * Return 0 on success.
- * Return -1 if length is invalid.
- * Return -2 if data contains invalid chat_id.
- * Return -3 if data contains invalid peer info.
- * Return -4 if `friend_number` does not designate a valid friend.
- * Return -5 if data contains invalid connection info.
- */
-int handle_gc_invite_confirmed_packet(const GC_Session *_Nonnull c, int friend_number, const uint8_t *_Nonnull data, uint16_t length);
+int handle_gc_invite_confirmed_packet(GC_Session *_Nonnull c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                      Ev *_Nonnull ev, int friend_number,
+                                      const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length);
 
-/** @brief Handles a group probe from a friend.
- *
- * Sends a response for every group whose chat ID matches the probe hash, if the group has its settings.
- */
-void handle_gc_probe_packet(const GC_Session *_Nonnull c, int friend_number, const uint8_t data[_Nonnull], uint16_t length);
+void handle_gc_probe_packet(GC_Session *_Nonnull c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                            int friend_number,
+                            const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length);
 
-/** @brief Handles a group probe response from a friend and starts a handshake with them.
- *
- * @retval false if we did not send a probe for this group, or the response is invalid.
- */
-bool handle_gc_probe_response_packet(const GC_Session *_Nonnull c, int friend_number, const uint8_t data[_Nonnull], uint16_t length);
+bool handle_gc_probe_response_packet(GC_Session *_Nonnull c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                     Ev *_Nonnull ev, int friend_number,
+                                     const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length);
 
-/** @brief Returns the group designated by `public_key`.
- * Returns null if group does not exist.
- */
-GC_Chat *_Nullable gc_get_group_by_public_key(const GC_Session *_Nonnull c, const uint8_t *_Nonnull public_key);
+GC_Chat *_Nullable gc_get_group_by_public_key(GC_Session *_Nonnull c,
+        const uint8_t public_key[_Nonnull ENC_PUBLIC_KEY_SIZE]);
 
-/** @brief Attempts to add peers from `announces` to our peer list and initiate an invite request.
- *
- * Returns the number of peers added on success.
- * Returns -1 on failure.
- */
-int gc_add_peers_from_announces(GC_Chat *_Nonnull chat, const GC_Announce *_Nonnull announces, uint8_t gc_announces_count);
+int gc_add_peers_from_announces(GC_Chat *_Nonnull chat, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                Ev *_Nonnull ev,
+                                const GC_Announce *_Nonnull TOX_COUNTED_BY(gc_announces_count) announces,
+                                uint8_t gc_announces_count);
 
 #ifdef __cplusplus
 } /* extern "C" */

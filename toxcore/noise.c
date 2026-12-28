@@ -22,7 +22,7 @@ static_assert(CRYPTO_NOISE_BLAKE2B_HASH_SIZE == crypto_generichash_blake2b_BYTES
  * HMAC (RFC 2104) with BLAKE2b-512, as Noise needs (sections 4.3 and 12.8).
  * libsodium has no HMAC for BLAKE2b, so we build it from the hash.
  */
-static void crypto_hmac_blake2b_512(uint8_t *_Nonnull out_hmac, const uint8_t *_Nullable in, size_t in_length, const uint8_t *_Nonnull key,
+static void crypto_hmac_blake2b_512(uint8_t out_hmac[_Nonnull CRYPTO_NOISE_BLAKE2B_HASH_SIZE], const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(in_length) in, size_t in_length, const uint8_t *_Nonnull TOX_COUNTED_BY(key_length) key,
                                     size_t key_length)
 {
     crypto_generichash_blake2b_state state;
@@ -65,8 +65,8 @@ static void crypto_hmac_blake2b_512(uint8_t *_Nonnull out_hmac, const uint8_t *_
     crypto_memzero(i_hash, CRYPTO_NOISE_BLAKE2B_HASH_SIZE);
 }
 
-bool noise_hkdf(uint8_t *output1, size_t first_len, uint8_t *output2,
-                size_t second_len, const uint8_t *data,
+bool noise_hkdf(uint8_t *TOX_COUNTED_BY(first_len) output1, size_t first_len, uint8_t *TOX_COUNTED_BY(second_len) output2,
+                size_t second_len, const uint8_t *TOX_COUNTED_BY_OR_NULL(data_len) data,
                 size_t data_len, const uint8_t chaining_key[CRYPTO_NOISE_BLAKE2B_HASH_SIZE])
 {
     if (output1 == nullptr || first_len == 0 || first_len > CRYPTO_NOISE_BLAKE2B_HASH_SIZE
@@ -134,7 +134,7 @@ int32_t noise_mix_key(uint8_t chaining_key[CRYPTO_NOISE_BLAKE2B_HASH_SIZE],
     return 0;
 }
 
-void noise_mix_hash(uint8_t hash[CRYPTO_NOISE_BLAKE2B_HASH_SIZE], const uint8_t *data, size_t data_len)
+void noise_mix_hash(uint8_t hash[CRYPTO_NOISE_BLAKE2B_HASH_SIZE], const uint8_t *TOX_COUNTED_BY_OR_NULL(data_len) data, size_t data_len)
 {
     crypto_generichash_blake2b_state state;
     crypto_generichash_blake2b_init(&state, nullptr, 0, CRYPTO_NOISE_BLAKE2B_HASH_SIZE);
@@ -146,7 +146,7 @@ void noise_mix_hash(uint8_t hash[CRYPTO_NOISE_BLAKE2B_HASH_SIZE], const uint8_t 
 /*
  * cf. Noise section 5.2. Unlike the spec, k is never empty in Tox.
  */
-int noise_encrypt_and_hash(uint8_t *ciphertext, const uint8_t *plaintext,
+int noise_encrypt_and_hash(uint8_t *TOX_COUNTED_BY(plain_length + CRYPTO_MAC_SIZE) ciphertext, const uint8_t *TOX_COUNTED_BY(plain_length) plaintext,
                            size_t plain_length, uint8_t shared_key[CRYPTO_SHARED_KEY_SIZE],
                            uint8_t hash[CRYPTO_NOISE_BLAKE2B_HASH_SIZE])
 {
@@ -167,7 +167,7 @@ int noise_encrypt_and_hash(uint8_t *ciphertext, const uint8_t *plaintext,
 /*
  * cf. Noise section 5.2. Unlike the spec, k is never empty in Tox.
  */
-int noise_decrypt_and_hash(uint8_t *plaintext, const uint8_t *ciphertext,
+int noise_decrypt_and_hash(uint8_t *TOX_COUNTED_BY(encrypted_length - CRYPTO_MAC_SIZE) plaintext, const uint8_t *TOX_COUNTED_BY(encrypted_length) ciphertext,
                            size_t encrypted_length, uint8_t shared_key[CRYPTO_SHARED_KEY_SIZE],
                            uint8_t hash[CRYPTO_NOISE_BLAKE2B_HASH_SIZE])
 {
@@ -187,10 +187,16 @@ int noise_decrypt_and_hash(uint8_t *plaintext, const uint8_t *ciphertext,
 }
 
 int noise_handshake_init(Noise_Handshake *noise_handshake, const uint8_t self_id_public_key[CRYPTO_PUBLIC_KEY_SIZE],
-                         const uint8_t peer_id_public_key[CRYPTO_PUBLIC_KEY_SIZE], bool initiator,
-                         const uint8_t *prologue, size_t prologue_length)
+                         const uint8_t peer_id_public_key[_Nullable CRYPTO_PUBLIC_KEY_SIZE], bool initiator,
+                         const uint8_t *TOX_COUNTED_BY_OR_NULL(prologue_length) prologue, size_t prologue_length)
 {
-    crypto_memzero(noise_handshake, sizeof(Noise_Handshake));
+    crypto_memzero(noise_handshake->ephemeral_private, sizeof(noise_handshake->ephemeral_private));
+    crypto_memzero(noise_handshake->ephemeral_public, sizeof(noise_handshake->ephemeral_public));
+    crypto_memzero(noise_handshake->remote_static, sizeof(noise_handshake->remote_static));
+    crypto_memzero(noise_handshake->remote_ephemeral, sizeof(noise_handshake->remote_ephemeral));
+    crypto_memzero(noise_handshake->hash, sizeof(noise_handshake->hash));
+    crypto_memzero(noise_handshake->chaining_key, sizeof(noise_handshake->chaining_key));
+    noise_handshake->initiator = false;
 
     if (self_id_public_key == nullptr) {
         return -1;

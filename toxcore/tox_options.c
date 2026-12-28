@@ -3,6 +3,10 @@
  * Copyright © 2013 Tox project.
  */
 
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "tox_options.h"
 
 #include <stdlib.h> // free, malloc, calloc
@@ -57,19 +61,9 @@ struct Tox_Options {
     Tox_Options_Proxy_Type proxy_type;
 
     /**
-     * The IP address or DNS name of the proxy to be used.
-     *
-     * If used, this must be non-NULL and be a valid DNS name. The name must not
-     * exceed TOX_MAX_HOSTNAME_LENGTH characters, and be in a NUL-terminated C
-     * string format (TOX_MAX_HOSTNAME_LENGTH includes the NUL byte).
-     *
-     * This member is ignored (it can be NULL) if proxy_type is
-     * TOX_OPTIONS_PROXY_TYPE_NONE.
-     *
-     * The data pointed at by this member is owned by the user, so must
-     * outlive the options object (unless experimental_owned_data is set).
+     * Owned copy of the proxy host string (null-terminated).
      */
-    const char *_Nullable proxy_host;
+    char *TOX_OWNED TOX_NULL_TERMINATED _Nullable proxy_host;
 
     /**
      * The port to use to connect to the proxy server.
@@ -122,12 +116,9 @@ struct Tox_Options {
     Tox_Options_Savedata_Type savedata_type;
 
     /**
-     * The savedata (either a Tox save or a secret key) to load from.
-     *
-     * The data pointed at by this member is owned by the user, so must
-     * outlive the options object (unless experimental_owned_data is set).
+     * Owned copy of the savedata.
      */
-    const uint8_t *_Nullable savedata_data;
+    uint8_t *TOX_OWNED _Nullable TOX_COUNTED_BY_OR_NULL(savedata_length) savedata_data;
 
     /**
      * The length of the savedata.
@@ -138,11 +129,6 @@ struct Tox_Options {
      * Logging callback for the new Tox instance.
      */
     tox_options_log_cb *_Nullable log_callback;
-
-    /**
-     * User data pointer passed to the logging callback.
-     */
-    void *_Nullable log_user_data;
 
     /*
      * These options are experimental, so avoid writing code that depends on
@@ -206,18 +192,6 @@ struct Tox_Options {
     bool experimental_owned_data;
 
     /**
-     * @brief Owned pointer to the savedata data.
-     * @private
-     */
-    uint8_t *_Nullable owned_savedata_data;
-
-    /**
-     * @brief Owned pointer to the proxy host.
-     * @private
-     */
-    char *_Nullable owned_proxy_host;
-
-    /**
      * @brief Handshake mode for crypto connections.
      *
      * Controls whether Noise IK, legacy, or both handshake protocols
@@ -260,36 +234,24 @@ void tox_options_set_proxy_type(Tox_Options *options, Tox_Options_Proxy_Type pro
 {
     options->proxy_type = proxy_type;
 }
-const char *tox_options_get_proxy_host(const Tox_Options *options)
+const char *_Nullable tox_options_get_proxy_host(const Tox_Options *options)
 {
     return options->proxy_host;
 }
 bool tox_options_set_proxy_host(Tox_Options *options, const char *proxy_host)
 {
-    if (!options->experimental_owned_data) {
-        options->proxy_host = proxy_host;
-        return true;
-    }
-
     if (proxy_host == nullptr) {
-        free(options->owned_proxy_host);
-        options->owned_proxy_host = nullptr;
-        options->proxy_host = nullptr;
+        free(TOX_TAKE(options->proxy_host));
         return true;
     }
 
-    const size_t proxy_host_length = strlen(proxy_host) + 1;
-    char *owned_ptr = (char *)malloc(proxy_host_length);
+    char *TOX_NULL_TERMINATED _Nullable owned_ptr = strdup(proxy_host);
     if (owned_ptr == nullptr) {
-        // We keep the old copy, because `proxy_host` may point into it.
-        options->proxy_host = proxy_host;
         return false;
     }
 
-    memcpy(owned_ptr, proxy_host, proxy_host_length);
-    free(options->owned_proxy_host);
+    free(TOX_TAKE(options->proxy_host));
     options->proxy_host = owned_ptr;
-    options->owned_proxy_host = owned_ptr;
     return true;
 }
 Tox_Port tox_options_get_proxy_port(const Tox_Options *options)
@@ -348,17 +310,13 @@ tox_options_log_cb *tox_options_get_log_callback(const Tox_Options *options)
 {
     return options->log_callback;
 }
+void tox_options_get_log_callback_out(const Tox_Options *options, Tox_Options_Log_Callback *out)
+{
+    out->cb = options->log_callback;
+}
 void tox_options_set_log_callback(Tox_Options *options, tox_options_log_cb *log_callback)
 {
     options->log_callback = log_callback;
-}
-void *tox_options_get_log_user_data(const Tox_Options *options)
-{
-    return options->log_user_data;
-}
-void tox_options_set_log_user_data(Tox_Options *options, void *log_user_data)
-{
-    options->log_user_data = log_user_data;
 }
 bool tox_options_get_local_discovery_enabled(const Tox_Options *options)
 {
@@ -421,88 +379,93 @@ void tox_options_set_experimental_owned_data(
     options->experimental_owned_data = experimental_owned_data;
 }
 
-const uint8_t *tox_options_get_savedata_data(const Tox_Options *options)
+Tox_Savedata_View tox_options_get_savedata(const Tox_Options *options)
 {
-    return options->savedata_data;
+    Tox_Savedata_View v = {options->savedata_data, options->savedata_length};
+    return v;
 }
 
-bool tox_options_set_savedata_data(Tox_Options *options, const uint8_t *savedata_data, size_t length)
+bool tox_options_set_savedata_data(Tox_Options *options, const uint8_t savedata_data[_Nullable TOX_OPT_COUNTED_BY_OR_NULL(length)], size_t length)
 {
-    if (!options->experimental_owned_data) {
-        options->savedata_data = savedata_data;
-        options->savedata_length = length;
+    if (savedata_data == nullptr || length == 0) {
+        uint8_t *old = TOX_TAKE(options->savedata_data);
+        TOX_SET(options->savedata_data, options->savedata_length, nullptr, 0);
+        free(old);
         return true;
     }
 
-    if (savedata_data == nullptr) {
-        free(options->owned_savedata_data);
-        options->owned_savedata_data = nullptr;
-        options->savedata_data = nullptr;
-        options->savedata_length = 0;
-        return true;
-    }
-
-    uint8_t *owned_ptr = (uint8_t *)malloc(length);
+    uint8_t *owned_ptr = (uint8_t *)calloc(length, 1);
     if (owned_ptr == nullptr) {
-        // We keep the old copy, because `savedata_data` may point into it.
-        options->savedata_data = savedata_data;
-        options->savedata_length = length;
         return false;
     }
 
     memcpy(owned_ptr, savedata_data, length);
-    free(options->owned_savedata_data);
-    options->savedata_data = owned_ptr;
-    options->savedata_length = length;
-    options->owned_savedata_data = owned_ptr;
+    uint8_t *old = TOX_TAKE(options->savedata_data);
+    TOX_SET(options->savedata_data, options->savedata_length, owned_ptr, length);
+    free(old);
     return true;
 }
 
 void tox_options_default(Tox_Options *options)
 {
     if (options != nullptr) {
-        // Free any owned data.
-        tox_options_set_proxy_host(options, nullptr);
-        tox_options_set_savedata_data(options, nullptr, 0);
+        free(TOX_TAKE(options->proxy_host));
+        uint8_t *old_sd = TOX_TAKE(options->savedata_data);
+        TOX_SET(options->savedata_data, options->savedata_length, nullptr, 0);
+        free(old_sd);
 
-        // Set the rest to default values.
-        const Tox_Options default_options = {false};
-        *options = default_options;
-        tox_options_set_ipv6_enabled(options, true);
-        tox_options_set_udp_enabled(options, true);
-        tox_options_set_proxy_type(options, TOX_OPTIONS_PROXY_TYPE_NONE);
-        tox_options_set_hole_punching_enabled(options, true);
-        tox_options_set_local_discovery_enabled(options, true);
-        tox_options_set_dht_announcements_enabled(options, true);
-        tox_options_set_experimental_thread_safety(options, false);
-        tox_options_set_experimental_groups_persistence(options, false);
-        tox_options_set_handshake_mode(options, TOX_HANDSHAKE_MODE_NOISE_AND_LEGACY);
-        tox_options_set_experimental_disable_dns(options, false);
-        tox_options_set_experimental_owned_data(options, false);
+        options->ipv6_enabled = true;
+        options->udp_enabled = true;
+        options->local_discovery_enabled = true;
+        options->dht_announcements_enabled = true;
+        options->proxy_type = TOX_OPTIONS_PROXY_TYPE_NONE;
+        options->proxy_port = 0;
+        options->start_port = 0;
+        options->end_port = 0;
+        options->tcp_port = 0;
+        options->hole_punching_enabled = true;
+        options->savedata_type = TOX_OPTIONS_SAVEDATA_TYPE_NONE;
+        options->log_callback = nullptr;
+        options->experimental_thread_safety = false;
+        options->experimental_groups_persistence = false;
+        options->experimental_disable_dns = false;
+        options->experimental_owned_data = true;
+        options->handshake_mode = TOX_HANDSHAKE_MODE_NOISE_AND_LEGACY;
     }
 }
 
 void tox_options_copy(Tox_Options *dest, const Tox_Options *src)
 {
     if (dest != nullptr && src != nullptr && dest != src) {
-        // Free dest's owned data before copying src's members
-        free(dest->owned_proxy_host);
-        free(dest->owned_savedata_data);
+        free(TOX_TAKE(dest->proxy_host));
+        uint8_t *old_sd = TOX_TAKE(dest->savedata_data);
+        TOX_SET(dest->savedata_data, dest->savedata_length, nullptr, 0);
+        free(old_sd);
 
-        // Copy all non-owned members
-        *dest = *src;
+        dest->ipv6_enabled = src->ipv6_enabled;
+        dest->udp_enabled = src->udp_enabled;
+        dest->local_discovery_enabled = src->local_discovery_enabled;
+        dest->dht_announcements_enabled = src->dht_announcements_enabled;
+        dest->proxy_type = src->proxy_type;
+        dest->proxy_port = src->proxy_port;
+        dest->start_port = src->start_port;
+        dest->end_port = src->end_port;
+        dest->tcp_port = src->tcp_port;
+        dest->hole_punching_enabled = src->hole_punching_enabled;
+        dest->savedata_type = src->savedata_type;
+        dest->log_callback = src->log_callback;
+        dest->experimental_thread_safety = src->experimental_thread_safety;
+        dest->experimental_groups_persistence = src->experimental_groups_persistence;
+        dest->experimental_disable_dns = src->experimental_disable_dns;
+        dest->experimental_owned_data = src->experimental_owned_data;
+        dest->handshake_mode = src->handshake_mode;
 
-        // Clear these again as they now point to src's memory
-        dest->owned_proxy_host = nullptr;
-        dest->owned_savedata_data = nullptr;
-
-        // Use setters to correctly re-allocate and copy if experimental_owned_data is true
         tox_options_set_proxy_host(dest, src->proxy_host);
         tox_options_set_savedata_data(dest, src->savedata_data, src->savedata_length);
     }
 }
 
-Tox_Options *tox_options_new(Tox_Err_Options_New *error)
+Tox_Options *TOX_OPT_OWNED _Nullable tox_options_new(Tox_Err_Options_New *error)
 {
     Tox_Options *options = (Tox_Options *)calloc(1, sizeof(Tox_Options));
 
@@ -516,22 +479,23 @@ Tox_Options *tox_options_new(Tox_Err_Options_New *error)
     return nullptr;
 }
 
-void tox_options_free(Tox_Options *options)
+void tox_options_free(Tox_Options *TOX_OPT_OWNED _Nullable options)
 {
     if (options != nullptr) {
-        // Free any owned data.
-        tox_options_set_proxy_host(options, nullptr);
-        tox_options_set_savedata_data(options, nullptr, 0);
+        free(TOX_TAKE(options->proxy_host));
+        uint8_t *old_sd = TOX_TAKE(options->savedata_data);
+        TOX_SET(options->savedata_data, options->savedata_length, nullptr, 0);
+        free(old_sd);
         free(options);
     }
 }
 
 //!TOKSTYLE-
 
-/* The 0.2 API, until the clients have moved: see the start of tox.h. */
 void tox_options_set_savedata_length(Tox_Options *options, size_t savedata_length)
 {
-    options->savedata_length = savedata_length;
+    (void)options;
+    (void)savedata_length;
 }
 
 //!TOKSTYLE+

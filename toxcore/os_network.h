@@ -13,7 +13,7 @@ extern "C" {
 
 extern const Network os_network_obj;
 
-const Network *_Nullable os_network(void);
+const Network *TOX_STATIC _Nullable os_network(void);
 
 #ifdef __cplusplus
 } /* extern "C" */

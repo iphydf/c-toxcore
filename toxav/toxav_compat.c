@@ -4,24 +4,25 @@
  */
 
 /**
- * The toxav.h API: a Tox_Av bound to a Tox instance.
+ * The toxav.h API: a Tox_Av paired with a Tox instance.
  */
 #include "toxav.h"
 
 #include <pthread.h>
+#include <stdlib.h>
 
 #include "tox_av.h"
 #include "tox_av_private.h"
 #include "toxav_struct.h"
 
-#include "../toxcore/Messenger.h"  // For the logger
+#include "../toxcore/Messenger.h"
 #include "../toxcore/ccompat.h"
 #include "../toxcore/logger.h"
 #include "../toxcore/mem.h"
-#include "../toxcore/net_crypto.h" // For PACKET_ID_MSI
+#include "../toxcore/net_crypto.h"
 #include "../toxcore/tox.h"
 #include "../toxcore/tox_private.h"
-#include "../toxcore/tox_struct.h" // IWYU pragma: keep
+#include "../toxcore/tox_struct.h"
 
 #define SET_ERROR_PARAMETER(param, x) \
     do {                              \
@@ -42,108 +43,147 @@ static_assert((uint32_t)TOXAV_FRIEND_CALL_STATE_ACCEPTING_A == (uint32_t)TOX_AV_
 static_assert((uint32_t)TOXAV_FRIEND_CALL_STATE_ACCEPTING_V == (uint32_t)TOX_AV_FRIEND_CALL_STATE_ACCEPTING_V, "call state");
 
 struct ToxAV {
-    const Memory *_Nonnull mem;
-    Tox *_Nonnull tox;
-    Tox_Av *_Nonnull av;
+    Tox_Av *TOX_OWNED _Nullable av;
 
-    pthread_mutex_t mutex[1];
+    pthread_mutex_t mutex;
     /** @guarded_by mutex */
     toxav_call_cb *_Nullable call_callback;
     /** @guarded_by mutex */
-    void *_Nullable call_user_data;
-    /** @guarded_by mutex */
     toxav_call_state_cb *_Nullable call_state_callback;
-    /** @guarded_by mutex */
-    void *_Nullable call_state_user_data;
     /** @guarded_by mutex */
     toxav_audio_bit_rate_cb *_Nullable audio_bit_rate_callback;
     /** @guarded_by mutex */
-    void *_Nullable audio_bit_rate_user_data;
-    /** @guarded_by mutex */
     toxav_video_bit_rate_cb *_Nullable video_bit_rate_callback;
-    /** @guarded_by mutex */
-    void *_Nullable video_bit_rate_user_data;
     /** @guarded_by mutex */
     toxav_audio_receive_frame_cb *_Nullable audio_receive_frame_callback;
     /** @guarded_by mutex */
-    void *_Nullable audio_receive_frame_user_data;
-    /** @guarded_by mutex */
     toxav_video_receive_frame_cb *_Nullable video_receive_frame_callback;
-    /** @guarded_by mutex */
-    void *_Nullable video_receive_frame_user_data;
 };
 
-static bool legacy_send_lossy(Tox_Av *_Nonnull av, Tox_Av_Friend_Number friend_number, const uint8_t *_Nonnull data, uint32_t length,
-                              void *_Nonnull user_data)
+static void flush_out_packets(Tox_Av *_Nonnull inner, Tox *_Nullable tox)
 {
-    Tox *tox = (Tox *)user_data;
-    return tox_friend_send_lossy_packet(tox, friend_number, data, length, nullptr);
-}
+    Tox_Av_Out_Packet pkt = {0};
 
-static bool legacy_send_lossless(Tox_Av *_Nonnull av, Tox_Av_Friend_Number friend_number, const uint8_t *_Nonnull data, uint32_t length,
-                                 void *_Nonnull user_data)
-{
-    Tox *tox = (Tox *)user_data;
-    return tox_friend_send_lossless_packet(tox, friend_number, data, length, nullptr);
-}
-
-static bool legacy_friend_connected(Tox_Av_Friend_Number friend_number, void *_Nullable user_data)
-{
-    const Tox *tox = (const Tox *)user_data;
-    return tox != nullptr && tox_friend_get_connection_status(tox, friend_number, nullptr) != TOX_CONNECTION_NONE;
-}
-
-static void legacy_log(void *_Nullable context, Logger_Level level, const char *_Nonnull file, uint32_t line, const char *_Nonnull func,
-                       const char *_Nonnull message, void *_Nullable userdata)
-{
-    const Logger *log = (const Logger *)userdata;
-    logger_write(log, level, file, line, func, "%s", message);
-}
-
-static void legacy_handle_packet(Tox *_Nonnull tox, Tox_Friend_Number friend_number, const uint8_t *_Nonnull data, size_t length,
-                                 void *_Nullable user_data)
-{
-    ToxAV *av = (ToxAV *)tox_get_av_object(tox);
-    if (av != nullptr) {
-        // Tox's custom packets are at most 1373 bytes.
-        tox_av_receive_packet(av->av, friend_number, data, (uint32_t)length, nullptr);
+    while (tox_av_poll_out_packet(inner, &pkt)) {
+        if (tox != nullptr && pkt.data != nullptr && pkt.length > 0) {
+            if (pkt.lossless) {
+                tox_friend_send_lossless_packet(tox, pkt.friend_number, pkt.data, pkt.length, nullptr);
+            } else {
+                tox_friend_send_lossy_packet(tox, pkt.friend_number, pkt.data, pkt.length, nullptr);
+            }
+        }
+        tox_av_out_packet_cleanup(&pkt);
     }
+    tox_av_out_packet_cleanup(&pkt);
 }
 
-static void legacy_connection_status(Tox *_Nonnull tox, uint32_t friend_number, Tox_Connection connection_status,
-                                     void *_Nullable user_data)
+static void flush_compat(ToxAV *_Nonnull av, Tox *_Nullable tox, void *_Nullable user_data)
 {
-    const ToxAV *av = (const ToxAV *)tox_get_av_object(tox);
-
-    if (av != nullptr && connection_status == TOX_CONNECTION_NONE) {
-        tox_av_friend_connection_status(av->av, friend_number, false, nullptr);
-    }
-}
-
-static void legacy_detach(Tox *_Nonnull tox)
-{
-    for (uint8_t i = PACKET_ID_RANGE_LOSSY_AV_START; i <= PACKET_ID_RANGE_LOSSY_AV_END; ++i) {
-        tox_callback_friend_lossy_packet_per_pktid(tox, nullptr, i);
+    if (av->av == nullptr) {
+        return;
     }
 
-    tox_callback_friend_lossy_packet_per_pktid(tox, nullptr, RTP_TYPE_AUDIO);
-    tox_callback_friend_lossy_packet_per_pktid(tox, nullptr, RTP_TYPE_VIDEO);
-    tox_callback_friend_lossy_packet_per_pktid(tox, nullptr, BWC_PACKET_ID);
-    tox_callback_friend_lossless_packet_per_pktid(tox, nullptr, PACKET_ID_MSI);
-    tox_callback_friend_connection_status_av(tox, nullptr);
+    flush_out_packets(av->av, tox);
 
-    // set ToxAV object to NULL in toxcore
-    tox_set_av_object(tox, nullptr);
+    Tox_Av_Queued_Event ev = {0};
+
+    while (av->av != nullptr && tox_av_poll_event(av->av, &ev)) {
+        switch (ev.type) {
+            case TOX_AV_EVENT_CALL: {
+                pthread_mutex_lock(&av->mutex);
+                toxav_call_cb *cb = av->call_callback;
+                pthread_mutex_unlock(&av->mutex);
+                if (cb != nullptr) {
+                    cb(av, ev.friend_number, ev.audio_enabled, ev.video_enabled, user_data);
+                }
+                break;
+            }
+
+            case TOX_AV_EVENT_CALL_STATE: {
+                pthread_mutex_lock(&av->mutex);
+                toxav_call_state_cb *cb = av->call_state_callback;
+                pthread_mutex_unlock(&av->mutex);
+                if (cb != nullptr) {
+                    cb(av, ev.friend_number, ev.state, user_data);
+                }
+                break;
+            }
+
+            case TOX_AV_EVENT_AUDIO_BIT_RATE: {
+                pthread_mutex_lock(&av->mutex);
+                toxav_audio_bit_rate_cb *cb = av->audio_bit_rate_callback;
+                pthread_mutex_unlock(&av->mutex);
+                if (cb != nullptr) {
+                    cb(av, ev.friend_number, ev.bit_rate, user_data);
+                }
+                break;
+            }
+
+            case TOX_AV_EVENT_VIDEO_BIT_RATE: {
+                pthread_mutex_lock(&av->mutex);
+                toxav_video_bit_rate_cb *cb = av->video_bit_rate_callback;
+                pthread_mutex_unlock(&av->mutex);
+                if (cb != nullptr) {
+                    cb(av, ev.friend_number, ev.bit_rate, user_data);
+                }
+                break;
+            }
+
+            case TOX_AV_EVENT_AUDIO_FRAME: {
+                pthread_mutex_lock(&av->mutex);
+                toxav_audio_receive_frame_cb *cb = av->audio_receive_frame_callback;
+                pthread_mutex_unlock(&av->mutex);
+                if (cb != nullptr && ev.pcm != nullptr &&
+                        (size_t)ev.sample_count * ev.channels <= ev.pcm_len) {
+                    cb(av, ev.friend_number, ev.pcm, ev.sample_count, ev.channels, ev.sampling_rate, user_data);
+                }
+                break;
+            }
+
+            case TOX_AV_EVENT_VIDEO_FRAME: {
+                pthread_mutex_lock(&av->mutex);
+                toxav_video_receive_frame_cb *cb = av->video_receive_frame_callback;
+                pthread_mutex_unlock(&av->mutex);
+                if (cb != nullptr && ev.video_img.y != nullptr && ev.video_img.u != nullptr && ev.video_img.v != nullptr) {
+                    cb(av, ev.friend_number, ev.video_img.width, ev.video_img.height,
+                       ev.video_img.y, ev.video_img.u, ev.video_img.v,
+                       ev.video_img.ystride, ev.video_img.ustride, ev.video_img.vstride, user_data);
+                }
+                break;
+            }
+
+            case TOX_AV_EVENT_NONE:
+                break;
+        }
+
+        tox_av_queued_event_cleanup(&ev);
+
+        if (av->av != nullptr) {
+            flush_out_packets(av->av, tox);
+        }
+    }
+    tox_av_queued_event_cleanup(&ev);
 }
 
-ToxAV *toxav_new(Tox *tox, Toxav_Err_New *error)
+static void sync_friend_connection(ToxAV *_Nonnull av, const Tox *_Nonnull tox, Tox_Friend_Number friend_number,
+                                   void *_Nullable user_data)
+{
+    if (av->av == nullptr) {
+        return;
+    }
+
+    const bool connected = tox_friend_get_connection_status(tox, friend_number, nullptr) != TOX_CONNECTION_NONE;
+    tox_av_friend_connection_status(av->av, friend_number, connected, user_data, nullptr);
+}
+
+ToxAV *TOX_OWNED toxav_new(Tox *tox, Toxav_Err_New *error)
 {
     if (tox == nullptr) {
         SET_ERROR_PARAMETER(error, TOXAV_ERR_NEW_NULL);
         return nullptr;
     }
 
-    if (tox_get_av_object(tox) != nullptr) {
+    if (tox_get_av_id(tox) >= 0) {
         SET_ERROR_PARAMETER(error, TOXAV_ERR_NEW_MULTIPLE);
         return nullptr;
     }
@@ -155,98 +195,129 @@ ToxAV *toxav_new(Tox *tox, Toxav_Err_New *error)
         return nullptr;
     }
 
-    ToxAV *av = (ToxAV *)mem_alloc(sys->mem, sizeof(ToxAV));
+    ToxAV *av = (ToxAV *)calloc(1, sizeof(ToxAV));
 
     if (av == nullptr) {
         SET_ERROR_PARAMETER(error, TOXAV_ERR_NEW_MALLOC);
         return nullptr;
     }
 
-    if (pthread_mutex_init(av->mutex, nullptr) != 0) {
-        mem_delete(sys->mem, av);
-        SET_ERROR_PARAMETER(error, TOXAV_ERR_NEW_MALLOC);
-        return nullptr;
-    }
-
-    Tox_Av *tox_av = tox_av_new_testing(sys->mem, sys->mono_time_callback, sys->mono_time_user_data, nullptr);
+    Tox_Av *tox_av = tox_av_new_testing(sys->mem, sys->mono_time_callback, nullptr);
 
     if (tox_av == nullptr) {
-        pthread_mutex_destroy(av->mutex);
-        mem_delete(sys->mem, av);
+        free(av);
         SET_ERROR_PARAMETER(error, TOXAV_ERR_NEW_MALLOC);
         return nullptr;
     }
 
-    av->mem = sys->mem;
-    av->tox = tox;
+    tox_av->queue_mode = true;
     av->av = tox_av;
 
-    tox_av->friend_connected = legacy_friend_connected;
-    tox_av->friend_connected_user_data = tox;
-    // We access internal toxcore structs here, which is allowed for compat/legacy layer
-    logger_callback_log(tox_av->log, legacy_log, nullptr, tox->m->log);
+    if (pthread_mutex_init(&av->mutex, nullptr) != 0) {
+        tox_av_kill(TOX_TAKE(av->av), nullptr);
+        free(av);
+        SET_ERROR_PARAMETER(error, TOXAV_ERR_NEW_MALLOC);
+        return nullptr;
+    }
 
-    tox_av_callback_send_lossy_packet(tox_av, legacy_send_lossy, tox);
-    tox_av_callback_send_lossless_packet(tox_av, legacy_send_lossless, tox);
-
-    // Register callbacks
-    tox_callback_friend_lossy_packet_per_pktid(tox, legacy_handle_packet, RTP_TYPE_AUDIO);
-    tox_callback_friend_lossy_packet_per_pktid(tox, legacy_handle_packet, RTP_TYPE_VIDEO);
-    tox_callback_friend_lossy_packet_per_pktid(tox, legacy_handle_packet, BWC_PACKET_ID);
-    tox_callback_friend_lossless_packet_per_pktid(tox, legacy_handle_packet, PACKET_ID_MSI);
-    tox_callback_friend_connection_status_av(tox, legacy_connection_status);
-
-    tox_set_av_object(tox, av);
+    tox_set_av_id(tox, 1);
 
     SET_ERROR_PARAMETER(error, TOXAV_ERR_NEW_OK);
     return av;
 }
 
-void toxav_kill(ToxAV *av)
+void toxav_kill(ToxAV *TOX_OWNED av, Tox *tox, void *user_data)
 {
     if (av == nullptr) {
         return;
     }
 
-    legacy_detach(av->tox);
-    tox_av_kill(av->av);
-    pthread_mutex_destroy(av->mutex);
-    mem_delete(av->mem, av);
-}
+    if (tox != nullptr) {
+        tox_set_av_id(tox, -1);
+    }
 
-Tox *toxav_get_tox(const ToxAV *av)
-{
-    return av->tox;
+    Tox_Av *inner = TOX_TAKE(av->av);
+    pthread_mutex_destroy(&av->mutex);
+    free(av);
+
+    if (inner != nullptr) {
+        flush_out_packets(inner, tox);
+        tox_av_kill(inner, user_data);
+    }
 }
 
 uint32_t toxav_iteration_interval(const ToxAV *av)
 {
+    if (av->av == nullptr) {
+        return 1000;
+    }
     return tox_av_iteration_interval(av->av);
 }
 
-void toxav_iterate(ToxAV *av)
+void toxav_iterate(ToxAV *av, Tox *tox, void *user_data)
 {
-    tox_av_iterate(av->av);
+    if (av->av == nullptr) {
+        return;
+    }
+    tox_av_iterate(av->av, user_data);
+    flush_compat(av, tox, user_data);
 }
 
 uint32_t toxav_audio_iteration_interval(const ToxAV *av)
 {
+    if (av->av == nullptr) {
+        return 1000;
+    }
     return tox_av_audio_iteration_interval(av->av);
 }
 
-void toxav_audio_iterate(ToxAV *av)
+void toxav_audio_iterate(ToxAV *av, Tox *tox, void *user_data)
 {
-    tox_av_audio_iterate(av->av);
+    if (av->av == nullptr) {
+        return;
+    }
+    tox_av_audio_iterate(av->av, user_data);
+    flush_compat(av, tox, user_data);
 }
 
 uint32_t toxav_video_iteration_interval(const ToxAV *av)
 {
+    if (av->av == nullptr) {
+        return 1000;
+    }
     return tox_av_video_iteration_interval(av->av);
 }
 
-void toxav_video_iterate(ToxAV *av)
+void toxav_video_iterate(ToxAV *av, Tox *tox, void *user_data)
 {
-    tox_av_video_iterate(av->av);
+    if (av->av == nullptr) {
+        return;
+    }
+    tox_av_video_iterate(av->av, user_data);
+    flush_compat(av, tox, user_data);
+}
+
+bool toxav_receive_packet(ToxAV *av, Tox *tox, Tox_Friend_Number friend_number,
+                          const uint8_t *TOX_COUNTED_BY(length) data, uint32_t length,
+                          void *user_data)
+{
+    if (av->av == nullptr) {
+        return false;
+    }
+    sync_friend_connection(av, tox, friend_number, user_data);
+    const bool ok = tox_av_receive_packet(av->av, friend_number, data, length, user_data, nullptr);
+    flush_compat(av, tox, user_data);
+    return ok;
+}
+
+void toxav_friend_connection_status(ToxAV *av, Tox *tox, Tox_Friend_Number friend_number,
+                                    bool connected, void *user_data)
+{
+    if (av->av == nullptr) {
+        return;
+    }
+    tox_av_friend_connection_status(av->av, friend_number, connected, user_data, nullptr);
+    flush_compat(av, tox, user_data);
 }
 
 static Toxav_Err_Call legacy_err_call(Tox_Err_Av_Call error)
@@ -274,14 +345,21 @@ static Toxav_Err_Call legacy_err_call(Tox_Err_Av_Call error)
     return TOXAV_ERR_CALL_MALLOC;
 }
 
-bool toxav_call(ToxAV *av, Tox_Friend_Number friend_number, uint32_t audio_bit_rate, uint32_t video_bit_rate,
-                Toxav_Err_Call *error)
+bool toxav_call(ToxAV *av, Tox *tox, Tox_Friend_Number friend_number, uint32_t audio_bit_rate, uint32_t video_bit_rate,
+                void *user_data, Toxav_Err_Call *error)
 {
-    Tox_Err_Av_Call av_error;
-    const bool ok = tox_av_call(av->av, friend_number, audio_bit_rate, video_bit_rate, &av_error);
+    if (av->av == nullptr) {
+        SET_ERROR_PARAMETER(error, TOXAV_ERR_CALL_MALLOC);
+        return false;
+    }
 
-    // Tox doesn't connect friends that don't exist.
-    if (av_error == TOX_ERR_AV_CALL_FRIEND_NOT_FOUND && !tox_friend_exists(av->tox, friend_number)) {
+    sync_friend_connection(av, tox, friend_number, user_data);
+
+    Tox_Err_Av_Call av_error = TOX_ERR_AV_CALL_OK;
+    const bool ok = tox_av_call(av->av, friend_number, audio_bit_rate, video_bit_rate, user_data, &av_error);
+    flush_compat(av, tox, user_data);
+
+    if (av_error == TOX_ERR_AV_CALL_FRIEND_NOT_FOUND && !tox_friend_exists(tox, friend_number)) {
         SET_ERROR_PARAMETER(error, TOXAV_ERR_CALL_FRIEND_NOT_FOUND);
         return false;
     }
@@ -290,27 +368,16 @@ bool toxav_call(ToxAV *av, Tox_Friend_Number friend_number, uint32_t audio_bit_r
     return ok;
 }
 
-static void legacy_call(Tox_Av *_Nonnull av, Tox_Av_Friend_Number friend_number, bool audio_enabled, bool video_enabled,
-                        void *_Nonnull user_data)
+void toxav_callback_call(ToxAV *av, toxav_call_cb *callback)
 {
-    ToxAV *toxav = (ToxAV *)user_data;
-    pthread_mutex_lock(toxav->mutex);
-    toxav_call_cb *callback = toxav->call_callback;
-    void *callback_user_data = toxav->call_user_data;
-    pthread_mutex_unlock(toxav->mutex);
-
-    if (callback != nullptr) {
-        callback(toxav, friend_number, audio_enabled, video_enabled, callback_user_data);
-    }
-}
-
-void toxav_callback_call(ToxAV *av, toxav_call_cb *callback, void *user_data)
-{
-    pthread_mutex_lock(av->mutex);
+    pthread_mutex_lock(&av->mutex);
     av->call_callback = callback;
-    av->call_user_data = user_data;
-    pthread_mutex_unlock(av->mutex);
-    tox_av_callback_call(av->av, callback != nullptr ? legacy_call : nullptr, av);
+    if (av->av != nullptr) {
+        pthread_mutex_lock(&av->av->mutex);
+        av->av->has_compat_call_cb = callback != nullptr;
+        pthread_mutex_unlock(&av->av->mutex);
+    }
+    pthread_mutex_unlock(&av->mutex);
 }
 
 static Toxav_Err_Answer legacy_err_answer(Tox_Err_Av_Answer error)
@@ -325,7 +392,6 @@ static Toxav_Err_Answer legacy_err_answer(Tox_Err_Av_Answer error)
         case TOX_ERR_AV_ANSWER_CODEC_INITIALIZATION:
             return TOXAV_ERR_ANSWER_CODEC_INITIALIZATION;
 
-        // The friend exists (toxav_answer checked), but isn't connected.
         case TOX_ERR_AV_ANSWER_FRIEND_NOT_FOUND:
         case TOX_ERR_AV_ANSWER_FRIEND_NOT_CALLING:
             return TOXAV_ERR_ANSWER_FRIEND_NOT_CALLING;
@@ -337,40 +403,38 @@ static Toxav_Err_Answer legacy_err_answer(Tox_Err_Av_Answer error)
     return TOXAV_ERR_ANSWER_SYNC;
 }
 
-bool toxav_answer(ToxAV *av, Tox_Friend_Number friend_number, uint32_t audio_bit_rate, uint32_t video_bit_rate,
-                  Toxav_Err_Answer *error)
+bool toxav_answer(ToxAV *av, Tox *tox, Tox_Friend_Number friend_number, uint32_t audio_bit_rate, uint32_t video_bit_rate,
+                  void *user_data, Toxav_Err_Answer *error)
 {
-    if (!tox_friend_exists(av->tox, friend_number)) {
+    if (av->av == nullptr) {
+        SET_ERROR_PARAMETER(error, TOXAV_ERR_ANSWER_SYNC);
+        return false;
+    }
+
+    if (!tox_friend_exists(tox, friend_number)) {
         SET_ERROR_PARAMETER(error, TOXAV_ERR_ANSWER_FRIEND_NOT_FOUND);
         return false;
     }
 
-    Tox_Err_Av_Answer av_error;
-    const bool ok = tox_av_answer(av->av, friend_number, audio_bit_rate, video_bit_rate, &av_error);
+    sync_friend_connection(av, tox, friend_number, user_data);
+
+    Tox_Err_Av_Answer av_error = TOX_ERR_AV_ANSWER_OK;
+    const bool ok = tox_av_answer(av->av, friend_number, audio_bit_rate, video_bit_rate, user_data, &av_error);
+    flush_compat(av, tox, user_data);
     SET_ERROR_PARAMETER(error, legacy_err_answer(av_error));
     return ok;
 }
 
-static void legacy_call_state(Tox_Av *_Nonnull av, Tox_Av_Friend_Number friend_number, uint32_t state, void *_Nonnull user_data)
+void toxav_callback_call_state(ToxAV *av, toxav_call_state_cb *callback)
 {
-    ToxAV *toxav = (ToxAV *)user_data;
-    pthread_mutex_lock(toxav->mutex);
-    toxav_call_state_cb *callback = toxav->call_state_callback;
-    void *callback_user_data = toxav->call_state_user_data;
-    pthread_mutex_unlock(toxav->mutex);
-
-    if (callback != nullptr) {
-        callback(toxav, friend_number, state, callback_user_data);
-    }
-}
-
-void toxav_callback_call_state(ToxAV *av, toxav_call_state_cb *callback, void *user_data)
-{
-    pthread_mutex_lock(av->mutex);
+    pthread_mutex_lock(&av->mutex);
     av->call_state_callback = callback;
-    av->call_state_user_data = user_data;
-    pthread_mutex_unlock(av->mutex);
-    tox_av_callback_call_state(av->av, callback != nullptr ? legacy_call_state : nullptr, av);
+    if (av->av != nullptr) {
+        pthread_mutex_lock(&av->av->mutex);
+        av->av->has_compat_call_state_cb = callback != nullptr;
+        pthread_mutex_unlock(&av->av->mutex);
+    }
+    pthread_mutex_unlock(&av->mutex);
 }
 
 static bool legacy_call_control(Toxav_Call_Control control, Tox_Av_Call_Control *_Nonnull out)
@@ -424,7 +488,6 @@ static Toxav_Err_Call_Control legacy_err_call_control(Tox_Err_Av_Call_Control er
         case TOX_ERR_AV_CALL_CONTROL_SYNC:
             return TOXAV_ERR_CALL_CONTROL_SYNC;
 
-        // The friend exists (toxav_call_control checked), but isn't connected.
         case TOX_ERR_AV_CALL_CONTROL_FRIEND_NOT_FOUND:
         case TOX_ERR_AV_CALL_CONTROL_FRIEND_NOT_IN_CALL:
             return TOXAV_ERR_CALL_CONTROL_FRIEND_NOT_IN_CALL;
@@ -436,23 +499,29 @@ static Toxav_Err_Call_Control legacy_err_call_control(Tox_Err_Av_Call_Control er
     return TOXAV_ERR_CALL_CONTROL_SYNC;
 }
 
-bool toxav_call_control(ToxAV *av, Tox_Friend_Number friend_number, Toxav_Call_Control control,
-                        Toxav_Err_Call_Control *error)
+bool toxav_call_control(ToxAV *av, Tox *tox, Tox_Friend_Number friend_number, Toxav_Call_Control control,
+                        void *user_data, Toxav_Err_Call_Control *error)
 {
-    if (!tox_friend_exists(av->tox, friend_number)) {
+    if (av->av == nullptr) {
+        SET_ERROR_PARAMETER(error, TOXAV_ERR_CALL_CONTROL_SYNC);
+        return false;
+    }
+
+    if (!tox_friend_exists(tox, friend_number)) {
         SET_ERROR_PARAMETER(error, TOXAV_ERR_CALL_CONTROL_FRIEND_NOT_FOUND);
         return false;
     }
 
-    Tox_Av_Call_Control av_control;
+    Tox_Av_Call_Control av_control = TOX_AV_CALL_CONTROL_CANCEL;
 
     if (!legacy_call_control(control, &av_control)) {
         SET_ERROR_PARAMETER(error, TOXAV_ERR_CALL_CONTROL_INVALID_TRANSITION);
         return false;
     }
 
-    Tox_Err_Av_Call_Control av_error;
-    const bool ok = tox_av_call_control(av->av, friend_number, av_control, &av_error);
+    Tox_Err_Av_Call_Control av_error = TOX_ERR_AV_CALL_CONTROL_OK;
+    const bool ok = tox_av_call_control(av->av, friend_number, av_control, user_data, &av_error);
+    flush_compat(av, tox, user_data);
     SET_ERROR_PARAMETER(error, legacy_err_call_control(av_error));
     return ok;
 }
@@ -469,7 +538,6 @@ static Toxav_Err_Bit_Rate_Set legacy_err_bit_rate_set(Tox_Err_Av_Bit_Rate_Set er
         case TOX_ERR_AV_BIT_RATE_SET_INVALID_BIT_RATE:
             return TOXAV_ERR_BIT_RATE_SET_INVALID_BIT_RATE;
 
-        // The friend exists (the bit rate setters checked), but isn't connected.
         case TOX_ERR_AV_BIT_RATE_SET_FRIEND_NOT_FOUND:
         case TOX_ERR_AV_BIT_RATE_SET_FRIEND_NOT_IN_CALL:
             return TOXAV_ERR_BIT_RATE_SET_FRIEND_NOT_IN_CALL;
@@ -478,78 +546,58 @@ static Toxav_Err_Bit_Rate_Set legacy_err_bit_rate_set(Tox_Err_Av_Bit_Rate_Set er
     return TOXAV_ERR_BIT_RATE_SET_SYNC;
 }
 
-bool toxav_audio_set_bit_rate(ToxAV *av, Tox_Friend_Number friend_number, uint32_t bit_rate,
-                              Toxav_Err_Bit_Rate_Set *error)
+bool toxav_audio_set_bit_rate(ToxAV *av, Tox *tox, Tox_Friend_Number friend_number, uint32_t bit_rate,
+                              void *user_data, Toxav_Err_Bit_Rate_Set *error)
 {
-    if (!tox_friend_exists(av->tox, friend_number)) {
+    if (av->av == nullptr) {
+        SET_ERROR_PARAMETER(error, TOXAV_ERR_BIT_RATE_SET_SYNC);
+        return false;
+    }
+
+    if (!tox_friend_exists(tox, friend_number)) {
         SET_ERROR_PARAMETER(error, TOXAV_ERR_BIT_RATE_SET_FRIEND_NOT_FOUND);
         return false;
     }
 
-    Tox_Err_Av_Bit_Rate_Set av_error;
-    const bool ok = tox_av_audio_set_bit_rate(av->av, friend_number, bit_rate, &av_error);
+    Tox_Err_Av_Bit_Rate_Set av_error = TOX_ERR_AV_BIT_RATE_SET_OK;
+    const bool ok = tox_av_audio_set_bit_rate(av->av, friend_number, bit_rate, user_data, &av_error);
+    flush_compat(av, tox, user_data);
     SET_ERROR_PARAMETER(error, legacy_err_bit_rate_set(av_error));
     return ok;
 }
 
-bool toxav_video_set_bit_rate(ToxAV *av, Tox_Friend_Number friend_number, uint32_t bit_rate,
-                              Toxav_Err_Bit_Rate_Set *error)
+bool toxav_video_set_bit_rate(ToxAV *av, Tox *tox, Tox_Friend_Number friend_number, uint32_t bit_rate,
+                              void *user_data, Toxav_Err_Bit_Rate_Set *error)
 {
-    if (!tox_friend_exists(av->tox, friend_number)) {
+    if (av->av == nullptr) {
+        SET_ERROR_PARAMETER(error, TOXAV_ERR_BIT_RATE_SET_SYNC);
+        return false;
+    }
+
+    if (!tox_friend_exists(tox, friend_number)) {
         SET_ERROR_PARAMETER(error, TOXAV_ERR_BIT_RATE_SET_FRIEND_NOT_FOUND);
         return false;
     }
 
-    Tox_Err_Av_Bit_Rate_Set av_error;
-    const bool ok = tox_av_video_set_bit_rate(av->av, friend_number, bit_rate, &av_error);
+    Tox_Err_Av_Bit_Rate_Set av_error = TOX_ERR_AV_BIT_RATE_SET_OK;
+    const bool ok = tox_av_video_set_bit_rate(av->av, friend_number, bit_rate, user_data, &av_error);
+    flush_compat(av, tox, user_data);
     SET_ERROR_PARAMETER(error, legacy_err_bit_rate_set(av_error));
     return ok;
 }
 
-static void legacy_audio_bit_rate(Tox_Av *_Nonnull av, Tox_Av_Friend_Number friend_number, uint32_t audio_bit_rate,
-                                  void *_Nonnull user_data)
+void toxav_callback_audio_bit_rate(ToxAV *av, toxav_audio_bit_rate_cb *callback)
 {
-    ToxAV *toxav = (ToxAV *)user_data;
-    pthread_mutex_lock(toxav->mutex);
-    toxav_audio_bit_rate_cb *callback = toxav->audio_bit_rate_callback;
-    void *callback_user_data = toxav->audio_bit_rate_user_data;
-    pthread_mutex_unlock(toxav->mutex);
-
-    if (callback != nullptr) {
-        callback(toxav, friend_number, audio_bit_rate, callback_user_data);
-    }
-}
-
-void toxav_callback_audio_bit_rate(ToxAV *av, toxav_audio_bit_rate_cb *callback, void *user_data)
-{
-    pthread_mutex_lock(av->mutex);
+    pthread_mutex_lock(&av->mutex);
     av->audio_bit_rate_callback = callback;
-    av->audio_bit_rate_user_data = user_data;
-    pthread_mutex_unlock(av->mutex);
-    tox_av_callback_audio_bit_rate(av->av, callback != nullptr ? legacy_audio_bit_rate : nullptr, av);
+    pthread_mutex_unlock(&av->mutex);
 }
 
-static void legacy_video_bit_rate(Tox_Av *_Nonnull av, Tox_Av_Friend_Number friend_number, uint32_t video_bit_rate,
-                                  void *_Nonnull user_data)
+void toxav_callback_video_bit_rate(ToxAV *av, toxav_video_bit_rate_cb *callback)
 {
-    ToxAV *toxav = (ToxAV *)user_data;
-    pthread_mutex_lock(toxav->mutex);
-    toxav_video_bit_rate_cb *callback = toxav->video_bit_rate_callback;
-    void *callback_user_data = toxav->video_bit_rate_user_data;
-    pthread_mutex_unlock(toxav->mutex);
-
-    if (callback != nullptr) {
-        callback(toxav, friend_number, video_bit_rate, callback_user_data);
-    }
-}
-
-void toxav_callback_video_bit_rate(ToxAV *av, toxav_video_bit_rate_cb *callback, void *user_data)
-{
-    pthread_mutex_lock(av->mutex);
+    pthread_mutex_lock(&av->mutex);
     av->video_bit_rate_callback = callback;
-    av->video_bit_rate_user_data = user_data;
-    pthread_mutex_unlock(av->mutex);
-    tox_av_callback_video_bit_rate(av->av, callback != nullptr ? legacy_video_bit_rate : nullptr, av);
+    pthread_mutex_unlock(&av->mutex);
 }
 
 static Toxav_Err_Send_Frame legacy_err_send_frame(Tox_Err_Av_Send_Frame error)
@@ -561,7 +609,6 @@ static Toxav_Err_Send_Frame legacy_err_send_frame(Tox_Err_Av_Send_Frame error)
         case TOX_ERR_AV_SEND_FRAME_NULL:
             return TOXAV_ERR_SEND_FRAME_NULL;
 
-        // The friend exists (the frame senders checked), but isn't connected.
         case TOX_ERR_AV_SEND_FRAME_FRIEND_NOT_FOUND:
         case TOX_ERR_AV_SEND_FRAME_FRIEND_NOT_IN_CALL:
             return TOXAV_ERR_SEND_FRAME_FRIEND_NOT_IN_CALL;
@@ -582,15 +629,22 @@ static Toxav_Err_Send_Frame legacy_err_send_frame(Tox_Err_Av_Send_Frame error)
     return TOXAV_ERR_SEND_FRAME_SYNC;
 }
 
-bool toxav_audio_send_frame(ToxAV *av, Tox_Friend_Number friend_number, const int16_t *pcm, size_t sample_count,
-                            uint8_t channels, uint32_t sampling_rate, Toxav_Err_Send_Frame *error)
+bool toxav_audio_send_frame(ToxAV *av, Tox *tox, Tox_Friend_Number friend_number,
+                            const int16_t *TOX_COUNTED_BY_OR_NULL(sample_count * channels) pcm,
+                            size_t sample_count, uint8_t channels, uint32_t sampling_rate,
+                            void *user_data, Toxav_Err_Send_Frame *error)
 {
+    if (av->av == nullptr) {
+        SET_ERROR_PARAMETER(error, TOXAV_ERR_SEND_FRAME_SYNC);
+        return false;
+    }
+
     if (pcm == nullptr) {
         SET_ERROR_PARAMETER(error, TOXAV_ERR_SEND_FRAME_NULL);
         return false;
     }
 
-    if (!tox_friend_exists(av->tox, friend_number)) {
+    if (!tox_friend_exists(tox, friend_number)) {
         SET_ERROR_PARAMETER(error, TOXAV_ERR_SEND_FRAME_FRIEND_NOT_FOUND);
         return false;
     }
@@ -600,79 +654,67 @@ bool toxav_audio_send_frame(ToxAV *av, Tox_Friend_Number friend_number, const in
         return false;
     }
 
-    Tox_Err_Av_Send_Frame av_error;
-    const bool ok = tox_av_audio_send_frame(av->av, friend_number, pcm, (uint32_t)sample_count, channels, sampling_rate, &av_error);
+    Tox_Err_Av_Send_Frame av_error = TOX_ERR_AV_SEND_FRAME_OK;
+    const bool ok = tox_av_audio_send_frame(av->av, friend_number, pcm, (uint32_t)sample_count,
+                                            channels, sampling_rate, user_data, &av_error);
+    flush_compat(av, tox, user_data);
     SET_ERROR_PARAMETER(error, legacy_err_send_frame(av_error));
     return ok;
 }
 
-bool toxav_video_send_frame(ToxAV *av, Tox_Friend_Number friend_number, uint16_t width, uint16_t height,
-                            const uint8_t *y, const uint8_t *u, const uint8_t *v, Toxav_Err_Send_Frame *error)
+bool toxav_video_send_frame(ToxAV *av, Tox *tox, Tox_Friend_Number friend_number, uint16_t width, uint16_t height,
+                            const uint8_t *TOX_COUNTED_BY_OR_NULL((size_t)width * height) y,
+                            const uint8_t *TOX_COUNTED_BY_OR_NULL((size_t)(width / 2U) * (height / 2U)) u,
+                            const uint8_t *TOX_COUNTED_BY_OR_NULL((size_t)(width / 2U) * (height / 2U)) v,
+                            void *user_data, Toxav_Err_Send_Frame *error)
 {
+    if (av->av == nullptr) {
+        SET_ERROR_PARAMETER(error, TOXAV_ERR_SEND_FRAME_SYNC);
+        return false;
+    }
+
     if (y == nullptr || u == nullptr || v == nullptr) {
         SET_ERROR_PARAMETER(error, TOXAV_ERR_SEND_FRAME_NULL);
         return false;
     }
 
-    if (!tox_friend_exists(av->tox, friend_number)) {
+    if (!tox_friend_exists(tox, friend_number)) {
         SET_ERROR_PARAMETER(error, TOXAV_ERR_SEND_FRAME_FRIEND_NOT_FOUND);
         return false;
     }
 
-    Tox_Err_Av_Send_Frame av_error;
-    const bool ok = tox_av_video_send_frame(av->av, friend_number, width, height, y, u, v, &av_error);
+    Tox_Err_Av_Send_Frame av_error = TOX_ERR_AV_SEND_FRAME_OK;
+    const bool ok = tox_av_video_send_frame(av->av, friend_number, width, height, y, u, v, user_data, &av_error);
+    flush_compat(av, tox, user_data);
     SET_ERROR_PARAMETER(error, legacy_err_send_frame(av_error));
     return ok;
 }
 
-static void legacy_audio_receive_frame(Tox_Av *_Nonnull av, Tox_Av_Friend_Number friend_number, const int16_t *_Nonnull pcm,
-                                       uint32_t sample_count, uint8_t channels, uint32_t sampling_rate, void *_Nonnull user_data)
+void toxav_callback_audio_receive_frame(ToxAV *av, toxav_audio_receive_frame_cb *callback)
 {
-    ToxAV *toxav = (ToxAV *)user_data;
-    pthread_mutex_lock(toxav->mutex);
-    toxav_audio_receive_frame_cb *callback = toxav->audio_receive_frame_callback;
-    void *callback_user_data = toxav->audio_receive_frame_user_data;
-    pthread_mutex_unlock(toxav->mutex);
-
-    if (callback != nullptr) {
-        callback(toxav, friend_number, pcm, sample_count, channels, sampling_rate, callback_user_data);
-    }
-}
-
-void toxav_callback_audio_receive_frame(ToxAV *av, toxav_audio_receive_frame_cb *callback, void *user_data)
-{
-    pthread_mutex_lock(av->mutex);
+    pthread_mutex_lock(&av->mutex);
     av->audio_receive_frame_callback = callback;
-    av->audio_receive_frame_user_data = user_data;
-    pthread_mutex_unlock(av->mutex);
-    tox_av_callback_audio_receive_frame(av->av, callback != nullptr ? legacy_audio_receive_frame : nullptr, av);
-}
-
-static void legacy_video_receive_frame(Tox_Av *_Nonnull av, Tox_Av_Friend_Number friend_number, uint16_t width, uint16_t height,
-                                       const uint8_t *_Nonnull y, const uint8_t *_Nonnull u, const uint8_t *_Nonnull v,
-                                       int32_t ystride, int32_t ustride, int32_t vstride, void *_Nonnull user_data)
-{
-    ToxAV *toxav = (ToxAV *)user_data;
-    pthread_mutex_lock(toxav->mutex);
-    toxav_video_receive_frame_cb *callback = toxav->video_receive_frame_callback;
-    void *callback_user_data = toxav->video_receive_frame_user_data;
-    pthread_mutex_unlock(toxav->mutex);
-
-    if (callback != nullptr) {
-        callback(toxav, friend_number, width, height, y, u, v, ystride, ustride, vstride, callback_user_data);
+    if (av->av != nullptr) {
+        pthread_mutex_lock(&av->av->mutex);
+        av->av->has_compat_audio_cb = callback != nullptr;
+        pthread_mutex_unlock(&av->av->mutex);
     }
+    pthread_mutex_unlock(&av->mutex);
 }
 
-void toxav_callback_video_receive_frame(ToxAV *av, toxav_video_receive_frame_cb *callback, void *user_data)
+void toxav_callback_video_receive_frame(ToxAV *av, toxav_video_receive_frame_cb *callback)
 {
-    pthread_mutex_lock(av->mutex);
+    pthread_mutex_lock(&av->mutex);
     av->video_receive_frame_callback = callback;
-    av->video_receive_frame_user_data = user_data;
-    pthread_mutex_unlock(av->mutex);
-    tox_av_callback_video_receive_frame(av->av, callback != nullptr ? legacy_video_receive_frame : nullptr, av);
+    if (av->av != nullptr) {
+        pthread_mutex_lock(&av->av->mutex);
+        av->av->has_compat_video_cb = callback != nullptr;
+        pthread_mutex_unlock(&av->av->mutex);
+    }
+    pthread_mutex_unlock(&av->mutex);
 }
 
-const char *toxav_err_new_to_string(Toxav_Err_New value)
+const char *TOX_STATIC toxav_err_new_to_string(Toxav_Err_New value)
 {
     switch (value) {
         case TOXAV_ERR_NEW_OK:
@@ -691,7 +733,7 @@ const char *toxav_err_new_to_string(Toxav_Err_New value)
     return "<invalid Toxav_Err_New>";
 }
 
-const char *toxav_err_call_to_string(Toxav_Err_Call value)
+const char *TOX_STATIC toxav_err_call_to_string(Toxav_Err_Call value)
 {
     switch (value) {
         case TOXAV_ERR_CALL_OK:
@@ -719,7 +761,7 @@ const char *toxav_err_call_to_string(Toxav_Err_Call value)
     return "<invalid Toxav_Err_Call>";
 }
 
-const char *toxav_err_answer_to_string(Toxav_Err_Answer value)
+const char *TOX_STATIC toxav_err_answer_to_string(Toxav_Err_Answer value)
 {
     switch (value) {
         case TOXAV_ERR_ANSWER_OK:
@@ -744,7 +786,7 @@ const char *toxav_err_answer_to_string(Toxav_Err_Answer value)
     return "<invalid Toxav_Err_Answer>";
 }
 
-const char *toxav_call_control_to_string(Toxav_Call_Control value)
+const char *TOX_STATIC toxav_call_control_to_string(Toxav_Call_Control value)
 {
     switch (value) {
         case TOXAV_CALL_CONTROL_RESUME:
@@ -772,7 +814,7 @@ const char *toxav_call_control_to_string(Toxav_Call_Control value)
     return "<invalid Toxav_Call_Control>";
 }
 
-const char *toxav_err_call_control_to_string(Toxav_Err_Call_Control value)
+const char *TOX_STATIC toxav_err_call_control_to_string(Toxav_Err_Call_Control value)
 {
     switch (value) {
         case TOXAV_ERR_CALL_CONTROL_OK:
@@ -794,7 +836,7 @@ const char *toxav_err_call_control_to_string(Toxav_Err_Call_Control value)
     return "<invalid Toxav_Err_Call_Control>";
 }
 
-const char *toxav_err_bit_rate_set_to_string(Toxav_Err_Bit_Rate_Set value)
+const char *TOX_STATIC toxav_err_bit_rate_set_to_string(Toxav_Err_Bit_Rate_Set value)
 {
     switch (value) {
         case TOXAV_ERR_BIT_RATE_SET_OK:
@@ -816,7 +858,7 @@ const char *toxav_err_bit_rate_set_to_string(Toxav_Err_Bit_Rate_Set value)
     return "<invalid Toxav_Err_Bit_Rate_Set>";
 }
 
-const char *toxav_err_send_frame_to_string(Toxav_Err_Send_Frame value)
+const char *TOX_STATIC toxav_err_send_frame_to_string(Toxav_Err_Send_Frame value)
 {
     switch (value) {
         case TOXAV_ERR_SEND_FRAME_OK:

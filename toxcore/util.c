@@ -24,7 +24,7 @@ bool is_power_of_2(uint64_t x)
     return x != 0 && (x & (~x + 1)) == x;
 }
 
-uint16_t data_checksum(const uint8_t *data, uint32_t length)
+uint16_t data_checksum(const uint8_t *TOX_COUNTED_BY(length) data, uint32_t length)
 {
     uint8_t checksum[2] = {0};
     uint16_t check;
@@ -61,18 +61,18 @@ int create_recursive_mutex(pthread_mutex_t *mutex)
     return 0;
 }
 
-bool memeq(const uint8_t *a, size_t a_size, const uint8_t *b, size_t b_size)
+bool memeq(const uint8_t *TOX_COUNTED_BY(a_size) a, size_t a_size, const uint8_t *TOX_COUNTED_BY(b_size) b, size_t b_size)
 {
     return a_size == b_size && memcmp(a, b, a_size) == 0;
 }
 
-uint8_t *memdup(const Memory *mem, const uint8_t *data, size_t data_size)
+uint8_t *TOX_OWNED _Nullable TOX_COUNTED_BY_OR_NULL(data_size) memdup(const Memory *mem, const uint8_t *TOX_COUNTED_BY_OR_NULL(data_size) data, size_t data_size)
 {
-    if (data == nullptr || data_size == 0) {
+    if (data == nullptr || data_size == 0 || data_size > UINT32_MAX) {
         return nullptr;
     }
 
-    uint8_t *copy = (uint8_t *)mem_balloc(mem, data_size);
+    uint8_t *copy = (uint8_t *)mem_balloc(mem, (uint32_t)data_size);
 
     if (copy != nullptr) {
         memcpy(copy, data, data_size);
@@ -81,7 +81,7 @@ uint8_t *memdup(const Memory *mem, const uint8_t *data, size_t data_size)
     return copy;
 }
 
-void memzero(uint8_t *data, size_t data_size)
+void memzero(uint8_t *TOX_COUNTED_BY_OR_NULL(data_size) data, size_t data_size)
 {
     if (data == nullptr || data_size == 0) {
         return;
@@ -151,7 +151,7 @@ int cmp_uint(uint64_t a, uint64_t b)
     return (a > b ? 1 : 0) - (a < b ? 1 : 0);
 }
 
-uint32_t jenkins_one_at_a_time_hash(const uint8_t *key, size_t len)
+uint32_t jenkins_one_at_a_time_hash(const uint8_t *TOX_COUNTED_BY(len) key, size_t len)
 {
     uint32_t hash = 0;
 
@@ -167,7 +167,7 @@ uint32_t jenkins_one_at_a_time_hash(const uint8_t *key, size_t len)
     return hash;
 }
 
-void bytes_to_string(const uint8_t *bytes, size_t bytes_length, char *str, size_t str_length)
+void bytes_to_string(const uint8_t *TOX_COUNTED_BY(bytes_length) bytes, size_t bytes_length, char *TOX_COUNTED_BY(str_length) str, size_t str_length)
 {
     if (str_length == 0) {
         return;

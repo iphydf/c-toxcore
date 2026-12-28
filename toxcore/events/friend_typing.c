@@ -5,6 +5,7 @@
 #include "events_alloc.h"
 
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../attributes.h"
@@ -12,6 +13,7 @@
 #include "../bin_unpack.h"
 #include "../ccompat.h"
 #include "../mem.h"
+#include "../os_memory.h"
 #include "../tox.h"
 #include "../tox_event.h"
 #include "../tox_event_struct.h"
@@ -66,11 +68,9 @@ bool tox_event_friend_typing_get_typing(const Tox_Event_Friend_Typing *friend_ty
 
 static void tox_event_friend_typing_construct(Tox_Event_Friend_Typing *_Nonnull friend_typing)
 {
-    *friend_typing = (Tox_Event_Friend_Typing) {
-        0
-    };
+    (void)friend_typing;
 }
-static void tox_event_friend_typing_destruct(Tox_Event_Friend_Typing *_Nonnull friend_typing, const Memory *_Nonnull mem)
+static void tox_event_friend_typing_destruct(Tox_Event_Friend_Typing *TOX_EMPTIES _Nonnull friend_typing, const Memory *_Nonnull mem)
 {
     return;
 }
@@ -107,10 +107,10 @@ const Tox_Event_Friend_Typing *tox_event_get_friend_typing(const Tox_Event *even
     return event->type == TOX_EVENT_TYPE_FRIEND_TYPING ? event->data.friend_typing : nullptr;
 }
 
-Tox_Event_Friend_Typing *tox_event_friend_typing_new(const Memory *mem)
+Tox_Event_Friend_Typing *TOX_OWNED _Nullable tox_event_friend_typing_new(const Memory *mem)
 {
     Tox_Event_Friend_Typing *const friend_typing =
-        (Tox_Event_Friend_Typing *)mem_alloc(mem, sizeof(Tox_Event_Friend_Typing));
+        (Tox_Event_Friend_Typing *)calloc(1, sizeof(Tox_Event_Friend_Typing));
 
     if (friend_typing == nullptr) {
         return nullptr;
@@ -120,48 +120,46 @@ Tox_Event_Friend_Typing *tox_event_friend_typing_new(const Memory *mem)
     return friend_typing;
 }
 
-void tox_event_friend_typing_free(Tox_Event_Friend_Typing *friend_typing, const Memory *mem)
+void tox_event_friend_typing_free(Tox_Event_Friend_Typing *TOX_OWNED _Nullable friend_typing, const Memory *mem)
 {
+    (void)mem;
     if (friend_typing != nullptr) {
         tox_event_friend_typing_destruct(friend_typing, mem);
+        free(friend_typing);
     }
-    mem_delete(mem, friend_typing);
 }
 
-static void tox_events_add_friend_typing(Tox_Events_State *_Nonnull state, Tox_Event_Friend_Typing *_Nonnull friend_typing)
+static void tox_events_add_friend_typing(Tox_Events_State *_Nonnull state, Tox_Event_Friend_Typing *TOX_OWNED _Nonnull friend_typing)
 {
+    const Memory *mem = os_memory();
     if (state->events == nullptr) {
-        tox_event_friend_typing_free(friend_typing, state->mem);
+        tox_event_friend_typing_free(friend_typing, mem);
         return;
     }
 
-    Tox_Event event;
+    Tox_Event event = {0};
     event.type = TOX_EVENT_TYPE_FRIEND_TYPING;
     event.data.friend_typing = friend_typing;
 
     if (!tox_events_add(state->events, &event)) {
-        tox_event_friend_typing_free(friend_typing, state->mem);
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
     }
 }
 
-bool tox_event_friend_typing_unpack(
-    Tox_Event_Friend_Typing **event, Bin_Unpack *bu, const Memory *mem)
+Tox_Event_Friend_Typing *TOX_OWNED _Nullable tox_event_friend_typing_unpack(Bin_Unpack *bu, const Memory *mem)
 {
-    assert(event != nullptr);
-    Tox_Event_Friend_Typing *const unpacked = tox_event_friend_typing_new(mem);
+    Tox_Event_Friend_Typing *TOX_SINGLE const unpacked = tox_event_friend_typing_new(mem);
 
     if (unpacked == nullptr) {
-        return false;
+        return nullptr;
     }
 
     if (!tox_event_friend_typing_unpack_into(unpacked, bu)) {
         tox_event_friend_typing_free(unpacked, mem);
-        return false;
+        return nullptr;
     }
 
-    *event = unpacked;
-    return true;
+    return unpacked;
 }
 
 /*****************************************************
@@ -176,7 +174,7 @@ void tox_events_handle_friend_typing(
     bool typing,
     Tox_Events_State *state)
 {
-    Tox_Event_Friend_Typing *friend_typing = tox_event_friend_typing_new(state->mem);
+    Tox_Event_Friend_Typing *TOX_SINGLE friend_typing = tox_event_friend_typing_new(os_memory());
 
     if (friend_typing == nullptr) {
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;

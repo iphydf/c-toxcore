@@ -3,10 +3,6 @@
  * Copyright © 2013 Tox project.
  */
 
-/**
- * Functions for the core networking.
- */
-
 #include "network.h"
 
 #include <assert.h>
@@ -23,13 +19,11 @@
 #include "net.h"
 #include "net_log.h"
 #include "net_profile.h"
+#include "os_memory.h"
 #include "os_network.h"
 #include "util.h"
 
 static_assert(sizeof(IP4) == SIZE_IP4, "IP4 size must be 4");
-
-// TODO(iphydf): Stop relying on this. We memcpy this struct (and IP4 above)
-// into packets but really should be serialising it properly.
 static_assert(sizeof(IP6) == SIZE_IP6, "IP6 size must be 16");
 
 IP4 get_ip4_broadcast(void)
@@ -59,22 +53,22 @@ bool sock_valid(Socket sock)
 }
 
 int net_send(const Network *ns, const Logger *log,
-             Socket sock, const uint8_t *buf, size_t len, const IP_Port *ip_port)
+             Socket sock, const uint8_t *TOX_COUNTED_BY(len) buf, size_t len, const IP_Port *ip_port)
 {
     const int res = ns_send(ns, sock, buf, len);
-
-    net_log_data(log, "T=>", buf, len, ip_port, res);
+    const uint16_t log_len = len > UINT16_MAX ? UINT16_MAX : (uint16_t)len;
+    net_log_data(log, "T=>", buf, log_len, ip_port, res);
     return res;
 }
 
 int net_recv(const Network *ns, const Logger *log,
-             Socket sock, uint8_t *buf, size_t len, const IP_Port *ip_port)
+             Socket sock, uint8_t *TOX_COUNTED_BY(len) buf, size_t len, const IP_Port *ip_port)
 {
     const int res = ns_recv(ns, sock, buf, len);
 
-    /* Only log the bytes we received. On failure, there's nothing to log. */
-    if (res > 0) {
-        net_log_data(log, "=>T", buf, res, ip_port, res);
+    if (res > 0 && (size_t)res <= len) {
+        const uint16_t log_len = (size_t)res > UINT16_MAX ? UINT16_MAX : (uint16_t)res;
+        net_log_data(log, "=>T", buf, log_len, ip_port, res);
     }
 
     return res;
@@ -90,7 +84,6 @@ Socket net_accept(const Network *ns, Socket sock)
     return ns_accept(ns, sock);
 }
 
-/** Close the socket. */
 void kill_sock(const Network *ns, Socket sock)
 {
     ns_close(ns, sock);
@@ -116,33 +109,18 @@ bool set_socket_dualstack(const Network *ns, Socket sock)
     return net_set_socket_dualstack(ns, sock);
 }
 
-typedef struct Packet_Handler {
-    packet_handler_cb *_Nullable function;
-    void *_Nullable object;
-} Packet_Handler;
-
 struct Networking_Core {
-    const Logger *_Nonnull log;
-    const Memory *_Nonnull mem;
-    Ev *_Nonnull ev;
-    Ev_Watch *_Nullable watch;
-    Packet_Handler packethandlers[256];
-    const Network *_Nonnull ns;
-
-    /* The address of our UDP socket. The type is `IP_TYPE_UNSPEC` if we don't have one. */
+    const Network *TOX_STATIC _Nonnull ns;
+    Ev_Watch_Id watch;
     IP ip;
     uint16_t port;
-    /* Our UDP socket. */
     Socket sock;
-
-    Net_Profile *_Nullable udp_net_profile;
+    Net_Profile *TOX_OWNED _Nullable udp_net_profile;
 };
 
 Destination destination_udp(const IP_Port *ip_port)
 {
-    Destination dest;
-    dest.type = DESTINATION_TYPE_UDP;
-    dest.value.udp = *ip_port;
+    Destination dest = {DESTINATION_TYPE_UDP, {.udp = *ip_port}};
     return dest;
 }
 
@@ -156,19 +134,13 @@ uint16_t net_port(const Networking_Core *net)
     return net->port;
 }
 
-/* Basic network functions:
- */
-
-/** The family number the Network functions take for sockets and name lookups. */
 static int ip_type_to_af(IP_Type type)
 {
     switch (type) {
         case IP_TYPE_UNSPEC:
             return TOX_AF_UNSPEC;
-
         case IP_TYPE_V4:
             return TOX_AF_INET;
-
         case IP_TYPE_V6:
             return TOX_AF_INET6;
     }
@@ -176,128 +148,106 @@ static int ip_type_to_af(IP_Type type)
     return TOX_AF_UNSPEC;
 }
 
-bool net_socket_family_compatible(const Networking_Core *net, const IP_Port *ip_port, bool log_warning)
+bool net_socket_family_compatible(const Networking_Core *net, const Logger *log, const IP_Port *ip_port, bool log_warning)
 {
     if (net->ip.type != IP_TYPE_V4 || ip_port->ip.type == IP_TYPE_V4) {
         return true;
     }
-    Ip_Ntoa ip_str;
+    char ip_str[IP_NTOA_LEN] = {0};
+    net_ip_ntoa(&ip_port->ip, ip_str, nullptr);
     if (log_warning) {
-        LOGGER_WARNING(net->log, "attempted to send message with IP type %u (probably IPv6) on IPv4 socket (%s)",
-                       (unsigned int)ip_port->ip.type, net_ip_ntoa(&ip_port->ip, &ip_str));
+        LOGGER_WARNING(log, "attempted to send message with IP type %u (probably IPv6) on IPv4 socket (%s)",
+                       (unsigned int)ip_port->ip.type, ip_str);
     } else {
-        LOGGER_TRACE(net->log, "attempted to send message with IP type %u (probably IPv6) on IPv4 socket (%s)",
-                     (unsigned int)ip_port->ip.type, net_ip_ntoa(&ip_port->ip, &ip_str));
+        LOGGER_TRACE(log, "attempted to send message with IP type %u (probably IPv6) on IPv4 socket (%s)",
+                     (unsigned int)ip_port->ip.type, ip_str);
     }
     return false;
 }
 
-int net_send_packet(const Networking_Core *net, const IP_Port *ip_port, Net_Packet packet)
+int net_send_packet(Networking_Core *net, const Logger *log, const IP_Port *ip_port, Net_Packet packet)
 {
     IP_Port ipp_copy = *ip_port;
 
     if (ipp_copy.ip.type == IP_TYPE_UNSPEC) {
-        // TODO(iphydf): Make this an error. Currently this fails sometimes when
-        // called from DHT.c:do_ping_and_sendnode_requests.
-        LOGGER_WARNING(net->log, "Failed to send packet because the target address family is unspecified (length %u).",
+        LOGGER_WARNING(log, "Failed to send packet because the target address family is unspecified (length %u).",
                        packet.length);
         return -1;
     }
 
-    if (net->ip.type == IP_TYPE_UNSPEC) { /* Socket not initialized */
-        // TODO(iphydf): Make this an error. Currently, the onion client calls
-        // this via DHT nodes requests.
-        const uint8_t packet_id = packet.length > 0 && packet.data != nullptr ? packet.data[0] : 0;
-        Ip_Ntoa ip_str;
-        LOGGER_WARNING(net->log, "Failed to send packet of type 0x%02x and length %u to %s:%u: UDP is disabled.",
-                       packet_id, packet.length, net_ip_ntoa(&ip_port->ip, &ip_str), net_ntohs(ip_port->port));
+    if (net->ip.type == IP_TYPE_UNSPEC) {
+        const uint8_t packet_id = packet.length > 0 ? packet.data[0] : 0;
+        char ip_str[IP_NTOA_LEN] = {0};
+        net_ip_ntoa(&ip_port->ip, ip_str, nullptr);
+        LOGGER_WARNING(log, "Failed to send packet of type 0x%02x and length %u to %s:%u: UDP is disabled.",
+                       packet_id, packet.length, ip_str, net_ntohs(ip_port->port));
         return -1;
     }
 
-    /* socket TOX_AF_INET, but target IP NOT: can't send */
-    if (!net_socket_family_compatible(net, ip_port, true)) {
-        // TODO(iphydf): Make this an error. Occasionally we try to send to an
-        // all-zero ip_port.
+    if (!net_socket_family_compatible(net, log, ip_port, true)) {
         return -1;
     }
 
     if (ipp_copy.ip.type == IP_TYPE_V4 && net->ip.type == IP_TYPE_V6) {
-        /* must convert to IPV4-in-IPV6 address */
-        IP6 ip6;
-
-        /* there should be a macro for this in a standards compliant
-         * environment, not found */
-        ip6.uint32[0] = 0;
-        ip6.uint32[1] = 0;
-        ip6.uint32[2] = net_htonl(0xFFFF);
-        ip6.uint32[3] = ipp_copy.ip.value.v4.uint32;
+        const uint32_t v4_u32 = ipp_copy.ip.value.v4.uint32;
+        IP6 ip6 = {{0}};
+        ip6_set_u32(&ip6, 0, 0);
+        ip6_set_u32(&ip6, 1, 0);
+        ip6_set_u32(&ip6, 2, net_htonl(0xFFFFU));
+        ip6_set_u32(&ip6, 3, v4_u32);
 
         ipp_copy.ip.type = IP_TYPE_V6;
         ipp_copy.ip.value.v6 = ip6;
     }
 
     const long res = ns_sendto(net->ns, net->sock, packet.data, packet.length, &ipp_copy);
-    net_log_data(net->log, "O=>", packet.data, packet.length, ip_port, res);
+    net_log_data(log, "O=>", packet.data, packet.length, ip_port, res);
 
     assert(res <= INT_MAX);
 
-    if (res > 0 && res == packet.length && packet.data != nullptr) {
+    if (res > 0 && res == packet.length && packet.length > 0) {
         netprof_record_packet(net->udp_net_profile, packet.data[0], packet.length, PACKET_DIRECTION_SEND);
     }
 
     return (int)res;
 }
 
-/**
- * Function to send packet(data) of length length to ip_port.
- *
- * @deprecated Use net_send_packet instead.
- */
-int sendpacket(const Networking_Core *net, const IP_Port *ip_port, const uint8_t *data, uint16_t length)
+int sendpacket(Networking_Core *net, const Logger *log, const IP_Port *ip_port,
+               const uint8_t *TOX_COUNTED_BY(length) data, uint16_t length)
 {
     const Net_Packet packet = {data, length};
-    return net_send_packet(net, ip_port, packet);
+    return net_send_packet(net, log, ip_port, packet);
 }
 
-/** @brief Open a UDP socket and set its options.
- *
- * @return an invalid socket on failure.
- */
 static Socket open_udp_socket(const Network *_Nonnull ns, const Logger *_Nonnull log, IP_Type type)
 {
     const Socket sock = net_socket(ns, type, TOX_SOCK_DGRAM, TOX_PROTO_UDP);
 
-    /* Check for socket error. */
     if (!sock_valid(sock)) {
         const int neterror = net_error();
-        Net_Strerror error_str;
-        LOGGER_ERROR(log, "failed to get a socket?! %d, %s", neterror, net_strerror(neterror, &error_str));
+        char error_str[NET_STRERROR_SIZE] = {0};
+        net_strerror(neterror, error_str);
+        LOGGER_ERROR(log, "failed to get a socket?! %d, %s", neterror, error_str);
         return sock;
     }
 
-    /* Functions to increase the size of the send and receive UDP buffers.
-     */
     if (!net_set_socket_buffer_size(ns, sock, 1024 * 1024 * 2)) {
         LOGGER_WARNING(log, "failed to set socket buffer size");
     }
 
-    /* Enable broadcast on socket */
     if (!net_set_socket_broadcast(ns, sock)) {
         LOGGER_ERROR(log, "failed to set socket broadcast");
     }
 
-    /* Let routers split large packets. Otherwise, they may just drop them. */
     if (!net_set_socket_fragmentation(ns, sock)) {
         LOGGER_WARNING(log, "failed to allow fragmentation");
     }
 
-    /* iOS UDP sockets are weird and apparently can SIGPIPE */
     if (!set_socket_nosigpipe(ns, sock)) {
         kill_sock(ns, sock);
         return net_invalid_socket();
     }
 
-    /* Set socket nonblocking. */
     if (!set_socket_nonblock(ns, sock)) {
         kill_sock(ns, sock);
         return net_invalid_socket();
@@ -314,148 +264,100 @@ static Socket open_udp_socket(const Network *_Nonnull ns, const Logger *_Nonnull
 
         if (!net_join_multicast(ns, sock, type)) {
             const int neterror = net_error();
-            Net_Strerror error_str;
-            LOGGER_INFO(log, "Failed to activate local multicast membership in FF02::1. (%d, %s)", neterror, net_strerror(neterror, &error_str));
+            char error_str[NET_STRERROR_SIZE] = {0};
+            net_strerror(neterror, error_str);
+            LOGGER_INFO(log, "Failed to activate local multicast membership in FF02::1. (%d, %s)", neterror, error_str);
         } else {
             const int neterror = net_error();
-            Net_Strerror error_str;
-            LOGGER_TRACE(log, "Local multicast group joined successfully. (%d, %s)", neterror, net_strerror(neterror, &error_str));
+            char error_str[NET_STRERROR_SIZE] = {0};
+            net_strerror(neterror, error_str);
+            LOGGER_TRACE(log, "Local multicast group joined successfully. (%d, %s)", neterror, error_str);
         }
     }
 
     return sock;
 }
 
-/** @brief Replace a socket that the system took away by a new one on the same port.
- *
- * If this fails, we try again in the next `networking_poll`.
- */
-static void replace_socket(Networking_Core *_Nonnull net)
+static void replace_socket(Networking_Core *_Nonnull net, const Logger *_Nonnull log, Ev *_Nonnull ev)
 {
-    const Socket sock = open_udp_socket(net->ns, net->log, net->ip.type);
+    const Socket sock = open_udp_socket(net->ns, log, net->ip.type);
 
     if (!sock_valid(sock)) {
         return;
     }
 
-    Ev_Watch *const watch = ev_add(net->ev, sock, EV_READ, nullptr, nullptr, 0);
+    const Ev_Watch_Id watch = ev_add(ev, log, sock, EV_READ, EV_TAG_UDP, 0, 0);
 
-    if (watch == nullptr) {
-        LOGGER_ERROR(net->log, "failed to watch the UDP socket");
+    if (watch == EV_WATCH_INVALID) {
+        LOGGER_ERROR(log, "failed to watch the UDP socket");
         kill_sock(net->ns, sock);
         return;
     }
 
-    ev_del(net->ev, net->watch);
+    ev_del(ev, log, net->watch);
     kill_sock(net->ns, net->sock);
     net->watch = watch;
     net->sock = sock;
 
-    IP_Port addr;
+    IP_Port addr = {0};
     addr.ip = net->ip;
     addr.port = net->port;
 
-    // If this fails, the system chooses another port when we send something.
     if (ns_bind(net->ns, sock, &addr) != 0) {
-        LOGGER_WARNING(net->log, "port %u isn't free any more", net_ntohs(net->port));
+        LOGGER_WARNING(log, "port %u isn't free any more", net_ntohs(net->port));
     }
 
-    LOGGER_INFO(net->log, "the system took our UDP socket away, so we opened a new one");
+    LOGGER_INFO(log, "the system took our UDP socket away, so we opened a new one");
 }
 
-/** @brief Function to receive data
- * ip and port of sender is put into ip_port.
- * Packet data is put into data.
- * Packet length is put into length.
- */
-static int receivepacket(Networking_Core *_Nonnull net, IP_Port *_Nonnull ip_port, uint8_t *_Nonnull data, uint32_t *_Nonnull length)
+int networking_recv_packet(Networking_Core *net, const Logger *log, Ev *ev,
+                           IP_Port *source, uint8_t *TOX_COUNTED_BY(max_len) buf, uint16_t max_len)
 {
-    ipport_reset(ip_port);
-    *length = 0;
+    ipport_reset(source);
 
-    const int fail_or_len = ns_recvfrom(net->ns, net->sock, data, MAX_UDP_PACKET_SIZE, ip_port);
+    if (net->ip.type == IP_TYPE_UNSPEC) {
+        return -1;
+    }
+
+    const int fail_or_len = ns_recvfrom(net->ns, net->sock, buf, max_len, source);
 
     if (fail_or_len < 0) {
         const int error = net_error();
 
         if (net_is_socket_lost(error)) {
-            replace_socket(net);
+            replace_socket(net, log, ev);
         } else if (!net_should_ignore_recv_error(error)) {
-            Net_Strerror error_str;
-            LOGGER_ERROR(net->log, "unexpected error reading from socket: %d, %s", error, net_strerror(error, &error_str));
+            char error_str[NET_STRERROR_SIZE] = {0};
+            net_strerror(error, error_str);
+            LOGGER_ERROR(log, "unexpected error reading from socket: %d, %s", error, error_str);
         }
 
-        return -1; /* Nothing received. */
+        return -1;
     }
 
-    *length = (uint32_t)fail_or_len;
-
-    if (ip_port->ip.type == IP_TYPE_V6 && ipv6_ipv4_in_v6(&ip_port->ip.value.v6)) {
-        const uint32_t ip4 = ip_port->ip.value.v6.uint32[3];
-        ip_port->ip.type = IP_TYPE_V4;
-        ip_port->ip.value.v4.uint32 = ip4;
-    }
-
-    net_log_data(net->log, "=>O", data, MAX_UDP_PACKET_SIZE, ip_port, *length);
-
-    return 0;
-}
-
-void networking_registerhandler(Networking_Core *net, uint8_t byte, packet_handler_cb *cb, void *object)
-{
-    net->packethandlers[byte].function = cb;
-    net->packethandlers[byte].object = object;
-}
-
-void networking_poll(Networking_Core *net, void *userdata)
-{
-    if (net->ip.type == IP_TYPE_UNSPEC) {
-        /* Socket not initialized */
-        return;
-    }
-
-    IP_Port ip_port;
-    uint8_t data[MAX_UDP_PACKET_SIZE] = {0};
-    uint32_t length;
-
-    while (receivepacket(net, &ip_port, data, &length) != -1) {
-        if (length < 1) {
-            continue;
+    if (source->ip.type == IP_TYPE_V6) {
+        const IP6 v6 = source->ip.value.v6;
+        if (ipv6_ipv4_in_v6(&v6)) {
+            const uint32_t ip4 = ip6_get_u32(&v6, 3);
+            const IP4 v4 = {ip4};
+            source->ip.type = IP_TYPE_V4;
+            source->ip.value.v4 = v4;
         }
-
-        netprof_record_packet(net->udp_net_profile, data[0], length, PACKET_DIRECTION_RECV);
-
-        const Packet_Handler *const handler = &net->packethandlers[data[0]];
-
-        if (handler->function == nullptr) {
-            // TODO(https://github.com/TokTok/c-toxcore/issues/1115): Make this
-            // a warning or error again.
-            LOGGER_DEBUG(net->log, "[%02u] -- Packet has no handler", data[0]);
-            continue;
-        }
-
-        handler->function(handler->object, &ip_port, data, length, userdata);
     }
+
+    net_log_data(log, "=>O", buf, max_len, source, fail_or_len);
+
+    if (fail_or_len >= 1 && (uint32_t)fail_or_len <= max_len) {
+        netprof_record_packet(net->udp_net_profile, buf[0], (size_t)fail_or_len, PACKET_DIRECTION_RECV);
+    }
+
+    return fail_or_len;
 }
 
-/** @brief Initialize networking.
- * Bind to ip and port.
- * ip must be in network order EX: 127.0.0.1 = (7F000001).
- * port is in host byte order (this means don't worry about it).
- *
- * @return Networking_Core object if no problems
- * @retval NULL if there are problems.
- *
- * If error is non NULL it is set to 0 if no issues, 1 if socket related error, 2 if other.
- */
-Networking_Core *new_networking_ex(
-    const Logger *log, const Memory *mem, const Network *ns, Ev *ev, const IP *ip,
+Networking_Core *TOX_OWNED _Nullable new_networking_ex(
+    const Logger *log, const Memory *mem, const Network *TOX_STATIC ns, Ev *ev, const IP *ip,
     uint16_t port_from, uint16_t port_to, unsigned int *error)
 {
-    /* If both from and to are 0, use default port range
-     * If one is 0 and the other is non-0, use the non-0 value as only port
-     * If from > to, swap
-     */
     if (port_from == 0 && port_to == 0) {
         port_from = TOX_PORTRANGE_FROM;
         port_to = TOX_PORTRANGE_TO;
@@ -473,42 +375,36 @@ Networking_Core *new_networking_ex(
         *error = 2;
     }
 
-    Ip_Ntoa ip_str;
-    LOGGER_DEBUG(log, "Creating networking core for address %s.", net_ip_ntoa(ip, &ip_str));
+    char ip_str[IP_NTOA_LEN] = {0};
+    net_ip_ntoa(ip, ip_str, nullptr);
+    LOGGER_DEBUG(log, "Creating networking core for address %s.", ip_str);
 
-    /* maybe check for invalid IPs like 224+.x.y.z? if there is any IP set ever */
     if (ip->type != IP_TYPE_V4 && ip->type != IP_TYPE_V6) {
         LOGGER_ERROR(log, "invalid IP type: %u", (unsigned int)ip->type);
         return nullptr;
     }
 
-    Networking_Core *temp = (Networking_Core *)mem_alloc(mem, sizeof(Networking_Core));
-
+    Networking_Core *temp = (Networking_Core *)calloc(1, sizeof(Networking_Core));
     if (temp == nullptr) {
         return nullptr;
     }
 
     Net_Profile *np = netprof_new(log, mem);
-
     if (np == nullptr) {
-        mem_delete(mem, temp);
+        free(temp);
         return nullptr;
     }
 
     temp->udp_net_profile = np;
     temp->ns = ns;
-    temp->log = log;
-    temp->mem = mem;
-    temp->ev = ev;
     temp->ip = *ip;
     temp->port = 0;
+    temp->watch = EV_WATCH_INVALID;
 
-    /* Initialize our socket. */
     temp->sock = open_udp_socket(ns, log, ip->type);
-
     if (!sock_valid(temp->sock)) {
-        netprof_kill(mem, temp->udp_net_profile);
-        mem_delete(mem, temp);
+        netprof_kill(mem, TOX_TAKE(temp->udp_net_profile));
+        free(temp);
 
         if (error != nullptr) {
             *error = 1;
@@ -517,60 +413,30 @@ Networking_Core *new_networking_ex(
         return nullptr;
     }
 
-    /* Bind our socket to port PORT and the given IP address (usually 0.0.0.0 or ::) */
-    uint16_t *portptr = nullptr;
-    IP_Port addr;
-    ip_init(&addr.ip, temp->ip.type == IP_TYPE_V6);
-
-    if (temp->ip.type == IP_TYPE_V4 || temp->ip.type == IP_TYPE_V6) {
-        ip_copy(&addr.ip, ip);
-        addr.port = 0;
-        portptr = &addr.port;
-    } else {
-        mem_delete(mem, temp);
-        return nullptr;
-    }
-
-    /* A hanging program or a different user might block the standard port.
-     * As long as it isn't a parameter coming from the commandline,
-     * try a few ports after it, to see if we can find a "free" one.
-     *
-     * If we go on without binding, the first sendto() automatically binds to
-     * a free port chosen by the system (i.e. anything from 1024 to 65535).
-     *
-     * Returning NULL after bind fails has both advantages and disadvantages:
-     * advantage:
-     *   we can rely on getting the port in the range 33445..33450, which
-     *   enables us to tell joe user to open their firewall to a small range
-     *
-     * disadvantage:
-     *   some clients might not test return of tox_new(), blindly assuming that
-     *   it worked ok (which it did previously without a successful bind)
-     */
+    IP_Port addr = {0};
+    ip_copy(&addr.ip, ip);
     uint16_t port_to_try = port_from;
-    *portptr = net_htons(port_to_try);
+    addr.port = net_htons(port_to_try);
 
-    for (uint16_t tries = port_from; tries <= port_to; ++tries) {
+    for (uint32_t tries = port_from; tries <= port_to; ++tries) {
         const int res = ns_bind(ns, temp->sock, &addr);
 
         if (res == 0) {
-            temp->port = *portptr;
+            temp->port = addr.port;
 
-            LOGGER_DEBUG(log, "Bound successfully to %s:%u", net_ip_ntoa(ip, &ip_str),
+            net_ip_ntoa(ip, ip_str, nullptr);
+            LOGGER_DEBUG(log, "Bound successfully to %s:%u", ip_str,
                          net_ntohs(temp->port));
 
-            /* errno isn't reset on success, only set on failure, the failed
-             * binds with parallel clients yield a -EPERM to the outside if
-             * errno isn't cleared here */
             if (tries > 0) {
                 net_clear_error();
             }
 
-            temp->watch = ev_add(ev, temp->sock, EV_READ, nullptr, nullptr, 0);
+            temp->watch = ev_add(ev, log, temp->sock, EV_READ, EV_TAG_UDP, 0, 0);
 
-            if (temp->watch == nullptr) {
+            if (temp->watch == EV_WATCH_INVALID) {
                 LOGGER_ERROR(log, "failed to watch the UDP socket");
-                kill_networking(temp);
+                kill_networking(temp, log, ev);
                 return nullptr;
             }
 
@@ -587,14 +453,16 @@ Networking_Core *new_networking_ex(
             port_to_try = port_from;
         }
 
-        *portptr = net_htons(port_to_try);
+        addr.port = net_htons(port_to_try);
     }
 
     const int neterror = net_error();
-    Net_Strerror error_str;
+    char error_str[NET_STRERROR_SIZE] = {0};
+    net_strerror(neterror, error_str);
+    net_ip_ntoa(ip, ip_str, nullptr);
     LOGGER_ERROR(log, "failed to bind socket: %d, %s IP: %s port_from: %u port_to: %u",
-                 neterror, net_strerror(neterror, &error_str), net_ip_ntoa(ip, &ip_str), port_from, port_to);
-    kill_networking(temp);
+                 neterror, error_str, ip_str, port_from, port_to);
+    kill_networking(temp, log, ev);
 
     if (error != nullptr) {
         *error = 1;
@@ -603,43 +471,41 @@ Networking_Core *new_networking_ex(
     return nullptr;
 }
 
-Networking_Core *new_networking_no_udp(const Logger *log, const Memory *mem, const Network *ns, Ev *ev)
+Networking_Core *TOX_OWNED _Nullable new_networking_no_udp(const Logger *log, const Memory *mem, const Network *TOX_STATIC ns)
 {
+    (void)mem;
     LOGGER_DEBUG(log, "Creating networking core with UDP disabled.");
-    /* this is the easiest way to completely disable UDP without changing too much code. */
-    Networking_Core *net = (Networking_Core *)mem_alloc(mem, sizeof(Networking_Core));
+    Networking_Core *net = (Networking_Core *)calloc(1, sizeof(Networking_Core));
 
     if (net == nullptr) {
         return nullptr;
     }
 
     net->ns = ns;
-    net->log = log;
-    net->mem = mem;
-    net->ev = ev;
     net->ip.type = IP_TYPE_UNSPEC;
     net->port = 0;
     net->sock = net_invalid_socket();
+    net->watch = EV_WATCH_INVALID;
     net->udp_net_profile = nullptr;
 
     return net;
 }
 
-/** Function to cleanup networking stuff (doesn't do much right now). */
-void kill_networking(Networking_Core *net)
+void kill_networking(Networking_Core *TOX_OWNED _Nullable net, const Logger *log, Ev *ev)
 {
     if (net == nullptr) {
         return;
     }
 
     if (net->ip.type != IP_TYPE_UNSPEC) {
-        /* Socket is initialized, so we close it. */
-        ev_del(net->ev, net->watch);
+        if (ev != nullptr && net->watch != EV_WATCH_INVALID) {
+            ev_del(ev, log, net->watch);
+        }
         kill_sock(net->ns, net->sock);
     }
 
-    netprof_kill(net->mem, net->udp_net_profile);
-    mem_delete(net->mem, net);
+    netprof_kill(os_memory(), TOX_TAKE(net->udp_net_profile));
+    free(net);
 }
 
 bool ip_equal(const IP *a, const IP *b)
@@ -653,18 +519,23 @@ bool ip_equal(const IP *a, const IP *b)
     }
 
     if (a->type == IP_TYPE_V6 && b->type == IP_TYPE_V6) {
-        return a->value.v6.uint64[0] == b->value.v6.uint64[0] &&
-               a->value.v6.uint64[1] == b->value.v6.uint64[1];
+        const IP6 av6 = a->value.v6;
+        const IP6 bv6 = b->value.v6;
+        return ip6_get_u64(&av6, 0) == ip6_get_u64(&bv6, 0) &&
+               ip6_get_u64(&av6, 1) == ip6_get_u64(&bv6, 1);
     }
 
-    /* different family: check on the IPv6 one if it is the IPv4 one embedded */
     if (a->type == IP_TYPE_V4 && b->type == IP_TYPE_V6) {
-        if (ipv6_ipv4_in_v6(&b->value.v6)) {
-            return a->value.v4.uint32 == b->value.v6.uint32[3];
+        const uint32_t av4 = a->value.v4.uint32;
+        const IP6 bv6 = b->value.v6;
+        if (ipv6_ipv4_in_v6(&bv6)) {
+            return av4 == ip6_get_u32(&bv6, 3);
         }
     } else if (a->type == IP_TYPE_V6 && b->type == IP_TYPE_V4) {
-        if (ipv6_ipv4_in_v6(&a->value.v6)) {
-            return a->value.v6.uint32[3] == b->value.v4.uint32;
+        const IP6 av6 = a->value.v6;
+        const uint32_t bv4 = b->value.v4.uint32;
+        if (ipv6_ipv4_in_v6(&av6)) {
+            return ip6_get_u32(&av6, 3) == bv4;
         }
     }
 
@@ -691,11 +562,11 @@ static int ip4_cmp(const IP4 *_Nonnull a, const IP4 *_Nonnull b)
 
 static int ip6_cmp(const IP6 *_Nonnull a, const IP6 *_Nonnull b)
 {
-    const int res = cmp_uint(a->uint64[0], b->uint64[0]);
+    const int res = cmp_uint(ip6_get_u64(a, 0), ip6_get_u64(b, 0));
     if (res != 0) {
         return res;
     }
-    return cmp_uint(a->uint64[1], b->uint64[1]);
+    return cmp_uint(ip6_get_u64(a, 1), ip6_get_u64(b, 1));
 }
 
 static int ip_cmp(const IP *_Nonnull a, const IP *_Nonnull b)
@@ -713,66 +584,60 @@ static int ip_cmp(const IP *_Nonnull a, const IP *_Nonnull b)
     return 0;
 }
 
-int ipport_cmp_handler(const void *a, const void *b, size_t size)
+int ipport_cmp_handler(const uint8_t *TOX_COUNTED_BY(size) a, const uint8_t *TOX_COUNTED_BY(size) b, size_t size)
 {
-    const IP_Port *ipp_a = (const IP_Port *)a;
-    const IP_Port *ipp_b = (const IP_Port *)b;
-
     if (size != sizeof(IP_Port)) {
         logger_abort();
     }
 
-    const int ip_res = ip_cmp(&ipp_a->ip, &ipp_b->ip);
+    IP_Port ipp_a = {0};
+    IP_Port ipp_b = {0};
+    memcpy(&ipp_a, a, sizeof(IP_Port));
+    memcpy(&ipp_b, b, sizeof(IP_Port));
+
+    const int ip_res = ip_cmp(&ipp_a.ip, &ipp_b.ip);
     if (ip_res != 0) {
         return ip_res;
     }
 
-    return cmp_uint(ipp_a->port, ipp_b->port);
+    return cmp_uint(ipp_a.port, ipp_b.port);
 }
 
-/** nulls out ip */
 void ip_reset(IP *ip)
 {
     if (ip == nullptr) {
         return;
     }
 
-    IP empty;
-    empty.type = IP_TYPE_UNSPEC;
-    memset(&empty.value, 0, sizeof(empty.value));
-
+    IP empty = {0};
     *ip = empty;
 }
 
-/** nulls out ip_port */
 void ipport_reset(IP_Port *ipport)
 {
     if (ipport == nullptr) {
         return;
     }
 
-    // Leave padding bytes as uninitialized data. This should not matter, because we
-    // then set all the actual fields to 0.
-    IP_Port empty;
-    empty.ip.type = IP_TYPE_UNSPEC;
-    memset(&empty.ip.value, 0, sizeof(empty.ip.value));
-    empty.port = 0;
-
+    IP_Port empty = {0};
     *ipport = empty;
 }
 
-/** nulls out ip, sets family according to flag */
 void ip_init(IP *ip, bool ipv6enabled)
 {
     if (ip == nullptr) {
         return;
     }
 
-    ip_reset(ip);
-    ip->type = ipv6enabled ? IP_TYPE_V6 : IP_TYPE_V4;
+    if (ipv6enabled) {
+        IP v6 = {IP_TYPE_V6, {.v6 = {{0}}}};
+        *ip = v6;
+    } else {
+        IP v4 = {IP_TYPE_V4, {.v4 = {0}}};
+        *ip = v4;
+    }
 }
 
-/** checks if ip is valid */
 bool ip_isset(const IP *ip)
 {
     if (ip == nullptr) {
@@ -782,7 +647,6 @@ bool ip_isset(const IP *ip)
     return ip->type != IP_TYPE_UNSPEC;
 }
 
-/** checks if ip is valid */
 bool ipport_isset(const IP_Port *ipport)
 {
     if (ipport == nullptr) {
@@ -796,7 +660,6 @@ bool ipport_isset(const IP_Port *ipport)
     return ip_isset(&ipport->ip);
 }
 
-/** copies an ip structure (careful about direction) */
 void ip_copy(IP *target, const IP *source)
 {
     if (source == nullptr || target == nullptr) {
@@ -806,33 +669,21 @@ void ip_copy(IP *target, const IP *source)
     *target = *source;
 }
 
-/** copies an ip_port structure (careful about direction) */
 void ipport_copy(IP_Port *target, const IP_Port *source)
 {
     if (source == nullptr || target == nullptr) {
         return;
     }
 
-    // Write to a temporary object first, so that padding bytes are
-    // uninitialised and msan can catch mistakes in downstream code.
-    IP_Port tmp;
-    tmp.ip.type = source->ip.type;
-    tmp.ip.value = source->ip.value;
-    tmp.port = source->port;
-
-    *target = tmp;
+    *target = *source;
 }
 
-/** @brief Packs an IP structure.
- *
- * This function is an implementation detail of @ref bin_pack_node_address.
- *
- * @retval true on success.
- */
 static bool bin_pack_ip(Bin_Pack *_Nonnull bp, const IP *_Nonnull ip)
 {
     if (ip->type == IP_TYPE_V4) {
-        return bin_pack_bin_b(bp, ip->value.v4.uint8, SIZE_IP4);
+        uint8_t bytes[SIZE_IP4] = {0};
+        ip4_to_bytes(ip->value.v4, bytes);
+        return bin_pack_bin_b(bp, bytes, SIZE_IP4);
     }
 
     if (ip->type == IP_TYPE_V6) {
@@ -845,18 +696,16 @@ static bool bin_pack_ip(Bin_Pack *_Nonnull bp, const IP *_Nonnull ip)
 bool bin_pack_node_address(Bin_Pack *bp, const Logger *logger, Transport transport, const IP_Port *ip_port)
 {
     const bool tcp = transport == TRANSPORT_TCP;
-    uint8_t family;
+    uint8_t family = 0;
 
     if (ip_port->ip.type == IP_TYPE_V4) {
-        // TODO(irungentoo): use functions to convert endianness
         family = tcp ? TOX_TCP_INET : TOX_AF_INET;
     } else if (ip_port->ip.type == IP_TYPE_V6) {
         family = tcp ? TOX_TCP_INET6 : TOX_AF_INET6;
     } else {
-        Ip_Ntoa ip_str;
-        // TODO(iphydf): Find out why we're trying to pack invalid IPs, stop
-        // doing that, and turn this into an error.
-        LOGGER_DEBUG(logger, "cannot pack invalid IP: %s", net_ip_ntoa(&ip_port->ip, &ip_str));
+        char ip_str[IP_NTOA_LEN] = {0};
+        net_ip_ntoa(&ip_port->ip, ip_str, nullptr);
+        LOGGER_DEBUG(logger, "cannot pack invalid IP: %s", ip_str);
         return false;
     }
 
@@ -865,31 +714,26 @@ bool bin_pack_node_address(Bin_Pack *bp, const Logger *logger, Transport transpo
            && bin_pack_u16_b(bp, net_ntohs(ip_port->port));
 }
 
-/** @brief Packs an IP_Port structure.
- *
- * @retval true on success.
- */
 bool bin_pack_ip_port(Bin_Pack *bp, const Logger *logger, const IP_Port *ip_port)
 {
     return bin_pack_node_address(bp, logger, TRANSPORT_UDP, ip_port);
 }
 
-static bool bin_pack_ip_port_handler(const void *_Nonnull obj, const Logger *_Nonnull logger, Bin_Pack *_Nonnull bp)
+int pack_ip_port(const Logger *logger, uint8_t *TOX_COUNTED_BY(length) data, uint16_t length, const IP_Port *ip_port)
 {
-    const IP_Port *ip_port = (const IP_Port *)obj;
-    return bin_pack_ip_port(bp, logger, ip_port);
-}
-
-int pack_ip_port(const Logger *logger, uint8_t *data, uint16_t length, const IP_Port *ip_port)
-{
-    const uint32_t size = bin_pack_obj_size(bin_pack_ip_port_handler, ip_port, logger);
+    Bin_Pack sz = bin_pack_new_buf(nullptr, 0);
+    if (!bin_pack_ip_port(&sz, logger, ip_port)) {
+        return -1;
+    }
+    const uint32_t size = bin_pack_pos(&sz);
 
     if (size > length) {
         LOGGER_ERROR(logger, "not enough space for packed IP: %u but need %u", length, size);
         return -1;
     }
 
-    if (!bin_pack_obj(bin_pack_ip_port_handler, ip_port, logger, data, length)) {
+    Bin_Pack bp = bin_pack_new_buf(data, length);
+    if (!bin_pack_ip_port(&bp, logger, ip_port)) {
         return -1;
     }
 
@@ -897,14 +741,14 @@ int pack_ip_port(const Logger *logger, uint8_t *data, uint16_t length, const IP_
     return (int)size;
 }
 
-int unpack_node_address(Transport *transport, IP_Port *ip_port, const uint8_t *data, uint16_t length, bool tcp_enabled)
+int unpack_node_address(Transport *transport, IP_Port *ip_port, const uint8_t *TOX_COUNTED_BY(length) data, uint16_t length, bool tcp_enabled)
 {
-    if (data == nullptr || length == 0 || ip_port == nullptr) {
+    if (length == 0) {
         return -1;
     }
 
-    IP_Type type;
-    Transport node_transport;
+    IP_Type type = IP_TYPE_UNSPEC;
+    Transport node_transport = TRANSPORT_UDP;
 
     if (data[0] == TOX_AF_INET) {
         type = IP_TYPE_V4;
@@ -913,7 +757,6 @@ int unpack_node_address(Transport *transport, IP_Port *ip_port, const uint8_t *d
         if (!tcp_enabled) {
             return -1;
         }
-
         type = IP_TYPE_V4;
         node_transport = TRANSPORT_TCP;
     } else if (data[0] == TOX_AF_INET6) {
@@ -923,7 +766,6 @@ int unpack_node_address(Transport *transport, IP_Port *ip_port, const uint8_t *d
         if (!tcp_enabled) {
             return -1;
         }
-
         type = IP_TYPE_V6;
         node_transport = TRANSPORT_TCP;
     } else {
@@ -933,65 +775,74 @@ int unpack_node_address(Transport *transport, IP_Port *ip_port, const uint8_t *d
     ipport_reset(ip_port);
 
     if (type == IP_TYPE_V4) {
-        const uint32_t size = 1 + SIZE_IP4 + sizeof(uint16_t);
-
+        const uint32_t size = 1U + SIZE_IP4 + sizeof(uint16_t);
         if (size > length) {
             return -1;
         }
 
+        const IP4 v4 = ip4_from_bytes(data + 1);
         ip_port->ip.type = IP_TYPE_V4;
-        memcpy(ip_port->ip.value.v4.uint8, data + 1, SIZE_IP4);
+        ip_port->ip.value.v4 = v4;
         memcpy(&ip_port->port, data + 1 + SIZE_IP4, sizeof(uint16_t));
         *transport = node_transport;
-        return size;
+        return (int)size;
     } else {
-        const uint32_t size = 1 + SIZE_IP6 + sizeof(uint16_t);
-
+        const uint32_t size = 1U + SIZE_IP6 + sizeof(uint16_t);
         if (size > length) {
             return -1;
         }
 
+        IP6 v6 = {{0}};
+        memcpy(v6.uint8, data + 1, SIZE_IP6);
         ip_port->ip.type = IP_TYPE_V6;
-        memcpy(ip_port->ip.value.v6.uint8, data + 1, SIZE_IP6);
+        ip_port->ip.value.v6 = v6;
         memcpy(&ip_port->port, data + 1 + SIZE_IP6, sizeof(uint16_t));
         *transport = node_transport;
-        return size;
+        return (int)size;
     }
 }
 
-int unpack_ip_port(IP_Port *ip_port, const uint8_t *data, uint16_t length)
+int unpack_ip_port(IP_Port *ip_port, const uint8_t *TOX_COUNTED_BY(length) data, uint16_t length)
 {
-    Transport transport;
+    Transport transport = TRANSPORT_UDP;
     return unpack_node_address(&transport, ip_port, data, length, false);
 }
 
-const char *net_ip_ntoa(const IP *ip, Ip_Ntoa *ip_str)
+static uint16_t bounded_cstr_len(const char *_Nonnull TOX_COUNTED_BY(cap) buf, size_t cap)
 {
-    assert(ip_str != nullptr);
-
-    ip_str->ip_is_valid = false;
-
-    if (ip == nullptr) {
-        snprintf(ip_str->buf, sizeof(ip_str->buf), "(IP invalid: NULL)");
-        ip_str->length = (uint16_t)strlen(ip_str->buf);
-        return ip_str->buf;
+    size_t i = 0;
+    while (i < cap && buf[i] != '\0') {
+        ++i;
     }
-
-    if (!ip_parse_addr(ip, ip_str->buf, sizeof(ip_str->buf))) {
-        snprintf(ip_str->buf, sizeof(ip_str->buf), "(IP invalid, type %u)", (unsigned int)ip->type);
-        ip_str->length = (uint16_t)strlen(ip_str->buf);
-        return ip_str->buf;
-    }
-
-    /* brute force protection against lacking termination */
-    ip_str->buf[sizeof(ip_str->buf) - 1] = '\0';
-    ip_str->length = (uint16_t)strlen(ip_str->buf);
-    ip_str->ip_is_valid = true;
-
-    return ip_str->buf;
+    return (uint16_t)i;
 }
 
-bool ip_parse_addr(const IP *ip, char *address, size_t length)
+uint16_t net_ip_ntoa(const IP *ip, char buf[IP_NTOA_LEN], bool *ip_is_valid)
+{
+    if (ip_is_valid != nullptr) {
+        *ip_is_valid = false;
+    }
+
+    if (ip == nullptr) {
+        snprintf(buf, IP_NTOA_LEN, "(IP invalid: NULL)");
+        buf[IP_NTOA_LEN - 1] = '\0';
+        return bounded_cstr_len(buf, IP_NTOA_LEN);
+    }
+
+    if (!ip_parse_addr(ip, buf, IP_NTOA_LEN)) {
+        snprintf(buf, IP_NTOA_LEN, "(IP invalid, type %u)", (unsigned int)ip->type);
+        buf[IP_NTOA_LEN - 1] = '\0';
+        return bounded_cstr_len(buf, IP_NTOA_LEN);
+    }
+
+    buf[IP_NTOA_LEN - 1] = '\0';
+    if (ip_is_valid != nullptr) {
+        *ip_is_valid = true;
+    }
+    return bounded_cstr_len(buf, IP_NTOA_LEN);
+}
+
+bool ip_parse_addr(const IP *ip, char *TOX_COUNTED_BY_OR_NULL(length) address, size_t length)
 {
     if (address == nullptr || ip == nullptr) {
         return false;
@@ -1014,7 +865,7 @@ bool addr_parse_ip(const char *address, IP *to)
         return false;
     }
 
-    IP4 ip4;
+    IP4 ip4 = {0};
 
     if (net_inet_pton4(address, &ip4) == 1) {
         to->type = IP_TYPE_V4;
@@ -1022,7 +873,7 @@ bool addr_parse_ip(const char *address, IP *to)
         return true;
     }
 
-    IP6 ip6;
+    IP6 ip6 = {{0}};
 
     if (net_inet_pton6(address, &ip6) == 1) {
         to->type = IP_TYPE_V6;
@@ -1033,73 +884,52 @@ bool addr_parse_ip(const char *address, IP *to)
     return false;
 }
 
-/** addr_resolve return values */
 #define TOX_ADDR_RESOLVE_INET  1
 #define TOX_ADDR_RESOLVE_INET6 2
 
-/**
- * Uses getaddrinfo to resolve an address into an IP address.
- *
- * Uses the first IPv4/IPv6 addresses returned by getaddrinfo.
- *
- * @param address a hostname (or something parseable to an IP address)
- * @param to to.type MUST be initialized, either set to a specific IP version
- *   (IP_TYPE_V4/IP_TYPE_V6) or to IP_TYPE_UNSPEC, if both IP versions are
- *   acceptable
- * @param extra can be NULL and is only set in special circumstances, see returns
- *
- * Returns in `*to` a valid IPAny (v4/v6),
- * prefers v6 if `ip.type` was IP_TYPE_UNSPEC and both available
- * Returns in `*extra` an IPv4 address, if the type was IP_TYPE_UNSPEC and `*to` is IP_TYPE_V6
- *
- * @return false on failure, true on success.
- */
 static bool addr_resolve(const Network *_Nonnull ns, const Memory *_Nonnull mem, const char *_Nonnull address, IP *_Nonnull to, IP *_Nullable extra)
 {
+    (void)mem;
 #ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
     if ((true)) {
         return false;
     }
 #endif /* FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION */
 
-    if (address == nullptr || to == nullptr) {
-        return false;
-    }
-
     const IP_Type type = to->type;
 
-    IP_Port *addrs = nullptr;
-    const int rc = ns_getaddrinfo(ns, mem, address, ip_type_to_af(type), 0, &addrs);
+    IP_Port addrs[NET_MAX_ADDRINFO_RESULTS] = {0};
+    const int rc = ns_getaddrinfo(ns, address, ip_type_to_af(type), 0, addrs, NET_MAX_ADDRINFO_RESULTS);
 
-    // Lookup failed / empty.
-    if (rc <= 0 || addrs == nullptr) {
+    if (rc <= 0) {
         return false;
     }
 
-    IP ip4;
-    ip_init(&ip4, false); // ipv6enabled = false
-    IP ip6;
-    ip_init(&ip6, true); // ipv6enabled = true
+    IP ip4 = {0};
+    ip_init(&ip4, false);
+    IP ip6 = {0};
+    ip_init(&ip6, true);
 
     int result = 0;
     bool done = false;
 
-    for (int i = 0; i < rc && !done; ++i) {
+    const uint32_t count = (uint32_t)rc < NET_MAX_ADDRINFO_RESULTS ? (uint32_t)rc : NET_MAX_ADDRINFO_RESULTS;
+    for (uint32_t i = 0; i < count && !done; ++i) {
         if (addrs[i].ip.type == IP_TYPE_V4) {
-            if (type == IP_TYPE_V4) { /* AF_INET requested, done */
+            if (type == IP_TYPE_V4) {
                 ip_copy(to, &addrs[i].ip);
                 result = TOX_ADDR_RESOLVE_INET;
                 done = true;
-            } else if ((result & TOX_ADDR_RESOLVE_INET) == 0) { /* AF_UNSPEC requested, store away */
+            } else if ((result & TOX_ADDR_RESOLVE_INET) == 0) {
                 ip_copy(&ip4, &addrs[i].ip);
                 result |= TOX_ADDR_RESOLVE_INET;
             }
         } else if (addrs[i].ip.type == IP_TYPE_V6) {
-            if (type == IP_TYPE_V6) { /* AF_INET6 requested, done */
+            if (type == IP_TYPE_V6) {
                 ip_copy(to, &addrs[i].ip);
                 result = TOX_ADDR_RESOLVE_INET6;
                 done = true;
-            } else if ((result & TOX_ADDR_RESOLVE_INET6) == 0) { /* AF_UNSPEC requested, store away */
+            } else if ((result & TOX_ADDR_RESOLVE_INET6) == 0) {
                 ip_copy(&ip6, &addrs[i].ip);
                 result |= TOX_ADDR_RESOLVE_INET6;
             }
@@ -1110,7 +940,7 @@ static bool addr_resolve(const Network *_Nonnull ns, const Memory *_Nonnull mem,
         if ((result & TOX_ADDR_RESOLVE_INET6) != 0) {
             ip_copy(to, &ip6);
 
-            if ((result & TOX_ADDR_RESOLVE_INET) != 0 && (extra != nullptr)) {
+            if ((result & TOX_ADDR_RESOLVE_INET) != 0 && extra != nullptr) {
                 ip_copy(extra, &ip4);
             }
         } else if ((result & TOX_ADDR_RESOLVE_INET) != 0) {
@@ -1120,7 +950,6 @@ static bool addr_resolve(const Network *_Nonnull ns, const Memory *_Nonnull mem,
         }
     }
 
-    ns_freeaddrinfo(ns, mem, addrs);
     return result != 0;
 }
 
@@ -1133,7 +962,7 @@ bool addr_resolve_or_parse_ip(const Network *ns, const Memory *mem, const char *
     return addr_parse_ip(address, to);
 }
 
-const char *net_err_connect_to_string(Net_Err_Connect err)
+const char *TOX_STATIC net_err_connect_to_string(Net_Err_Connect err)
 {
     switch (err) {
         case NET_ERR_CONNECT_OK:
@@ -1149,27 +978,31 @@ const char *net_err_connect_to_string(Net_Err_Connect err)
 
 bool net_connect(const Network *ns, const Memory *mem, const Logger *log, Socket sock, const IP_Port *ip_port, Net_Err_Connect *err)
 {
+    (void)mem;
+    char ip_str[IP_NTOA_LEN] = {0};
+    net_ip_ntoa(&ip_port->ip, ip_str, nullptr);
+    const int sock_fd = net_socket_to_native(sock);
+    const uint16_t port = net_ntohs(ip_port->port);
+
     if (!(ip_port->ip.type == IP_TYPE_V4 || ip_port->ip.type == IP_TYPE_V6)) {
-        Ip_Ntoa ip_str;
         LOGGER_ERROR(log, "cannot connect to %s:%d which is neither IPv4 nor IPv6",
-                     net_ip_ntoa(&ip_port->ip, &ip_str), net_ntohs(ip_port->port));
+                     ip_str, port);
         *err = NET_ERR_CONNECT_INVALID_FAMILY;
         return false;
     }
 
-    Ip_Ntoa ip_str;
     LOGGER_DEBUG(log, "connecting socket %d to %s:%d",
-                 net_socket_to_native(sock), net_ip_ntoa(&ip_port->ip, &ip_str), net_ntohs(ip_port->port));
+                 sock_fd, ip_str, port);
     net_clear_error();
 
     if (ns_connect(ns, sock, ip_port) == -1) {
         const int error = net_error();
 
-        // Non-blocking socket: "Operation in progress" means it's connecting.
         if (!net_should_ignore_connect_error(error)) {
-            Net_Strerror error_str;
+            char error_str[NET_STRERROR_SIZE] = {0};
+            net_strerror(error, error_str);
             LOGGER_WARNING(log, "failed to connect to %s:%d: %d (%s)",
-                           net_ip_ntoa(&ip_port->ip, &ip_str), net_ntohs(ip_port->port), error, net_strerror(error, &error_str));
+                           ip_str, port, error, error_str);
             *err = NET_ERR_CONNECT_FAILED;
             return false;
         }
@@ -1179,25 +1012,20 @@ bool net_connect(const Network *ns, const Memory *mem, const Logger *log, Socket
     return true;
 }
 
-int32_t net_getipport(const Network *ns, const Memory *mem, const char *node, IP_Port **res, int tox_type, bool dns_enabled)
+int32_t net_getipport(const Network *ns, const Memory *mem, const char *node,
+                      IP_Port *TOX_COUNTED_BY(max_addrs) res, uint32_t max_addrs, int tox_type, bool dns_enabled)
 {
+    (void)mem;
     assert(node != nullptr);
 
-    // Try parsing as IP address first.
-    IP_Port parsed = {{IP_TYPE_UNSPEC}};
-    // Initialise to nullptr. In error paths, at least we initialise the out
-    // parameter.
-    *res = nullptr;
+    if (max_addrs == 0) {
+        return -1;
+    }
+
+    IP_Port parsed = {0};
 
     if (addr_parse_ip(node, &parsed.ip)) {
-        IP_Port *tmp = (IP_Port *)mem_alloc(mem, sizeof(IP_Port));
-
-        if (tmp == nullptr) {
-            return -1;
-        }
-
-        tmp[0] = parsed;
-        *res = tmp;
+        res[0] = parsed;
         return 1;
     }
 
@@ -1207,49 +1035,29 @@ int32_t net_getipport(const Network *ns, const Memory *mem, const char *node, IP
 
 #ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
     if ((true)) {
-        IP_Port *ip_port = (IP_Port *)mem_alloc(mem, sizeof(IP_Port));
-        if (ip_port == nullptr) {
-            abort();
-        }
-        ip_port->ip.type = IP_TYPE_V4;
-        ip_port->ip.value.v4.uint32 = net_htonl(0x7F000003); // 127.0.0.3
-
-        *res = ip_port;
+        IP4 v4 = {net_htonl(0x7F000003U)};
+        res[0].ip.type = IP_TYPE_V4;
+        res[0].ip.value.v4 = v4;
+        res[0].port = 0;
         return 1;
     }
 #endif /* FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION */
 
-    int type = tox_type;
-    // ugly
-    if (tox_type == -1) {
-        type = 0;
-    }
+    const int type = tox_type == -1 ? 0 : tox_type;
+    const int rc = ns_getaddrinfo(ns, node, TOX_AF_UNSPEC, type, res, max_addrs);
 
-    // It's not an IP address, so now we try doing a DNS lookup.
-    IP_Port *addrs = nullptr;
-    const int rc = ns_getaddrinfo(ns, mem, node, TOX_AF_UNSPEC, type, &addrs);
-
-    // Lookup failed / empty.
-    if (rc <= 0 || addrs == nullptr) {
+    if (rc <= 0) {
         return -1;
     }
 
-    *res = addrs;
     return rc;
-}
-
-void net_freeipport(const Memory *mem, IP_Port *ip_ports)
-{
-    mem_delete(mem, ip_ports);
 }
 
 bool bind_to_port(const Network *ns, Socket sock, IP_Type type, uint16_t port)
 {
-    IP_Port addr;
+    IP_Port addr = {0};
     ip_init(&addr.ip, type == IP_TYPE_V6);
-
     addr.port = net_htons(port);
-
     return ns_bind(ns, sock, &addr) == 0;
 }
 
@@ -1266,7 +1074,7 @@ uint16_t net_socket_data_recv_buffer(const Network *ns, Socket sock)
 
 bool ipv6_ipv4_in_v6(const IP6 *a)
 {
-    return a->uint64[0] == 0 && a->uint32[2] == net_htonl(0xffff);
+    return ip6_get_u64(a, 0) == 0 && ip6_get_u32(a, 2) == net_htonl(0xffffU);
 }
 
 const Net_Profile *net_get_net_profile(const Networking_Core *net)

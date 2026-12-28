@@ -1745,6 +1745,7 @@ const char *tox_netprof_direction_to_string(Tox_Netprof_Direction value)
 
 //!TOKSTYLE-
 
+#ifndef __SAFE_C__
 /* The 0.2 API, until the clients have moved: see the start of tox.h. */
 void tox_get_savedata(const Tox *_Nonnull tox, uint8_t *_Nullable savedata)
 {
@@ -1851,6 +1852,7 @@ bool tox_conference_get_id(const Tox *_Nonnull tox, Tox_Conference_Number confer
     Tox_Err_Conference_Get_Id error;
     return tox_conference_get_id(tox, conference_number, id, &error);
 }
+#endif /* !__SAFE_C__ */
 
 uint32_t tox_hash_length(void)
 {
@@ -1882,7 +1884,7 @@ Tox_Conference_Number tox_conference_by_uid(const Tox *_Nonnull tox, const Tox_C
     return tox_conference_by_id(tox, uid, error);
 }
 
-const char *_Nonnull tox_err_conference_by_uid_to_string(Tox_Err_Conference_By_Uid value)
+const char *TOX_API_STATIC _Nonnull tox_err_conference_by_uid_to_string(Tox_Err_Conference_By_Uid value)
 {
     return tox_err_conference_by_id_to_string(value);
 }
@@ -1914,12 +1916,12 @@ const char *tox_err_group_reconnect_to_string(Tox_Err_Group_Reconnect value)
     return "<invalid Tox_Err_Group_Reconnect>";
 }
 
-const char *tox_proxy_type_to_string(Tox_Proxy_Type value)
+const char *TOX_OPT_STATIC tox_proxy_type_to_string(Tox_Proxy_Type value)
 {
     return tox_options_proxy_type_to_string(value);
 }
 
-const char *tox_savedata_type_to_string(Tox_Savedata_Type value)
+const char *TOX_OPT_STATIC tox_savedata_type_to_string(Tox_Savedata_Type value)
 {
     return tox_options_savedata_type_to_string(value);
 }

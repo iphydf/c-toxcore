@@ -10,6 +10,7 @@
 
 #include "ev.h"
 #include "events/events_alloc.h"
+#include "logger.h"
 #include "mono_time.h"
 #include "tox.h"
 #include "tox_options.h" // tox_options_log_cb
@@ -19,19 +20,24 @@
 extern "C" {
 #endif
 
+typedef struct Tox_Mutex {
+    pthread_mutex_t lock;
+} Tox_Mutex;
+
 struct Tox {
-    struct Logger *_Nonnull log;
-    struct Messenger *_Nonnull m;
-    Mono_Time *_Nonnull mono_time;
-    const Memory *_Nonnull mem;
-    const Random *_Nonnull rng;
-    const Network *_Nonnull ns;
+    struct Logger *TOX_OWNED _Nullable log;
+    struct Messenger *TOX_OWNED _Nullable m;
+    Mono_Time *TOX_OWNED _Nullable mono_time;
+    const Memory *TOX_STATIC _Nonnull mem;
+    const Random *TOX_STATIC _Nonnull rng;
+    const Network *TOX_STATIC _Nonnull ns;
     /** What it was made with, as tox_get_system gives it. */
     Tox_System sys;
-    pthread_mutex_t *_Nullable mutex;
+    Tox_Mutex *TOX_OWNED _Nullable mutex;
     Tox_Events_State events_state;
 
-    Ev *_Nonnull ev; // _Owned
+    Ev *TOX_OWNED _Nullable ev;
+    int32_t av_id;
 
     tox_options_log_cb *_Nullable log_callback;
     tox_self_connection_status_cb *_Nullable self_connection_status_callback;
@@ -75,8 +81,6 @@ struct Tox {
     tox_group_self_join_cb *_Nullable group_self_join_callback;
     tox_group_join_fail_cb *_Nullable group_join_fail_callback;
     tox_group_moderation_cb *_Nullable group_moderation_callback;
-
-    void *_Nullable toxav_object; // workaround to store a ToxAV object (setter and getter functions are available)
 };
 
 #ifdef __cplusplus

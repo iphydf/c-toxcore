@@ -41,6 +41,12 @@
 #endif /* CLOCK_BOOTTIME */
 #endif /* OS_WIN32 */
 
+#ifndef ESP_PLATFORM
+typedef struct Mono_Time_Lock {
+    pthread_rwlock_t rwlock;
+} Mono_Time_Lock;
+#endif /* ESP_PLATFORM */
+
 /** don't call into system billions of times for no reason */
 struct Mono_Time {
     uint64_t cur_time;
@@ -48,11 +54,12 @@ struct Mono_Time {
 
 #ifndef ESP_PLATFORM
     /** protect @ref cur_time from concurrent access */
-    pthread_rwlock_t *_Nonnull time_update_lock;
+    Mono_Time_Lock *TOX_OWNED _Nullable time_update_lock;
 #endif /* ESP_PLATFORM */
 
     mono_time_current_time_cb *_Nonnull current_time_callback;
-    void *_Nullable user_data;
+    bool use_custom_time;
+    uint64_t custom_time;
 };
 
 static uint64_t timespec_to_u64(struct timespec clock_mono)
@@ -61,7 +68,7 @@ static uint64_t timespec_to_u64(struct timespec clock_mono)
 }
 
 #ifdef OS_WIN32
-static uint64_t current_time_monotonic_default(void *_Nonnull user_data)
+static uint64_t current_time_monotonic_default(void)
 {
     LARGE_INTEGER freq;
     LARGE_INTEGER count;
@@ -81,7 +88,7 @@ static uint64_t current_time_monotonic_default(void *_Nonnull user_data)
     return timespec_to_u64(sp);
 }
 #else
-static uint64_t current_time_monotonic_default(void *_Nonnull user_data)
+static uint64_t current_time_monotonic_default(void)
 {
 #ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
     // The fuzzing harness didn't override the mono time callback.
@@ -97,32 +104,33 @@ static uint64_t current_time_monotonic_default(void *_Nonnull user_data)
 }
 #endif /* !OS_WIN32 */
 
-Mono_Time *mono_time_new(const Memory *mem, mono_time_current_time_cb *current_time_callback, void *user_data)
+Mono_Time *TOX_OWNED _Nullable mono_time_new(const Memory *mem, mono_time_current_time_cb *current_time_callback)
 {
-    Mono_Time *mono_time = (Mono_Time *)mem_alloc(mem, sizeof(Mono_Time));
+    (void)mem;
+    Mono_Time *mono_time = (Mono_Time *)calloc(1, sizeof(Mono_Time));
 
     if (mono_time == nullptr) {
         return nullptr;
     }
 
 #ifndef ESP_PLATFORM
-    pthread_rwlock_t *const rwlock = (pthread_rwlock_t *)mem_alloc(mem, sizeof(pthread_rwlock_t));
+    Mono_Time_Lock *const rwlock = (Mono_Time_Lock *)calloc(1, sizeof(Mono_Time_Lock));
 
     if (rwlock == nullptr) {
-        mem_delete(mem, mono_time);
+        free(mono_time);
         return nullptr;
     }
 
-    if (pthread_rwlock_init(rwlock, nullptr) != 0) {
-        mem_delete(mem, rwlock);
-        mem_delete(mem, mono_time);
+    if (pthread_rwlock_init(&rwlock->rwlock, nullptr) != 0) {
+        free(rwlock);
+        free(mono_time);
         return nullptr;
     }
 
     mono_time->time_update_lock = rwlock;
 #endif /* ESP_PLATFORM */
 
-    mono_time_set_current_time_callback(mono_time, current_time_callback, user_data);
+    mono_time_set_current_time_callback(mono_time, current_time_callback);
 
     mono_time->cur_time = 0;
 #ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
@@ -139,29 +147,37 @@ Mono_Time *mono_time_new(const Memory *mem, mono_time_current_time_cb *current_t
     return mono_time;
 }
 
-void mono_time_free(const Memory *mem, Mono_Time *mono_time)
+void mono_time_free(const Memory *mem, Mono_Time *TOX_OWNED _Nullable mono_time)
 {
+    (void)mem;
     if (mono_time == nullptr) {
         return;
     }
 #ifndef ESP_PLATFORM
-    pthread_rwlock_destroy(mono_time->time_update_lock);
-    mem_delete(mem, mono_time->time_update_lock);
+    Mono_Time_Lock *rwlock = TOX_TAKE(mono_time->time_update_lock);
+    if (rwlock != nullptr) {
+        pthread_rwlock_destroy(&rwlock->rwlock);
+        free(rwlock);
+    }
 #endif /* ESP_PLATFORM */
-    mem_delete(mem, mono_time);
+    free(mono_time);
 }
 
 void mono_time_update(Mono_Time *mono_time)
 {
     const uint64_t cur_time =
-        mono_time->base_time + mono_time->current_time_callback(mono_time->user_data);
+        mono_time->base_time + current_time_monotonic(mono_time);
 
 #ifndef ESP_PLATFORM
-    pthread_rwlock_wrlock(mono_time->time_update_lock);
+    if (mono_time->time_update_lock != nullptr) {
+        pthread_rwlock_wrlock(&mono_time->time_update_lock->rwlock);
+    }
 #endif /* ESP_PLATFORM */
     mono_time->cur_time = cur_time;
 #ifndef ESP_PLATFORM
-    pthread_rwlock_unlock(mono_time->time_update_lock);
+    if (mono_time->time_update_lock != nullptr) {
+        pthread_rwlock_unlock(&mono_time->time_update_lock->rwlock);
+    }
 #endif /* ESP_PLATFORM */
 }
 
@@ -169,11 +185,15 @@ uint64_t mono_time_get_ms(const Mono_Time *mono_time)
 {
 #if !defined(ESP_PLATFORM) && !defined(FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION)
     // Fuzzing is only single thread for now, no locking needed */
-    pthread_rwlock_rdlock(mono_time->time_update_lock);
+    if (mono_time->time_update_lock != nullptr) {
+        pthread_rwlock_rdlock(&mono_time->time_update_lock->rwlock);
+    }
 #endif /* !ESP_PLATFORM */
     const uint64_t cur_time = mono_time->cur_time;
 #if !defined(ESP_PLATFORM) && !defined(FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION)
-    pthread_rwlock_unlock(mono_time->time_update_lock);
+    if (mono_time->time_update_lock != nullptr) {
+        pthread_rwlock_unlock(&mono_time->time_update_lock->rwlock);
+    }
 #endif /* !ESP_PLATFORM */
     return cur_time;
 }
@@ -189,15 +209,20 @@ bool mono_time_is_timeout(const Mono_Time *mono_time, uint64_t timestamp, uint64
 }
 
 void mono_time_set_current_time_callback(Mono_Time *mono_time,
-        mono_time_current_time_cb *current_time_callback, void *user_data)
+        mono_time_current_time_cb *current_time_callback)
 {
+    mono_time->use_custom_time = false;
     if (current_time_callback == nullptr) {
         mono_time->current_time_callback = current_time_monotonic_default;
-        mono_time->user_data = mono_time;
     } else {
         mono_time->current_time_callback = current_time_callback;
-        mono_time->user_data = user_data;
     }
+}
+
+void mono_time_set_custom_time(Mono_Time *mono_time, uint64_t time_ms)
+{
+    mono_time->use_custom_time = true;
+    mono_time->custom_time = time_ms;
 }
 
 /** @brief Return current monotonic time in milliseconds (ms).
@@ -207,5 +232,8 @@ void mono_time_set_current_time_callback(Mono_Time *mono_time,
  */
 uint64_t current_time_monotonic(const Mono_Time *mono_time)
 {
-    return mono_time->current_time_callback(mono_time->user_data);
+    if (mono_time->use_custom_time) {
+        return mono_time->custom_time;
+    }
+    return mono_time->current_time_callback();
 }

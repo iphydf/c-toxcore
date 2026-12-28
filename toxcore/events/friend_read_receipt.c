@@ -5,6 +5,7 @@
 #include "events_alloc.h"
 
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../attributes.h"
@@ -12,6 +13,7 @@
 #include "../bin_unpack.h"
 #include "../ccompat.h"
 #include "../mem.h"
+#include "../os_memory.h"
 #include "../tox.h"
 #include "../tox_event.h"
 #include "../tox_event_struct.h"
@@ -66,11 +68,9 @@ uint32_t tox_event_friend_read_receipt_get_message_id(const Tox_Event_Friend_Rea
 
 static void tox_event_friend_read_receipt_construct(Tox_Event_Friend_Read_Receipt *_Nonnull friend_read_receipt)
 {
-    *friend_read_receipt = (Tox_Event_Friend_Read_Receipt) {
-        0
-    };
+    (void)friend_read_receipt;
 }
-static void tox_event_friend_read_receipt_destruct(Tox_Event_Friend_Read_Receipt *_Nonnull friend_read_receipt, const Memory *_Nonnull mem)
+static void tox_event_friend_read_receipt_destruct(Tox_Event_Friend_Read_Receipt *TOX_EMPTIES _Nonnull friend_read_receipt, const Memory *_Nonnull mem)
 {
     return;
 }
@@ -107,10 +107,10 @@ const Tox_Event_Friend_Read_Receipt *tox_event_get_friend_read_receipt(const Tox
     return event->type == TOX_EVENT_TYPE_FRIEND_READ_RECEIPT ? event->data.friend_read_receipt : nullptr;
 }
 
-Tox_Event_Friend_Read_Receipt *tox_event_friend_read_receipt_new(const Memory *mem)
+Tox_Event_Friend_Read_Receipt *TOX_OWNED _Nullable tox_event_friend_read_receipt_new(const Memory *mem)
 {
     Tox_Event_Friend_Read_Receipt *const friend_read_receipt =
-        (Tox_Event_Friend_Read_Receipt *)mem_alloc(mem, sizeof(Tox_Event_Friend_Read_Receipt));
+        (Tox_Event_Friend_Read_Receipt *)calloc(1, sizeof(Tox_Event_Friend_Read_Receipt));
 
     if (friend_read_receipt == nullptr) {
         return nullptr;
@@ -120,48 +120,46 @@ Tox_Event_Friend_Read_Receipt *tox_event_friend_read_receipt_new(const Memory *m
     return friend_read_receipt;
 }
 
-void tox_event_friend_read_receipt_free(Tox_Event_Friend_Read_Receipt *friend_read_receipt, const Memory *mem)
+void tox_event_friend_read_receipt_free(Tox_Event_Friend_Read_Receipt *TOX_OWNED _Nullable friend_read_receipt, const Memory *mem)
 {
+    (void)mem;
     if (friend_read_receipt != nullptr) {
         tox_event_friend_read_receipt_destruct(friend_read_receipt, mem);
+        free(friend_read_receipt);
     }
-    mem_delete(mem, friend_read_receipt);
 }
 
-static void tox_events_add_friend_read_receipt(Tox_Events_State *_Nonnull state, Tox_Event_Friend_Read_Receipt *_Nonnull friend_read_receipt)
+static void tox_events_add_friend_read_receipt(Tox_Events_State *_Nonnull state, Tox_Event_Friend_Read_Receipt *TOX_OWNED _Nonnull friend_read_receipt)
 {
+    const Memory *mem = os_memory();
     if (state->events == nullptr) {
-        tox_event_friend_read_receipt_free(friend_read_receipt, state->mem);
+        tox_event_friend_read_receipt_free(friend_read_receipt, mem);
         return;
     }
 
-    Tox_Event event;
+    Tox_Event event = {0};
     event.type = TOX_EVENT_TYPE_FRIEND_READ_RECEIPT;
     event.data.friend_read_receipt = friend_read_receipt;
 
     if (!tox_events_add(state->events, &event)) {
-        tox_event_friend_read_receipt_free(friend_read_receipt, state->mem);
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
     }
 }
 
-bool tox_event_friend_read_receipt_unpack(
-    Tox_Event_Friend_Read_Receipt **event, Bin_Unpack *bu, const Memory *mem)
+Tox_Event_Friend_Read_Receipt *TOX_OWNED _Nullable tox_event_friend_read_receipt_unpack(Bin_Unpack *bu, const Memory *mem)
 {
-    assert(event != nullptr);
-    Tox_Event_Friend_Read_Receipt *const unpacked = tox_event_friend_read_receipt_new(mem);
+    Tox_Event_Friend_Read_Receipt *TOX_SINGLE const unpacked = tox_event_friend_read_receipt_new(mem);
 
     if (unpacked == nullptr) {
-        return false;
+        return nullptr;
     }
 
     if (!tox_event_friend_read_receipt_unpack_into(unpacked, bu)) {
         tox_event_friend_read_receipt_free(unpacked, mem);
-        return false;
+        return nullptr;
     }
 
-    *event = unpacked;
-    return true;
+    return unpacked;
 }
 
 /*****************************************************
@@ -176,7 +174,7 @@ void tox_events_handle_friend_read_receipt(
     uint32_t message_id,
     Tox_Events_State *state)
 {
-    Tox_Event_Friend_Read_Receipt *friend_read_receipt = tox_event_friend_read_receipt_new(state->mem);
+    Tox_Event_Friend_Read_Receipt *TOX_SINGLE friend_read_receipt = tox_event_friend_read_receipt_new(os_memory());
 
     if (friend_read_receipt == nullptr) {
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;

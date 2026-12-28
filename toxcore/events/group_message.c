@@ -5,6 +5,7 @@
 #include "events_alloc.h"
 
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../attributes.h"
@@ -12,6 +13,7 @@
 #include "../bin_unpack.h"
 #include "../ccompat.h"
 #include "../mem.h"
+#include "../os_memory.h"
 #include "../tox.h"
 #include "../tox_event.h"
 #include "../tox_event_struct.h"
@@ -32,7 +34,7 @@ struct Tox_Event_Group_Message {
     uint32_t peer_id;
     uint8_t peer_public_key[TOX_PUBLIC_KEY_SIZE];
     Tox_Message_Type message_type;
-    uint8_t *_Nullable message;
+    uint8_t *TOX_OWNED _Nullable TOX_COUNTED_BY_OR_NULL(message_length) message;
     uint32_t message_length;
     uint32_t message_id;
 };
@@ -46,6 +48,20 @@ uint32_t tox_event_group_message_get_group_number(const Tox_Event_Group_Message 
 {
     assert(group_message != nullptr);
     return group_message->group_number;
+}
+
+static bool unpack_field_message(Tox_Event_Group_Message *_Nonnull event, Bin_Unpack *_Nonnull bu)
+{
+    Bin_Unpack_Bytes tmp = {nullptr, 0};
+    if (!bin_unpack_bin(bu, &tmp)) {
+        free(TOX_TAKE(tmp.data));
+        return false;
+    }
+    uint8_t *old = TOX_TAKE(event->message);
+    uint8_t *new_data = TOX_TAKE(tmp.data);
+    TOX_SET(event->message, event->message_length, new_data, tmp.length);
+    free(old);
+    return true;
 }
 
 static bool tox_event_group_message_set_group_chat_id(Tox_Event_Group_Message *_Nonnull group_message, const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE])
@@ -95,14 +111,12 @@ Tox_Message_Type tox_event_group_message_get_message_type(const Tox_Event_Group_
 }
 
 static bool tox_event_group_message_set_message(Tox_Event_Group_Message *_Nonnull group_message,
-        const Memory *_Nonnull mem, const uint8_t *_Nullable message, uint32_t message_length)
+        const Memory *_Nonnull mem, const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(message_length) message, uint32_t message_length)
 {
     assert(group_message != nullptr);
-    if (group_message->message != nullptr) {
-        mem_delete(mem, group_message->message);
-        group_message->message = nullptr;
-        group_message->message_length = 0;
-    }
+    uint8_t *old_message = TOX_TAKE(group_message->message);
+    TOX_SET(group_message->message, group_message->message_length, nullptr, 0);
+    free(old_message);
 
     if (message == nullptr) {
         assert(message_length == 0);
@@ -110,8 +124,7 @@ static bool tox_event_group_message_set_message(Tox_Event_Group_Message *_Nonnul
     }
 
     if (message_length == 0) {
-        group_message->message = nullptr;
-        group_message->message_length = 0;
+        TOX_SET(group_message->message, group_message->message_length, nullptr, 0);
         return true;
     }
 
@@ -122,8 +135,7 @@ static bool tox_event_group_message_set_message(Tox_Event_Group_Message *_Nonnul
     }
 
     memcpy(message_copy, message, message_length);
-    group_message->message = message_copy;
-    group_message->message_length = message_length;
+    TOX_SET(group_message->message, group_message->message_length, message_copy, message_length);
     return true;
 }
 uint32_t tox_event_group_message_get_message_length(const Tox_Event_Group_Message *group_message)
@@ -150,13 +162,13 @@ uint32_t tox_event_group_message_get_message_id(const Tox_Event_Group_Message *g
 
 static void tox_event_group_message_construct(Tox_Event_Group_Message *_Nonnull group_message)
 {
-    *group_message = (Tox_Event_Group_Message) {
-        0
-    };
+    (void)group_message;
 }
-static void tox_event_group_message_destruct(Tox_Event_Group_Message *_Nonnull group_message, const Memory *_Nonnull mem)
+static void tox_event_group_message_destruct(Tox_Event_Group_Message *TOX_EMPTIES _Nonnull group_message, const Memory *_Nonnull mem)
 {
-    mem_delete(mem, group_message->message);
+    uint8_t *old_message = TOX_TAKE(group_message->message);
+    TOX_SET(group_message->message, group_message->message_length, nullptr, 0);
+    free(old_message);
 }
 
 bool tox_event_group_message_pack(
@@ -184,7 +196,7 @@ static bool tox_event_group_message_unpack_into(Tox_Event_Group_Message *_Nonnul
            && bin_unpack_u32(bu, &event->peer_id)
            && bin_unpack_bin_fixed(bu, event->peer_public_key, TOX_PUBLIC_KEY_SIZE)
            && tox_message_type_unpack(&event->message_type, bu)
-           && bin_unpack_bin(bu, &event->message, &event->message_length)
+           && unpack_field_message(event, bu)
            && bin_unpack_u32(bu, &event->message_id);
 }
 
@@ -199,10 +211,10 @@ const Tox_Event_Group_Message *tox_event_get_group_message(const Tox_Event *even
     return event->type == TOX_EVENT_TYPE_GROUP_MESSAGE ? event->data.group_message : nullptr;
 }
 
-Tox_Event_Group_Message *tox_event_group_message_new(const Memory *mem)
+Tox_Event_Group_Message *TOX_OWNED _Nullable tox_event_group_message_new(const Memory *mem)
 {
     Tox_Event_Group_Message *const group_message =
-        (Tox_Event_Group_Message *)mem_alloc(mem, sizeof(Tox_Event_Group_Message));
+        (Tox_Event_Group_Message *)calloc(1, sizeof(Tox_Event_Group_Message));
 
     if (group_message == nullptr) {
         return nullptr;
@@ -212,48 +224,46 @@ Tox_Event_Group_Message *tox_event_group_message_new(const Memory *mem)
     return group_message;
 }
 
-void tox_event_group_message_free(Tox_Event_Group_Message *group_message, const Memory *mem)
+void tox_event_group_message_free(Tox_Event_Group_Message *TOX_OWNED _Nullable group_message, const Memory *mem)
 {
+    (void)mem;
     if (group_message != nullptr) {
         tox_event_group_message_destruct(group_message, mem);
+        free(group_message);
     }
-    mem_delete(mem, group_message);
 }
 
-static void tox_events_add_group_message(Tox_Events_State *_Nonnull state, Tox_Event_Group_Message *_Nonnull group_message)
+static void tox_events_add_group_message(Tox_Events_State *_Nonnull state, Tox_Event_Group_Message *TOX_OWNED _Nonnull group_message)
 {
+    const Memory *mem = os_memory();
     if (state->events == nullptr) {
-        tox_event_group_message_free(group_message, state->mem);
+        tox_event_group_message_free(group_message, mem);
         return;
     }
 
-    Tox_Event event;
+    Tox_Event event = {0};
     event.type = TOX_EVENT_TYPE_GROUP_MESSAGE;
     event.data.group_message = group_message;
 
     if (!tox_events_add(state->events, &event)) {
-        tox_event_group_message_free(group_message, state->mem);
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
     }
 }
 
-bool tox_event_group_message_unpack(
-    Tox_Event_Group_Message **event, Bin_Unpack *bu, const Memory *mem)
+Tox_Event_Group_Message *TOX_OWNED _Nullable tox_event_group_message_unpack(Bin_Unpack *bu, const Memory *mem)
 {
-    assert(event != nullptr);
-    Tox_Event_Group_Message *const unpacked = tox_event_group_message_new(mem);
+    Tox_Event_Group_Message *TOX_SINGLE const unpacked = tox_event_group_message_new(mem);
 
     if (unpacked == nullptr) {
-        return false;
+        return nullptr;
     }
 
     if (!tox_event_group_message_unpack_into(unpacked, bu)) {
         tox_event_group_message_free(unpacked, mem);
-        return false;
+        return nullptr;
     }
 
-    *event = unpacked;
-    return true;
+    return unpacked;
 }
 
 /*****************************************************
@@ -268,11 +278,11 @@ void tox_events_handle_group_message(
     uint32_t peer_id,
     const uint8_t peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE],
     Tox_Message_Type message_type,
-    const uint8_t *message, size_t message_length,
+    const uint8_t *TOX_COUNTED_BY_OR_NULL(message_length) message, size_t message_length,
     uint32_t message_id,
     Tox_Events_State *state)
 {
-    Tox_Event_Group_Message *group_message = tox_event_group_message_new(state->mem);
+    Tox_Event_Group_Message *TOX_SINGLE group_message = tox_event_group_message_new(os_memory());
 
     if (group_message == nullptr) {
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
@@ -284,8 +294,8 @@ void tox_events_handle_group_message(
     tox_event_group_message_set_peer_id(group_message, peer_id);
     tox_event_group_message_set_peer_public_key(group_message, peer_public_key);
     tox_event_group_message_set_message_type(group_message, message_type);
-    if (!tox_event_group_message_set_message(group_message, state->mem, message, message_length)) {
-        tox_event_group_message_free(group_message, state->mem);
+    if (!tox_event_group_message_set_message(group_message, os_memory(), message, message_length)) {
+        tox_event_group_message_free(group_message, os_memory());
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
         return;
     }

@@ -26,27 +26,9 @@
 extern "C" {
 #endif
 
-typedef int onion_recv_1_cb(void *_Nullable object, const Destination *_Nonnull dest, const uint8_t *_Nonnull data, uint16_t length);
+typedef struct Onion Onion;
 
-typedef struct Onion {
-    const Logger *_Nonnull log;
-    const Mono_Time *_Nonnull mono_time;
-    const Random *_Nonnull rng;
-    const Memory *_Nonnull mem;
-    DHT *_Nonnull dht;
-    Networking_Core *_Nonnull net;
-    uint8_t secret_symmetric_key[CRYPTO_SYMMETRIC_KEY_SIZE];
-    uint64_t timestamp;
-
-    Shared_Key_Cache *_Nonnull shared_keys_1;
-    Shared_Key_Cache *_Nonnull shared_keys_2;
-    Shared_Key_Cache *_Nonnull shared_keys_3;
-
-    onion_recv_1_cb *_Nullable recv_1_function;
-    void *_Nullable callback_object;
-} Onion;
-
-#define ONION_MAX_PACKET_SIZE 1400
+#define ONION_MAX_PACKET_SIZE 1400U
 
 #define ONION_RETURN_1 (CRYPTO_NONCE_SIZE + SIZE_IPPORT + CRYPTO_MAC_SIZE)
 #define ONION_RETURN_2 (CRYPTO_NONCE_SIZE + SIZE_IPPORT + CRYPTO_MAC_SIZE + ONION_RETURN_1)
@@ -54,13 +36,13 @@ typedef struct Onion {
 
 #define ONION_SEND_BASE (CRYPTO_PUBLIC_KEY_SIZE + SIZE_IPPORT + CRYPTO_MAC_SIZE)
 #define ONION_SEND_3 (CRYPTO_NONCE_SIZE + ONION_SEND_BASE + ONION_RETURN_2)
-#define ONION_SEND_2 (CRYPTO_NONCE_SIZE + ONION_SEND_BASE*2 + ONION_RETURN_1)
-#define ONION_SEND_1 (CRYPTO_NONCE_SIZE + ONION_SEND_BASE*3)
+#define ONION_SEND_2 (CRYPTO_NONCE_SIZE + ONION_SEND_BASE * 2 + ONION_RETURN_1)
+#define ONION_SEND_1 (CRYPTO_NONCE_SIZE + ONION_SEND_BASE * 3)
 
 #define ONION_MAX_DATA_SIZE (ONION_MAX_PACKET_SIZE - (ONION_SEND_1 + 1))
 #define ONION_RESPONSE_MAX_DATA_SIZE (ONION_MAX_PACKET_SIZE - (1 + ONION_RETURN_3))
 
-#define ONION_PATH_LENGTH 3
+#define ONION_PATH_LENGTH 3U
 
 typedef struct Onion_Path {
     uint8_t shared_key1[CRYPTO_SHARED_KEY_SIZE];
@@ -83,76 +65,69 @@ typedef struct Onion_Path {
     uint32_t path_num;
 } Onion_Path;
 
-/** @brief Create a new onion path.
- *
- * Create a new onion path out of nodes (nodes is a list of ONION_PATH_LENGTH nodes)
- *
- * new_path must be an empty memory location of at least Onion_Path size.
- *
- * @retval -1 on failure.
- * @retval 0 on success.
- */
-int create_onion_path(const Random *_Nonnull rng, const DHT *_Nonnull dht, Onion_Path *_Nonnull new_path, const Node_format nodes[_Nonnull ONION_PATH_LENGTH]);
+typedef struct Onion_Recv1_Tcp {
+    bool is_tcp;
+    Destination dest;
+    uint16_t data_len;
+    uint8_t data[ONION_MAX_PACKET_SIZE];
+} Onion_Recv1_Tcp;
 
-/** @brief Dump nodes in onion path to nodes of length num_nodes.
- *
- * return -1 on failure.
- * return 0 on success.
- */
-int onion_path_to_nodes(Node_format *_Nonnull nodes, unsigned int num_nodes, const Onion_Path *_Nonnull path);
+int create_onion_path(const Random *_Nonnull rng, const DHT *_Nonnull dht,
+                      Onion_Path *_Nonnull new_path,
+                      const Node_format nodes[_Nonnull ONION_PATH_LENGTH]);
 
-/** @brief Create a onion packet.
- *
- * Use Onion_Path path to create packet for data of length to dest.
- * Maximum length of data is ONION_MAX_DATA_SIZE.
- * packet should be at least ONION_MAX_PACKET_SIZE big.
- *
- * return -1 on failure.
- * return length of created packet on success.
- */
-int create_onion_packet(const Memory *_Nonnull mem, const Random *_Nonnull rng, uint8_t *_Nonnull packet, uint16_t max_packet_length, const Onion_Path *_Nonnull path,
-                        const IP_Port *_Nonnull dest, const uint8_t *_Nonnull data, uint16_t length);
+int onion_path_to_nodes(Node_format *_Nonnull TOX_COUNTED_BY(num_nodes) nodes,
+                        unsigned int num_nodes, const Onion_Path *_Nonnull path);
 
-/** @brief Create a onion packet to be sent over tcp.
- *
- * Use Onion_Path path to create packet for data of length to dest.
- * Maximum length of data is ONION_MAX_DATA_SIZE.
- * packet should be at least ONION_MAX_PACKET_SIZE big.
- *
- * return -1 on failure.
- * return length of created packet on success.
- */
-int create_onion_packet_tcp(const Memory *_Nonnull mem, const Random *_Nonnull rng, uint8_t *_Nonnull packet, uint16_t max_packet_length, const Onion_Path *_Nonnull path,
-                            const IP_Port *_Nonnull dest, const uint8_t *_Nonnull data, uint16_t length);
+int create_onion_packet(const Memory *_Nonnull mem, const Random *_Nonnull rng,
+                        uint8_t *_Nonnull TOX_COUNTED_BY(max_packet_length) packet, uint16_t max_packet_length,
+                        const Onion_Path *_Nonnull path, const IP_Port *_Nonnull dest,
+                        const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length);
 
-/** @brief Create and send a onion response sent initially to dest with.
- * Maximum length of data is ONION_RESPONSE_MAX_DATA_SIZE.
- *
- * return -1 on failure.
- * return 0 on success.
- */
-int send_onion_response(const Logger *_Nonnull log, const Networking_Core *_Nonnull net, const IP_Port *_Nonnull dest, const uint8_t *_Nonnull data, uint16_t length,
-                        const uint8_t *_Nonnull ret);
+int create_onion_packet_tcp(const Memory *_Nonnull mem, const Random *_Nonnull rng,
+                            uint8_t *_Nonnull TOX_COUNTED_BY(max_packet_length) packet, uint16_t max_packet_length,
+                            const Onion_Path *_Nonnull path, const IP_Port *_Nonnull dest,
+                            const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length);
 
-/** @brief Function to handle/send received decrypted versions of the packet created by create_onion_packet.
- *
- * return 0 on success.
- * return 1 on failure.
- *
- * Used to handle these packets that are received in a non traditional way (by TCP for example).
- *
- * The source must be a client of our TCP server, so that the callback gets called
- * when the response is received.
- */
-int onion_send_1(const Onion *_Nonnull onion, const uint8_t *_Nonnull plain, uint16_t len, const Destination *_Nonnull source, const uint8_t *_Nonnull nonce);
+int send_onion_response(const Logger *_Nonnull log, Networking_Core *_Nonnull net,
+                        const IP_Port *_Nonnull dest,
+                        const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length,
+                        const uint8_t ret[_Nonnull ONION_RETURN_3]);
 
-/** Set the callback to be called when the response goes back to a client of our TCP server, not to a UDP address. */
-void set_callback_handle_recv_1(Onion *_Nonnull onion, onion_recv_1_cb *_Nullable function, void *_Nullable object);
-Onion *_Nullable new_onion(
-    const Logger *_Nonnull log, const Memory *_Nonnull mem, const Memory *_Nonnull secure_mem, const Mono_Time *_Nonnull mono_time,
-    const Random *_Nonnull rng, DHT *_Nonnull dht, Networking_Core *_Nonnull net);
+int onion_send_1(const Onion *_Nonnull onion, const Logger *_Nonnull log, Networking_Core *_Nonnull net,
+                 const uint8_t *_Nonnull TOX_COUNTED_BY(len) plain, uint16_t len,
+                 const Destination *_Nonnull source, const uint8_t nonce[_Nonnull CRYPTO_NONCE_SIZE]);
 
-void kill_onion(Onion *_Nullable onion);
+int onion_handle_send_initial(Onion *_Nonnull onion, const Logger *_Nonnull log, const Mono_Time *_Nonnull mono_time,
+                              Networking_Core *_Nonnull net, const IP_Port *_Nonnull source,
+                              const uint8_t *_Nonnull TOX_COUNTED_BY(length) packet, uint16_t length);
+
+int onion_handle_send_1(Onion *_Nonnull onion, const Logger *_Nonnull log, const Mono_Time *_Nonnull mono_time,
+                        Networking_Core *_Nonnull net, const IP_Port *_Nonnull source,
+                        const uint8_t *_Nonnull TOX_COUNTED_BY(length) packet, uint16_t length);
+
+int onion_handle_send_2(Onion *_Nonnull onion, const Logger *_Nonnull log, const Mono_Time *_Nonnull mono_time,
+                        Networking_Core *_Nonnull net, const IP_Port *_Nonnull source,
+                        const uint8_t *_Nonnull TOX_COUNTED_BY(length) packet, uint16_t length);
+
+int onion_handle_recv_3(const Onion *_Nonnull onion, const Logger *_Nonnull log,
+                        Networking_Core *_Nonnull net, const IP_Port *_Nonnull source,
+                        const uint8_t *_Nonnull TOX_COUNTED_BY(length) packet, uint16_t length);
+
+int onion_handle_recv_2(const Onion *_Nonnull onion, const Logger *_Nonnull log,
+                        Networking_Core *_Nonnull net, const IP_Port *_Nonnull source,
+                        const uint8_t *_Nonnull TOX_COUNTED_BY(length) packet, uint16_t length);
+
+int onion_handle_recv_1(const Onion *_Nonnull onion, const Logger *_Nonnull log,
+                        Networking_Core *_Nonnull net, const IP_Port *_Nonnull source,
+                        const uint8_t *_Nonnull TOX_COUNTED_BY(length) packet, uint16_t length,
+                        Onion_Recv1_Tcp *_Nullable out_tcp);
+
+Onion *TOX_OWNED _Nullable new_onion(
+    const Logger *_Nonnull log, const Memory *TOX_STATIC _Nonnull mem, const Memory *_Nonnull secure_mem,
+    const Mono_Time *_Nonnull mono_time, const Random *TOX_STATIC _Nonnull rng, const DHT *_Nonnull dht);
+
+void kill_onion(Onion *TOX_OWNED _Nullable onion);
 
 #ifdef __cplusplus
 } /* extern "C" */

@@ -35,78 +35,68 @@ extern "C" {
 
 typedef struct Forwarding Forwarding;
 
-/**
- * @brief Send data to forwarder for forwarding via chain of dht nodes.
- * Destination is last key in the chain.
- *
- * @param data Must be of length at most MAX_FORWARD_DATA_SIZE.
- * @param chain_length Number of intermediate nodes in chain.
- *   Must be at least 1 and at most MAX_FORWARD_CHAIN_LENGTH.
- * @param chain_keys Public keys of chain nodes. Must be of length
- *   `chain_length * CRYPTO_PUBLIC_KEY_SIZE`.
- *
- * @return true on success, false otherwise.
- */
-bool send_forward_request(const Networking_Core *_Nonnull net, const IP_Port *_Nonnull forwarder, const uint8_t *_Nonnull chain_keys, uint16_t chain_length, const uint8_t *_Nonnull data,
-                          uint16_t data_length);
+typedef enum Forwarding_Event_Type {
+    FORWARDING_EVENT_NONE = 0,
+    FORWARDING_EVENT_REQUEST,
+    FORWARDING_EVENT_RESPONSE,
+    FORWARDING_EVENT_TCP_REPLY,
+} Forwarding_Event_Type;
 
-/** Returns size of packet written by create_forward_chain_packet. */
+typedef struct Forwarding_Event {
+    Forwarding_Event_Type type;
+    IP_Port forwarder;
+    uint16_t sendback_offset;
+    uint16_t sendback_length;
+    uint16_t data_offset;
+    uint16_t data_length;
+} Forwarding_Event;
+
+bool send_forward_request(Networking_Core *_Nonnull net, const Logger *_Nonnull log,
+                          const IP_Port *_Nonnull forwarder,
+                          const uint8_t *_Nonnull TOX_COUNTED_BY(chain_length * CRYPTO_PUBLIC_KEY_SIZE) chain_keys,
+                          uint16_t chain_length,
+                          const uint8_t *_Nonnull TOX_COUNTED_BY(data_length) data, uint16_t data_length);
+
 uint16_t forward_chain_packet_size(uint16_t chain_length, uint16_t data_length);
 
-/**
- * @brief Create forward request packet for forwarding data via chain of dht nodes.
- * Destination is last key in the chain.
- *
- * @param data Must be of length at most MAX_FORWARD_DATA_SIZE.
- * @param chain_length Number of intermediate nodes in chain.
- *   Must be at least 1 and at most MAX_FORWARD_CHAIN_LENGTH.
- * @param chain_keys Public keys of chain nodes. Must be of length
- *   `chain_length * CRYPTO_PUBLIC_KEY_SIZE`.
- * @param packet_length At least `forward_chain_packet_size(chain_length, data_length)`.
- *
- * @return true on success, false otherwise.
- */
-bool create_forward_chain_packet(const uint8_t *_Nonnull chain_keys, uint16_t chain_length, const uint8_t *_Nonnull data, uint16_t data_length,
-                                 uint8_t packet[_Nonnull], uint16_t packet_length);
+bool create_forward_chain_packet(const uint8_t *_Nonnull TOX_COUNTED_BY(chain_length * CRYPTO_PUBLIC_KEY_SIZE) chain_keys,
+                                 uint16_t chain_length,
+                                 const uint8_t *_Nonnull TOX_COUNTED_BY(data_length) data, uint16_t data_length,
+                                 uint8_t *_Nonnull TOX_COUNTED_BY(packet_length) packet, uint16_t packet_length);
 
-/**
- * @brief Send reply to forwarded packet via forwarder.
- * @param sendback Must be of size at most MAX_SENDBACK_SIZE.
- * @param data Must be of size at most MAX_FORWARD_DATA_SIZE.
- *
- * @return true on success, false otherwise.
- */
-bool forward_reply(const Networking_Core *_Nonnull net, const IP_Port *_Nonnull forwarder, const uint8_t *_Nonnull sendback, uint16_t sendback_length, const uint8_t *_Nonnull data,
-                   uint16_t length);
+bool forward_reply(Networking_Core *_Nonnull net, const Logger *_Nonnull log,
+                   const IP_Port *_Nonnull forwarder,
+                   const uint8_t *_Nonnull TOX_COUNTED_BY(sendback_length) sendback, uint16_t sendback_length,
+                   const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length);
 
-/**
- * @brief Set callback to handle a forwarded request.
- * To reply to the packet, callback should use `forward_reply()` to send a reply
- * forwarded via forwarder, passing the provided sendback.
- */
-typedef void forwarded_request_cb(void *_Nullable object, const IP_Port *_Nonnull forwarder, const uint8_t *_Nonnull sendback,
-                                  uint16_t sendback_length, const uint8_t *_Nonnull data,
-                                  uint16_t length, void *_Nullable userdata);
-void set_callback_forwarded_request(Forwarding *_Nonnull forwarding, forwarded_request_cb *_Nullable function, void *_Nullable object);
-/** @brief Set callback to handle a forwarded response. */
-typedef void forwarded_response_cb(void *_Nullable object, const uint8_t *_Nonnull data, uint16_t length, void *_Nullable userdata);
-void set_callback_forwarded_response(Forwarding *_Nonnull forwarding, forwarded_response_cb *_Nullable function, void *_Nullable object);
-/** @brief Send forwarding packet to dest with given sendback data and data. */
-bool send_forwarding(const Forwarding *_Nonnull forwarding, const IP_Port *_Nonnull dest,
-                     const uint8_t *_Nullable sendback_data, uint16_t sendback_data_len,
-                     const uint8_t *_Nonnull data, uint16_t length);
-typedef bool forward_reply_cb(void *_Nullable object, const uint8_t *_Nullable sendback_data, uint16_t sendback_data_len,
-                              const uint8_t *_Nonnull data, uint16_t length);
+bool send_forwarding(const Forwarding *_Nonnull forwarding, const Logger *_Nonnull log,
+                     const Mono_Time *_Nonnull mono_time, Networking_Core *_Nonnull net,
+                     const IP_Port *_Nonnull dest,
+                     const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(sendback_data_len) sendback_data,
+                     uint16_t sendback_data_len,
+                     const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length);
 
-/**
- * @brief Set callback to handle a forward reply with an otherwise unhandled
- * sendback.
- */
-void set_callback_forward_reply(Forwarding *_Nonnull forwarding, forward_reply_cb *_Nullable function, void *_Nullable object);
-Forwarding *_Nullable new_forwarding(const Logger *_Nonnull log, const Memory *_Nonnull mem, const Random *_Nonnull rng, const Mono_Time *_Nonnull mono_time, DHT *_Nonnull dht,
-                                     Networking_Core *_Nonnull net);
+int forwarding_handle_forward_request(const Forwarding *_Nonnull forwarding, const Logger *_Nonnull log,
+                                      const Mono_Time *_Nonnull mono_time, const DHT *_Nonnull dht,
+                                      Networking_Core *_Nonnull net, const IP_Port *_Nonnull source,
+                                      const uint8_t *_Nonnull TOX_COUNTED_BY(length) packet, uint16_t length);
 
-void kill_forwarding(Forwarding *_Nullable forwarding);
+int forwarding_handle_forward_reply(const Forwarding *_Nonnull forwarding, const Logger *_Nonnull log,
+                                    const Mono_Time *_Nonnull mono_time, Networking_Core *_Nonnull net,
+                                    const IP_Port *_Nonnull source,
+                                    const uint8_t *_Nonnull TOX_COUNTED_BY(length) packet, uint16_t length,
+                                    Forwarding_Event *_Nonnull out_event);
+
+int forwarding_handle_forwarding(const Forwarding *_Nonnull forwarding, const Logger *_Nonnull log,
+                                 const Mono_Time *_Nonnull mono_time, const DHT *_Nonnull dht,
+                                 Networking_Core *_Nonnull net, const IP_Port *_Nonnull source,
+                                 const uint8_t *_Nonnull TOX_COUNTED_BY(length) packet, uint16_t length,
+                                 Forwarding_Event *_Nonnull out_event);
+
+Forwarding *TOX_OWNED _Nullable new_forwarding(const Memory *_Nonnull mem, const Random *_Nonnull rng);
+
+void kill_forwarding(Forwarding *TOX_OWNED _Nullable forwarding);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

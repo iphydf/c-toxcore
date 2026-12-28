@@ -54,7 +54,7 @@ struct Tox_Pass_Key {
     uint8_t key[TOX_PASS_KEY_SIZE];
 };
 
-void tox_pass_key_free(Tox_Pass_Key *key)
+void tox_pass_key_free(Tox_Pass_Key *TOX_ENC_OWNED _Nullable key)
 {
     if (key == nullptr) {
         return;
@@ -95,8 +95,8 @@ void tox_pass_key_free(Tox_Pass_Key *key)
  * @return true on success.
  */
 bool tox_get_salt(
-    const uint8_t ciphertext[TOX_PASS_ENCRYPTION_EXTRA_SIZE],
-    Tox_Pass_Salt salt, Tox_Err_Get_Salt *error)
+    const uint8_t ciphertext[_Nullable TOX_PASS_ENCRYPTION_EXTRA_SIZE],
+    Tox_Pass_Salt _Nullable salt, Tox_Err_Get_Salt *error)
 {
     if (ciphertext == nullptr || salt == nullptr) {
         SET_ERROR_PARAMETER(error, TOX_ERR_GET_SALT_NULL);
@@ -108,8 +108,8 @@ bool tox_get_salt(
         return false;
     }
 
-    ciphertext += TOX_ENC_SAVE_MAGIC_LENGTH;
-    memcpy(salt, ciphertext, crypto_pwhash_scryptsalsa208sha256_SALTBYTES);
+    const uint8_t *p = ciphertext + TOX_ENC_SAVE_MAGIC_LENGTH;
+    memcpy(salt, p, crypto_pwhash_scryptsalsa208sha256_SALTBYTES);
     SET_ERROR_PARAMETER(error, TOX_ERR_GET_SALT_OK);
     return true;
 }
@@ -129,8 +129,8 @@ bool tox_get_salt(
  *
  * @return new symmetric key on success, NULL on failure.
  */
-Tox_Pass_Key *tox_pass_key_derive(
-    const uint8_t passphrase[], size_t passphrase_len,
+Tox_Pass_Key *TOX_ENC_OWNED _Nullable tox_pass_key_derive(
+    const uint8_t passphrase[_Nullable TOX_ENC_COUNTED_BY_OR_NULL(passphrase_len)], size_t passphrase_len,
     Tox_Err_Key_Derivation *error)
 {
     const Random *rng = os_random();
@@ -154,9 +154,9 @@ Tox_Pass_Key *tox_pass_key_derive(
  *
  * @return new symmetric key on success, NULL on failure.
  */
-Tox_Pass_Key *tox_pass_key_derive_with_salt(
-    const uint8_t passphrase[], size_t passphrase_len,
-    const Tox_Pass_Salt salt, Tox_Err_Key_Derivation *error)
+Tox_Pass_Key *TOX_ENC_OWNED _Nullable tox_pass_key_derive_with_salt(
+    const uint8_t passphrase[_Nullable TOX_ENC_COUNTED_BY_OR_NULL(passphrase_len)], size_t passphrase_len,
+    const Tox_Pass_Salt _Nullable salt, Tox_Err_Key_Derivation *error)
 {
     if (salt == nullptr || (passphrase == nullptr && passphrase_len != 0)) {
         SET_ERROR_PARAMETER(error, TOX_ERR_KEY_DERIVATION_NULL);
@@ -173,7 +173,7 @@ Tox_Pass_Key *tox_pass_key_derive_with_salt(
     // note that, according to the documentation, a generic pwhash interface will be created
     // once the pwhash competition (https://password-hashing.net/) is over */
     if (crypto_pwhash_scryptsalsa208sha256(
-                key, sizeof(key), (char *)passkey, sizeof(passkey), salt,
+                key, sizeof(key), (const char *)passkey, sizeof(passkey), salt,
                 crypto_pwhash_scryptsalsa208sha256_OPSLIMIT_INTERACTIVE * 2, /* slightly stronger */
                 crypto_pwhash_scryptsalsa208sha256_MEMLIMIT_INTERACTIVE) != 0) {
         /* out of memory most likely */
@@ -210,8 +210,8 @@ Tox_Pass_Key *tox_pass_key_derive_with_salt(
  *
  * @return true on success.
  */
-bool tox_pass_key_encrypt(const Tox_Pass_Key *key, const uint8_t plaintext[], size_t plaintext_len,
-                          uint8_t ciphertext[], Tox_Err_Encryption *error)
+bool tox_pass_key_encrypt(const Tox_Pass_Key *key, const uint8_t plaintext[_Nullable TOX_ENC_COUNTED_BY_OR_NULL(plaintext_len)], size_t plaintext_len,
+                          uint8_t ciphertext[_Nullable TOX_ENC_COUNTED_BY_OR_NULL(plaintext_len + TOX_PASS_ENCRYPTION_EXTRA_SIZE)], Tox_Err_Encryption *error)
 {
     const Memory *mem = os_memory();
     const Random *rng = os_random();
@@ -233,21 +233,23 @@ bool tox_pass_key_encrypt(const Tox_Pass_Key *key, const uint8_t plaintext[], si
     // I'm not sure what else I'm supposed to do with the salt and nonce, since we
     // need them to decrypt the data
 
+    uint8_t *out = ciphertext;
+
     /* first add the magic number */
-    memcpy(ciphertext, TOX_ENC_SAVE_MAGIC_NUMBER, TOX_ENC_SAVE_MAGIC_LENGTH);
-    ciphertext += TOX_ENC_SAVE_MAGIC_LENGTH;
+    memcpy(out, TOX_ENC_SAVE_MAGIC_NUMBER, TOX_ENC_SAVE_MAGIC_LENGTH);
+    out += TOX_ENC_SAVE_MAGIC_LENGTH;
 
     /* then add the rest prefix */
-    memcpy(ciphertext, key->salt, crypto_pwhash_scryptsalsa208sha256_SALTBYTES);
-    ciphertext += crypto_pwhash_scryptsalsa208sha256_SALTBYTES;
+    memcpy(out, key->salt, crypto_pwhash_scryptsalsa208sha256_SALTBYTES);
+    out += crypto_pwhash_scryptsalsa208sha256_SALTBYTES;
 
     uint8_t nonce[crypto_box_NONCEBYTES];
     random_nonce(rng, nonce);
-    memcpy(ciphertext, nonce, crypto_box_NONCEBYTES);
-    ciphertext += crypto_box_NONCEBYTES;
+    memcpy(out, nonce, crypto_box_NONCEBYTES);
+    out += crypto_box_NONCEBYTES;
 
     /* now encrypt */
-    const int32_t encrypted_len = encrypt_data_symmetric((const Memory * _Nonnull)mem, key->key, nonce, plaintext, plaintext_len, ciphertext);
+    const int32_t encrypted_len = encrypt_data_symmetric(mem, key->key, nonce, plaintext, plaintext_len, out);
     if (encrypted_len < 0 || (size_t)encrypted_len != plaintext_len + crypto_box_MACBYTES) {
         SET_ERROR_PARAMETER(error, TOX_ERR_ENCRYPTION_FAILED);
         return false;
@@ -272,10 +274,10 @@ bool tox_pass_key_encrypt(const Tox_Pass_Key *key, const uint8_t plaintext[], si
  *
  * @return true on success.
  */
-bool tox_pass_encrypt(const uint8_t plaintext[], size_t plaintext_len, const uint8_t passphrase[], size_t passphrase_len,
-                      uint8_t ciphertext[/*! plaintext_len + TOX_PASS_ENCRYPTION_EXTRA_SIZE */], Tox_Err_Encryption *error)
+bool tox_pass_encrypt(const uint8_t plaintext[_Nullable TOX_ENC_COUNTED_BY_OR_NULL(plaintext_len)], size_t plaintext_len, const uint8_t passphrase[_Nullable TOX_ENC_COUNTED_BY_OR_NULL(passphrase_len)], size_t passphrase_len,
+                      uint8_t ciphertext[_Nullable TOX_ENC_COUNTED_BY_OR_NULL(plaintext_len + TOX_PASS_ENCRYPTION_EXTRA_SIZE)], Tox_Err_Encryption *error)
 {
-    Tox_Err_Key_Derivation err;
+    Tox_Err_Key_Derivation err = TOX_ERR_KEY_DERIVATION_OK;
     Tox_Pass_Key *key = tox_pass_key_derive(passphrase, passphrase_len, &err);
 
     if (key == nullptr) {
@@ -304,8 +306,8 @@ bool tox_pass_encrypt(const uint8_t plaintext[], size_t plaintext_len, const uin
  *
  * @return true on success.
  */
-bool tox_pass_key_decrypt(const Tox_Pass_Key *key, const uint8_t ciphertext[], size_t ciphertext_len,
-                          uint8_t plaintext[], Tox_Err_Decryption *error)
+bool tox_pass_key_decrypt(const Tox_Pass_Key *key, const uint8_t ciphertext[_Nullable TOX_ENC_COUNTED_BY_OR_NULL(ciphertext_len)], size_t ciphertext_len,
+                          uint8_t plaintext[_Nullable TOX_ENC_COUNTED_BY_OR_NULL(ciphertext_len - TOX_PASS_ENCRYPTION_EXTRA_SIZE)], Tox_Err_Decryption *error)
 {
     const Memory *mem = os_memory();
 
@@ -329,17 +331,18 @@ bool tox_pass_key_decrypt(const Tox_Pass_Key *key, const uint8_t ciphertext[], s
         return false;
     }
 
-    ciphertext += TOX_ENC_SAVE_MAGIC_LENGTH;
-    ciphertext += crypto_pwhash_scryptsalsa208sha256_SALTBYTES; // salt only affects key derivation
+    const uint8_t *in = ciphertext;
+    in += TOX_ENC_SAVE_MAGIC_LENGTH;
+    in += crypto_pwhash_scryptsalsa208sha256_SALTBYTES; // salt only affects key derivation
 
     const size_t decrypt_length = ciphertext_len - TOX_PASS_ENCRYPTION_EXTRA_SIZE;
 
     uint8_t nonce[crypto_box_NONCEBYTES];
-    memcpy(nonce, ciphertext, crypto_box_NONCEBYTES);
-    ciphertext += crypto_box_NONCEBYTES;
+    memcpy(nonce, in, crypto_box_NONCEBYTES);
+    in += crypto_box_NONCEBYTES;
 
     /* decrypt the ciphertext */
-    const int32_t decrypted_len = decrypt_data_symmetric((const Memory * _Nonnull)mem, key->key, nonce, ciphertext, decrypt_length + crypto_box_MACBYTES, plaintext);
+    const int32_t decrypted_len = decrypt_data_symmetric(mem, key->key, nonce, in, decrypt_length + crypto_box_MACBYTES, plaintext);
     if (decrypted_len < 0 || (size_t)decrypted_len != decrypt_length) {
         SET_ERROR_PARAMETER(error, TOX_ERR_DECRYPTION_FAILED);
         return false;
@@ -365,8 +368,8 @@ bool tox_pass_key_decrypt(const Tox_Pass_Key *key, const uint8_t ciphertext[], s
  *
  * @return true on success.
  */
-bool tox_pass_decrypt(const uint8_t ciphertext[], size_t ciphertext_len, const uint8_t passphrase[],
-                      size_t passphrase_len, uint8_t plaintext[/*! ciphertext_len - TOX_PASS_ENCRYPTION_EXTRA_SIZE */], Tox_Err_Decryption *error)
+bool tox_pass_decrypt(const uint8_t ciphertext[_Nullable TOX_ENC_COUNTED_BY_OR_NULL(ciphertext_len)], size_t ciphertext_len, const uint8_t passphrase[_Nullable TOX_ENC_COUNTED_BY_OR_NULL(passphrase_len)],
+                      size_t passphrase_len, uint8_t plaintext[_Nullable TOX_ENC_COUNTED_BY_OR_NULL(ciphertext_len - TOX_PASS_ENCRYPTION_EXTRA_SIZE)], Tox_Err_Decryption *error)
 {
     if (ciphertext_len <= TOX_PASS_ENCRYPTION_EXTRA_SIZE) {
         SET_ERROR_PARAMETER(error, TOX_ERR_DECRYPTION_INVALID_LENGTH);

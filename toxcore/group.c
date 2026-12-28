@@ -9,6 +9,7 @@
 #include "group.h"
 
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "DHT.h"
@@ -25,6 +26,8 @@
 #include "network.h"
 #include "sort.h"
 #include "state.h"
+#include "tox.h"
+#include "tox_event_struct.h"
 #include "util.h"
 
 enum {
@@ -52,16 +55,16 @@ typedef enum Groupchat_Status {
 
 #define GROUP_ID_LENGTH CRYPTO_SYMMETRIC_KEY_SIZE
 
-#define DESIRED_CLOSEST 4
-#define MAX_GROUP_CONNECTIONS 16
-#define MAX_LAST_MESSAGE_INFOS 8
-#define MAX_LOSSY_COUNT 256
+#define DESIRED_CLOSEST 4U
+#define MAX_GROUP_CONNECTIONS 16U
+#define MAX_LAST_MESSAGE_INFOS 8U
+#define MAX_LOSSY_COUNT 256U
 
 /** Maximum number of frozen peers to store; `group_set_max_frozen()` overrides. */
-#define MAX_FROZEN_DEFAULT 128
+#define MAX_FROZEN_DEFAULT 128U
 
 /** Any member can introduce peers, so we only keep this many. */
-#define MAX_GROUP_PEERS 1024
+#define MAX_GROUP_PEERS 1024U
 
 typedef struct Message_Info {
     uint32_t message_number;
@@ -90,7 +93,7 @@ typedef struct Group_Peer {
     uint16_t bottom_lossy_number;
     uint16_t top_lossy_number;
 
-    void *_Nullable object;
+    int32_t  av_id;
 } Group_Peer;
 
 typedef struct Groupchat_Connection {
@@ -115,11 +118,13 @@ typedef struct Group_c {
     bool need_send_name;
     bool title_fresh;
 
-    Group_Peer *_Nullable peers;
+    Group_Peer *TOX_OWNED _Nullable TOX_COUNTED_BY_OR_NULL(peers_cap) peers;
     uint32_t num_peers;
+    uint32_t peers_cap;
 
-    Group_Peer *_Nullable frozen;
+    Group_Peer *TOX_OWNED _Nullable TOX_COUNTED_BY_OR_NULL(frozen_cap) frozen;
     uint32_t num_frozen;
+    uint32_t frozen_cap;
 
     uint32_t maxfrozen;
 
@@ -144,7 +149,7 @@ typedef struct Group_c {
 
     uint32_t num_introducer_connections;
 
-    void *_Nullable object;
+    int32_t av_id;
 
     peer_on_join_cb *_Nullable peer_on_join;
     peer_on_leave_cb *_Nullable peer_on_leave;
@@ -152,31 +157,22 @@ typedef struct Group_c {
 } Group_c;
 
 struct Group_Chats {
-    const Memory *_Nonnull mem;
-    const Mono_Time *_Nonnull mono_time;
-
-    Messenger *_Nonnull m;
-    Friend_Connections *_Nonnull fr_c;
-
-    Group_c *_Nullable chats;
+    Group_c *TOX_OWNED _Nullable TOX_COUNTED_BY_OR_NULL(chats_capacity) chats;
     uint16_t num_chats;
     /** How many conferences `chats` has room for. */
     uint16_t chats_capacity;
     /** Every slot below this one is in use, so the search for a free one starts here. */
     uint16_t first_free;
 
-    g_conference_invite_cb *_Nullable invite_callback;
-    g_conference_connected_cb *_Nullable connected_callback;
-    g_conference_message_cb *_Nullable message_callback;
-    peer_name_cb *_Nullable peer_name_callback;
-    peer_list_changed_cb *_Nullable peer_list_changed_callback;
-    title_cb *_Nullable title_callback;
-
     lossy_packet_cb *_Nullable lossy_packethandlers[256];
 };
 
-static const Group_c empty_group_c = {0};
-static const Group_Peer empty_group_peer = {{0}};
+static Group_Peer make_empty_group_peer(void)
+{
+    Group_Peer peer = {0};
+    peer.av_id = -1;
+    return peer;
+}
 
 /**
  * Packet type IDs as per the protocol specification.
@@ -190,10 +186,10 @@ typedef enum Group_Message_Id {
     GROUP_MESSAGE_TITLE_ID       = 49,
 } Group_Message_Id;
 
-#define GROUP_MESSAGE_NEW_PEER_LENGTH (sizeof(uint16_t) + CRYPTO_PUBLIC_KEY_SIZE * 2)
+#define GROUP_MESSAGE_NEW_PEER_LENGTH (sizeof(uint16_t) + CRYPTO_PUBLIC_KEY_SIZE * 2U)
 #define GROUP_MESSAGE_KILL_PEER_LENGTH (sizeof(uint16_t))
 
-#define MAX_GROUP_MESSAGE_DATA_LEN (MAX_CRYPTO_DATA_SIZE - (1 + MIN_MESSAGE_PACKET_LEN))
+#define MAX_GROUP_MESSAGE_DATA_LEN (MAX_CRYPTO_DATA_SIZE - (1U + MIN_MESSAGE_PACKET_LEN))
 
 typedef enum Invite_Id {
     INVITE_ID             = 0,
@@ -201,11 +197,11 @@ typedef enum Invite_Id {
     INVITE_MEMBER_ID      = 2,
 } Invite_Id;
 
-#define INVITE_PACKET_SIZE (1 + sizeof(uint16_t) + 1 + GROUP_ID_LENGTH)
-#define INVITE_ACCEPT_PACKET_SIZE (1 + sizeof(uint16_t) * 2 + 1 + GROUP_ID_LENGTH)
-#define INVITE_MEMBER_PACKET_SIZE (1 + sizeof(uint16_t) * 2 + 1 + GROUP_ID_LENGTH + sizeof(uint16_t))
+#define INVITE_PACKET_SIZE (1U + sizeof(uint16_t) + 1U + GROUP_ID_LENGTH)
+#define INVITE_ACCEPT_PACKET_SIZE (1U + sizeof(uint16_t) * 2U + 1U + GROUP_ID_LENGTH)
+#define INVITE_MEMBER_PACKET_SIZE (1U + sizeof(uint16_t) * 2U + 1U + GROUP_ID_LENGTH + sizeof(uint16_t))
 
-#define ONLINE_PACKET_DATA_SIZE (sizeof(uint16_t) + 1 + GROUP_ID_LENGTH)
+#define ONLINE_PACKET_DATA_SIZE (sizeof(uint16_t) + 1U + GROUP_ID_LENGTH)
 
 typedef enum Peer_Id {
     PEER_INTRODUCED_ID  = 1,
@@ -214,14 +210,42 @@ typedef enum Peer_Id {
     PEER_TITLE_ID       = 10,
 } Peer_Id;
 
-#define MIN_MESSAGE_PACKET_LEN (sizeof(uint16_t) * 2 + sizeof(uint32_t) + 1)
+#define MIN_MESSAGE_PACKET_LEN (sizeof(uint16_t) * 2U + sizeof(uint32_t) + 1U)
 
 static_assert(GROUP_ID_LENGTH == CRYPTO_PUBLIC_KEY_SIZE,
               "GROUP_ID_LENGTH should be equal to CRYPTO_PUBLIC_KEY_SIZE");
+static_assert(TOX_CONFERENCE_ID_SIZE == GROUP_ID_LENGTH,
+              "TOX_CONFERENCE_ID_SIZE should be equal to GROUP_ID_LENGTH");
+static_assert(TOX_PUBLIC_KEY_SIZE == CRYPTO_PUBLIC_KEY_SIZE,
+              "TOX_PUBLIC_KEY_SIZE should be equal to CRYPTO_PUBLIC_KEY_SIZE");
 
-const Mono_Time *g_mono_time(const Group_Chats *g_c)
+static Tox_Conference_Type groupchat_type_to_tox(uint8_t type)
 {
-    return g_c->mono_time;
+    return type == GROUPCHAT_TYPE_AV ? TOX_CONFERENCE_TYPE_AV : TOX_CONFERENCE_TYPE_TEXT;
+}
+
+static void event_friend_public_key(const Messenger *_Nonnull m, uint32_t friend_number,
+                                    uint8_t public_key[_Nonnull TOX_PUBLIC_KEY_SIZE])
+{
+    if (get_real_pk(m, m_friend_number(friend_number), public_key) == -1) {
+        memzero(public_key, TOX_PUBLIC_KEY_SIZE);
+    }
+}
+
+static void event_conference_id(const Group_Chats *_Nonnull g_c, uint32_t conference_number,
+                                uint8_t id[_Nonnull TOX_CONFERENCE_ID_SIZE])
+{
+    if (!conference_get_id(g_c, conference_number, id)) {
+        memzero(id, TOX_CONFERENCE_ID_SIZE);
+    }
+}
+
+static void event_conference_peer_public_key(const Group_Chats *_Nonnull g_c, uint32_t conference_number,
+        uint32_t peer_number, uint8_t public_key[_Nonnull TOX_PUBLIC_KEY_SIZE])
+{
+    if (group_peer_pubkey(g_c, conference_number, peer_number, public_key, false) != 0) {
+        memzero(public_key, TOX_PUBLIC_KEY_SIZE);
+    }
 }
 
 static bool group_id_eq(const uint8_t a[_Nonnull CRYPTO_PUBLIC_KEY_SIZE], const uint8_t b[_Nonnull CRYPTO_PUBLIC_KEY_SIZE])
@@ -229,14 +253,178 @@ static bool group_id_eq(const uint8_t a[_Nonnull CRYPTO_PUBLIC_KEY_SIZE], const 
     return pk_equal(a, b);
 }
 
-static bool g_title_eq(const Group_c *_Nonnull g, const uint8_t *_Nonnull title, uint8_t title_len)
+static bool g_title_eq(const Group_c *_Nonnull g, const uint8_t *_Nonnull TOX_COUNTED_BY(title_len) title, uint8_t title_len)
 {
-    return memeq(g->title, g->title_len, title, title_len);
+    const uint8_t cur_len = g->title_len <= MAX_NAME_LENGTH ? g->title_len : MAX_NAME_LENGTH;
+    return memeq(g->title, cur_len, title, title_len);
 }
 
-static bool g_peer_nick_eq(const Group_Peer *_Nonnull peer, const uint8_t *_Nonnull nick, uint8_t nick_len)
+static bool g_peer_nick_eq(const Group_Peer *_Nonnull peer, const uint8_t *_Nonnull TOX_COUNTED_BY(nick_len) nick, uint8_t nick_len)
 {
-    return memeq(peer->nick, peer->nick_len, nick, nick_len);
+    const uint8_t cur_len = peer->nick_len <= MAX_NAME_LENGTH ? peer->nick_len : MAX_NAME_LENGTH;
+    return memeq(peer->nick, cur_len, nick, nick_len);
+}
+
+static void reset_group_c_non_owned(Group_c *_Nonnull g)
+{
+    g->status = GROUPCHAT_STATUS_NONE;
+    g->need_send_name = false;
+    g->title_fresh = false;
+    g->num_peers = 0;
+    g->num_frozen = 0;
+    g->maxfrozen = 0;
+
+    for (uint32_t i = 0; i < MAX_GROUP_CONNECTIONS; ++i) {
+        g->connections[i].type = GROUPCHAT_CONNECTION_NONE;
+        g->connections[i].reasons = 0;
+        g->connections[i].number = 0;
+        g->connections[i].group_number = 0;
+    }
+
+    crypto_memzero(g->real_pk, sizeof(g->real_pk));
+
+    for (uint32_t i = 0; i < DESIRED_CLOSEST; ++i) {
+        g->closest_peers[i].active = false;
+        crypto_memzero(g->closest_peers[i].real_pk, sizeof(g->closest_peers[i].real_pk));
+        crypto_memzero(g->closest_peers[i].temp_pk, sizeof(g->closest_peers[i].temp_pk));
+    }
+
+    g->changed = 0;
+    g->type = 0;
+    crypto_memzero(g->id, sizeof(g->id));
+    crypto_memzero(g->title, sizeof(g->title));
+    g->title_len = 0;
+    g->message_number = 0;
+    g->lossy_message_number = 0;
+    g->peer_number = 0;
+    g->last_sent_ping = 0;
+    g->num_introducer_connections = 0;
+    g->av_id = -1;
+    g->peer_on_join = nullptr;
+    g->peer_on_leave = nullptr;
+    g->group_on_delete = nullptr;
+}
+
+static void wipe_group_c(Group_c *TOX_EMPTIES _Nonnull g)
+{
+    reset_group_c_non_owned(g);
+
+    Group_Peer *old_frozen = TOX_TAKE(g->frozen);
+    TOX_SET(g->frozen, g->frozen_cap, nullptr, 0);
+    free(old_frozen);
+
+    Group_Peer *old_peers = TOX_TAKE(g->peers);
+    TOX_SET(g->peers, g->peers_cap, nullptr, 0);
+    free(old_peers);
+}
+
+static void move_group_c(Group_c *_Nonnull dst, Group_c *TOX_EMPTIES _Nonnull src)
+{
+    dst->status = src->status;
+    dst->need_send_name = src->need_send_name;
+    dst->title_fresh = src->title_fresh;
+    dst->num_peers = src->num_peers;
+    dst->num_frozen = src->num_frozen;
+    dst->maxfrozen = src->maxfrozen;
+
+    for (uint32_t i = 0; i < MAX_GROUP_CONNECTIONS; ++i) {
+        dst->connections[i] = src->connections[i];
+    }
+
+    memcpy(dst->real_pk, src->real_pk, sizeof(dst->real_pk));
+
+    for (uint32_t i = 0; i < DESIRED_CLOSEST; ++i) {
+        dst->closest_peers[i] = src->closest_peers[i];
+    }
+
+    dst->changed = src->changed;
+    dst->type = src->type;
+    memcpy(dst->id, src->id, sizeof(dst->id));
+    memcpy(dst->title, src->title, sizeof(dst->title));
+    dst->title_len = src->title_len;
+    dst->message_number = src->message_number;
+    dst->lossy_message_number = src->lossy_message_number;
+    dst->peer_number = src->peer_number;
+    dst->last_sent_ping = src->last_sent_ping;
+    dst->num_introducer_connections = src->num_introducer_connections;
+    dst->av_id = src->av_id;
+    dst->peer_on_join = src->peer_on_join;
+    dst->peer_on_leave = src->peer_on_leave;
+    dst->group_on_delete = src->group_on_delete;
+
+    reset_group_c_non_owned(src);
+
+    Group_Peer *src_peers = TOX_TAKE(src->peers);
+    const uint32_t src_peers_cap = src->peers_cap;
+    TOX_SET(src->peers, src->peers_cap, nullptr, 0);
+    Group_Peer *old_dst_peers = TOX_TAKE(dst->peers);
+    TOX_SET(dst->peers, dst->peers_cap, src_peers, src_peers_cap);
+    free(old_dst_peers);
+
+    Group_Peer *src_frozen = TOX_TAKE(src->frozen);
+    const uint32_t src_frozen_cap = src->frozen_cap;
+    TOX_SET(src->frozen, src->frozen_cap, nullptr, 0);
+    Group_Peer *old_dst_frozen = TOX_TAKE(dst->frozen);
+    TOX_SET(dst->frozen, dst->frozen_cap, src_frozen, src_frozen_cap);
+    free(old_dst_frozen);
+}
+
+static bool realloc_peers(Group_c *_Nonnull g, uint32_t num)
+{
+    if (num == 0) {
+        Group_Peer *old = TOX_TAKE(g->peers);
+        TOX_SET(g->peers, g->peers_cap, nullptr, 0);
+        free(old);
+        return true;
+    }
+
+    Group_Peer *new_peers = (Group_Peer *)calloc(num, sizeof(Group_Peer));
+
+    if (new_peers == nullptr) {
+        return false;
+    }
+
+    if (g->peers != nullptr) {
+        const uint32_t copy_n = min_u32(min_u32(g->num_peers, g->peers_cap), num);
+
+        for (uint32_t i = 0; i < copy_n; ++i) {
+            new_peers[i] = g->peers[i];
+        }
+    }
+
+    Group_Peer *old = TOX_TAKE(g->peers);
+    TOX_SET(g->peers, g->peers_cap, new_peers, num);
+    free(old);
+    return true;
+}
+
+static bool realloc_frozen(Group_c *_Nonnull g, uint32_t num)
+{
+    if (num == 0) {
+        Group_Peer *old = TOX_TAKE(g->frozen);
+        TOX_SET(g->frozen, g->frozen_cap, nullptr, 0);
+        free(old);
+        return true;
+    }
+
+    Group_Peer *new_frozen = (Group_Peer *)calloc(num, sizeof(Group_Peer));
+
+    if (new_frozen == nullptr) {
+        return false;
+    }
+
+    if (g->frozen != nullptr) {
+        const uint32_t copy_n = min_u32(min_u32(g->num_frozen, g->frozen_cap), num);
+
+        for (uint32_t i = 0; i < copy_n; ++i) {
+            new_frozen[i] = g->frozen[i];
+        }
+    }
+
+    Group_Peer *old = TOX_TAKE(g->frozen);
+    TOX_SET(g->frozen, g->frozen_cap, new_frozen, num);
+    free(old);
+    return true;
 }
 
 /**
@@ -246,6 +434,7 @@ static bool g_peer_nick_eq(const Group_Peer *_Nonnull peer, const uint8_t *_Nonn
 static bool is_groupnumber_valid(const Group_Chats *_Nonnull g_c, uint32_t groupnumber)
 {
     return groupnumber < g_c->num_chats
+           && groupnumber < g_c->chats_capacity
            && g_c->chats != nullptr
            && g_c->chats[groupnumber].status != GROUPCHAT_STATUS_NONE;
 }
@@ -253,9 +442,9 @@ static bool is_groupnumber_valid(const Group_Chats *_Nonnull g_c, uint32_t group
 /** @brief Make room for one more conference.
  *
  * The array doubles when it's full, so adding conferences one at a time takes
- * linear time whatever the allocator's realloc does.
+ * linear time whatever the allocator does.
  *
- * @retval false if mem_vrealloc fails.
+ * @retval false if allocation fails.
  * @retval true if it succeeds.
  */
 static bool grow_conferences(Group_Chats *_Nonnull g_c)
@@ -264,23 +453,41 @@ static bool grow_conferences(Group_Chats *_Nonnull g_c)
         return true;
     }
 
-    const uint32_t doubled = g_c->chats_capacity == 0 ? 1 : 2 * (uint32_t)g_c->chats_capacity;
+    const uint32_t doubled = g_c->chats_capacity == 0 ? 1U : 2U * (uint32_t)g_c->chats_capacity;
     const uint16_t capacity = doubled > UINT16_MAX ? UINT16_MAX : (uint16_t)doubled;
-    Group_c *newgroup_chats = (Group_c *)mem_vrealloc(g_c->mem, g_c->chats, capacity, sizeof(Group_c));
+    Group_c *newgroup_chats = (Group_c *)calloc(capacity, sizeof(Group_c));
 
     if (newgroup_chats == nullptr) {
         return false;
     }
 
-    g_c->chats = newgroup_chats;
-    g_c->chats_capacity = capacity;
+    const uint16_t old_cap = g_c->chats_capacity;
+    Group_c *old_chats = TOX_TAKE(g_c->chats);
+    TOX_SET(g_c->chats, g_c->chats_capacity, newgroup_chats, capacity);
+
+    if (old_chats != nullptr) {
+        const uint16_t move_count = min_u16(old_cap, capacity);
+
+        for (uint16_t i = 0; i < move_count; ++i) {
+            move_group_c(&g_c->chats[i], &old_chats[i]);
+        }
+
+        for (uint16_t i = move_count; i < old_cap; ++i) {
+            wipe_group_c(&old_chats[i]);
+        }
+
+        wipe_group_c(old_chats);
+        free(old_chats);
+    }
+
     return true;
 }
 
 static void setup_conference(Group_c *_Nonnull g)
 {
-    *g = empty_group_c;
+    wipe_group_c(g);
     g->maxfrozen = MAX_FROZEN_DEFAULT;
+    g->av_id = -1;
 }
 
 /** @brief Create a new empty groupchat connection.
@@ -290,10 +497,15 @@ static void setup_conference(Group_c *_Nonnull g)
  */
 static int32_t create_group_chat(Group_Chats *_Nonnull g_c)
 {
-    for (uint16_t i = g_c->first_free; i < g_c->num_chats; ++i) {
-        if (g_c->chats[i].status == GROUPCHAT_STATUS_NONE) {
-            g_c->first_free = i;
-            return i;
+    if (g_c->chats != nullptr) {
+        const uint16_t limit = min_u16(g_c->num_chats, g_c->chats_capacity);
+
+        for (uint16_t i = g_c->first_free; i < limit; ++i) {
+            if (g_c->chats[i].status == GROUPCHAT_STATUS_NONE) {
+                g_c->first_free = i;
+                setup_conference(&g_c->chats[i]);
+                return i;
+            }
         }
     }
 
@@ -304,6 +516,10 @@ static int32_t create_group_chat(Group_Chats *_Nonnull g_c)
     }
 
     if (grow_conferences(g_c)) {
+        if (g_c->chats == nullptr || g_c->num_chats >= g_c->chats_capacity) {
+            return -1;
+        }
+
         const uint16_t id = g_c->num_chats;
         ++g_c->num_chats;
         setup_conference(&g_c->chats[id]);
@@ -313,33 +529,26 @@ static int32_t create_group_chat(Group_Chats *_Nonnull g_c)
     return -1;
 }
 
-static void wipe_group_c(const Memory *_Nonnull mem, Group_c *_Nonnull g)
-{
-    mem_delete(mem, g->frozen);
-    mem_delete(mem, g->peers);
-    crypto_memzero(g, sizeof(Group_c));
-}
-
 /** @brief Wipe a groupchat.
  *
  * @retval true on success.
  */
 static bool wipe_group_chat(Group_Chats *_Nonnull g_c, uint32_t groupnumber)
 {
-    if (groupnumber >= g_c->num_chats || g_c->chats == nullptr) {
+    if (groupnumber >= g_c->num_chats || groupnumber >= g_c->chats_capacity || g_c->chats == nullptr) {
         return false;
     }
 
-    wipe_group_c(g_c->mem, &g_c->chats[groupnumber]);
+    wipe_group_c(&g_c->chats[groupnumber]);
 
     if (groupnumber < g_c->first_free) {
-        g_c->first_free = groupnumber;
+        g_c->first_free = (uint16_t)groupnumber;
     }
 
-    uint16_t i;
+    uint16_t i = min_u16(g_c->num_chats, g_c->chats_capacity);
 
-    for (i = g_c->num_chats; i != 0; --i) {
-        if (g_c->chats[i - 1].status != GROUPCHAT_STATUS_NONE) {
+    for (; i != 0; --i) {
+        if (g_c->chats[i - 1U].status != GROUPCHAT_STATUS_NONE) {
             break;
         }
     }
@@ -347,9 +556,18 @@ static bool wipe_group_chat(Group_Chats *_Nonnull g_c, uint32_t groupnumber)
     g_c->num_chats = i;
 
     if (g_c->num_chats == 0) {
-        mem_delete(g_c->mem, g_c->chats);
-        g_c->chats = nullptr;
-        g_c->chats_capacity = 0;
+        const uint16_t old_cap = g_c->chats_capacity;
+        Group_c *old_chats = TOX_TAKE(g_c->chats);
+        TOX_SET(g_c->chats, g_c->chats_capacity, nullptr, 0);
+
+        if (old_chats != nullptr) {
+            for (uint16_t j = 0; j < old_cap; ++j) {
+                wipe_group_c(&old_chats[j]);
+            }
+
+            wipe_group_c(old_chats);
+            free(old_chats);
+        }
     }
 
     return true;
@@ -357,7 +575,7 @@ static bool wipe_group_chat(Group_Chats *_Nonnull g_c, uint32_t groupnumber)
 
 static Group_c *_Nullable get_group_c(const Group_Chats *_Nonnull g_c, uint32_t groupnumber)
 {
-    if (!is_groupnumber_valid(g_c, groupnumber)) {
+    if (!is_groupnumber_valid(g_c, groupnumber) || g_c->chats == nullptr || groupnumber >= g_c->chats_capacity) {
         return nullptr;
     }
 
@@ -374,9 +592,15 @@ static Group_c *_Nullable get_group_c(const Group_Chats *_Nonnull g_c, uint32_t 
  */
 static int peer_in_group(const Group_c *_Nonnull g, const uint8_t real_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE])
 {
-    for (uint32_t i = 0; i < g->num_peers; ++i) {
+    if (g->peers == nullptr) {
+        return -1;
+    }
+
+    const uint32_t limit = min_u32(g->num_peers, g->peers_cap);
+
+    for (uint32_t i = 0; i < limit; ++i) {
         if (pk_equal(g->peers[i].real_pk, real_pk)) {
-            return i;
+            return (int)i;
         }
     }
 
@@ -385,9 +609,15 @@ static int peer_in_group(const Group_c *_Nonnull g, const uint8_t real_pk[_Nonnu
 
 static int frozen_in_group(const Group_c *_Nonnull g, const uint8_t real_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE])
 {
-    for (uint32_t i = 0; i < g->num_frozen; ++i) {
+    if (g->frozen == nullptr) {
+        return -1;
+    }
+
+    const uint32_t limit = min_u32(g->num_frozen, g->frozen_cap);
+
+    for (uint32_t i = 0; i < limit; ++i) {
         if (pk_equal(g->frozen[i].real_pk, real_pk)) {
-            return i;
+            return (int)i;
         }
     }
 
@@ -404,8 +634,16 @@ static int frozen_in_group(const Group_c *_Nonnull g, const uint8_t real_pk[_Non
  */
 static int32_t get_group_num(const Group_Chats *_Nonnull g_c, const uint8_t type, const uint8_t id[_Nonnull CRYPTO_PUBLIC_KEY_SIZE])
 {
-    for (uint16_t i = 0; i < g_c->num_chats; ++i) {
-        if (g_c->chats[i].type == type && group_id_eq(g_c->chats[i].id, id)) {
+    if (g_c->chats == nullptr) {
+        return -1;
+    }
+
+    const uint16_t limit = min_u16(g_c->num_chats, g_c->chats_capacity);
+
+    for (uint16_t i = 0; i < limit; ++i) {
+        if (g_c->chats[i].status != GROUPCHAT_STATUS_NONE
+                && g_c->chats[i].type == type
+                && group_id_eq(g_c->chats[i].id, id)) {
             return i;
         }
     }
@@ -415,8 +653,14 @@ static int32_t get_group_num(const Group_Chats *_Nonnull g_c, const uint8_t type
 
 int32_t conference_by_id(const Group_Chats *g_c, const uint8_t id[CRYPTO_PUBLIC_KEY_SIZE])
 {
-    for (uint16_t i = 0; i < g_c->num_chats; ++i) {
-        if (group_id_eq(g_c->chats[i].id, id)) {
+    if (g_c->chats == nullptr) {
+        return -1;
+    }
+
+    const uint16_t limit = min_u16(g_c->num_chats, g_c->chats_capacity);
+
+    for (uint16_t i = 0; i < limit; ++i) {
+        if (g_c->chats[i].status != GROUPCHAT_STATUS_NONE && group_id_eq(g_c->chats[i].id, id)) {
             return i;
         }
     }
@@ -434,9 +678,15 @@ int32_t conference_by_id(const Group_Chats *g_c, const uint8_t id[CRYPTO_PUBLIC_
  */
 static int get_peer_index(const Group_c *_Nonnull g, uint16_t peer_number)
 {
-    for (uint32_t i = 0; i < g->num_peers; ++i) {
+    if (g->peers == nullptr) {
+        return -1;
+    }
+
+    const uint32_t limit = min_u32(g->num_peers, g->peers_cap);
+
+    for (uint32_t i = 0; i < limit; ++i) {
         if (g->peers[i].peer_number == peer_number) {
-            return i;
+            return (int)i;
         }
     }
 
@@ -483,7 +733,7 @@ static bool pk_in_closest_peers(const Group_c *_Nonnull g, const uint8_t real_pk
  */
 static uint64_t closest_distance(const Group_c *_Nonnull g, unsigned int slot, const uint8_t real_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE])
 {
-    return slot < DESIRED_CLOSEST / 2
+    return slot < DESIRED_CLOSEST / 2U
            ? calculate_comp_value(g->real_pk, real_pk)
            : calculate_comp_value(real_pk, g->real_pk);
 }
@@ -520,7 +770,8 @@ static void add_to_closest(Group_c *_Nonnull g, const uint8_t real_pk[_Nonnull C
         return;
     }
 
-    Groupchat_Closest peer = {true};
+    Groupchat_Closest peer = {false, {0}, {0}};
+    peer.active = true;
     memcpy(peer.real_pk, real_pk, CRYPTO_PUBLIC_KEY_SIZE);
     memcpy(peer.temp_pk, temp_pk, CRYPTO_PUBLIC_KEY_SIZE);
 
@@ -528,7 +779,7 @@ static void add_to_closest(Group_c *_Nonnull g, const uint8_t real_pk[_Nonnull C
     while (peer.active) {
         const unsigned int slot = closest_slot(g, peer.real_pk);
 
-        if (slot == DESIRED_CLOSEST) {
+        if (slot >= DESIRED_CLOSEST) {
             return;
         }
 
@@ -542,17 +793,19 @@ static void add_to_closest(Group_c *_Nonnull g, const uint8_t real_pk[_Nonnull C
     }
 }
 
-static void remove_connection_reason(Group_Chats *_Nonnull g_c, Group_c *_Nonnull g, uint16_t i, uint8_t reason);
+static void remove_connection_reason(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                     Group_c *_Nonnull g, uint16_t i, uint8_t reason);
 
-static void purge_closest(Group_Chats *_Nonnull g_c, uint32_t groupnumber)
+static void purge_closest(Group_Chats *_Nonnull g_c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                          uint32_t groupnumber)
 {
     Group_c *g = get_group_c(g_c, groupnumber);
 
-    if (g == nullptr) {
+    if (g == nullptr || m->fr_c == nullptr) {
         return;
     }
 
-    for (uint32_t i = 0; i < MAX_GROUP_CONNECTIONS; ++i) {
+    for (uint16_t i = 0; i < MAX_GROUP_CONNECTIONS; ++i) {
         if (g->connections[i].type == GROUPCHAT_CONNECTION_NONE) {
             continue;
         }
@@ -561,23 +814,28 @@ static void purge_closest(Group_Chats *_Nonnull g_c, uint32_t groupnumber)
             continue;
         }
 
-        uint8_t real_pk[CRYPTO_PUBLIC_KEY_SIZE];
-        get_friendcon_public_keys(real_pk, nullptr, g_c->fr_c, g->connections[i].number);
+        uint8_t real_pk[CRYPTO_PUBLIC_KEY_SIZE] = {0};
+        get_friendcon_public_keys(real_pk, nullptr, m->fr_c, g->connections[i].number);
 
         if (!pk_in_closest_peers(g, real_pk)) {
-            remove_connection_reason(g_c, g, i, GROUPCHAT_CONNECTION_REASON_CLOSEST);
+            remove_connection_reason(m, env, g, i, GROUPCHAT_CONNECTION_REASON_CLOSEST);
         }
     }
 }
 
-static bool send_packet_online(const Friend_Connections *_Nonnull fr_c, int friendcon_id, uint16_t group_num, uint8_t type, const uint8_t *_Nonnull id);
+static bool send_packet_online(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                               int friendcon_id, uint16_t group_num, uint8_t type,
+                               const uint8_t id[_Nonnull GROUP_ID_LENGTH]);
 
-static int add_conn_to_groupchat(Group_Chats *_Nonnull g_c, int friendcon_id, Group_c *_Nonnull g, uint8_t reason, bool lock);
+static int add_conn_to_groupchat(Messenger *_Nonnull m, int friendcon_id, Group_c *_Nonnull g, uint8_t reason, bool lock);
 
-static void add_closest_connections(Group_Chats *_Nonnull g_c, uint32_t groupnumber, void *_Nullable userdata)
+static void add_closest_connections(Group_Chats *_Nonnull g_c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                    uint32_t groupnumber)
 {
     Group_c *g = get_group_c(g_c, groupnumber);
-    if (g == nullptr) {
+
+    if (g == nullptr || m->fr_c == nullptr || m->onion_c == nullptr
+            || m->dht == nullptr || m->net_crypto == nullptr || m->net == nullptr) {
         return;
     }
 
@@ -586,42 +844,47 @@ static void add_closest_connections(Group_Chats *_Nonnull g_c, uint32_t groupnum
             continue;
         }
 
-        int friendcon_id = getfriend_conn_id_pk(g_c->fr_c, g->closest_peers[i].real_pk);
+        int friendcon_id = getfriend_conn_id_pk(m->fr_c, g->closest_peers[i].real_pk);
 
         bool fresh = false;
 
         if (friendcon_id == -1) {
-            friendcon_id = new_friend_connection(g_c->fr_c, g->closest_peers[i].real_pk);
+            friendcon_id = new_friend_connection(m->fr_c, env->log, m->onion_c, g->closest_peers[i].real_pk);
             fresh = true;
 
             if (friendcon_id == -1) {
                 continue;
             }
 
-            set_dht_temp_pk(g_c->fr_c, friendcon_id, g->closest_peers[i].temp_pk, userdata);
+            set_dht_temp_pk(m->fr_c, env->log, env->mono_time, m->dht, m->net_crypto, m->onion_c, m->net,
+                            friendcon_id, g->closest_peers[i].temp_pk);
         }
 
-        const int connection_index = add_conn_to_groupchat(g_c, friendcon_id, g,
+        const int connection_index = add_conn_to_groupchat(m, friendcon_id, g,
                                      GROUPCHAT_CONNECTION_REASON_CLOSEST, !fresh);
 
         if (connection_index == -1) {
             if (fresh) {
-                kill_friend_connection(g_c->fr_c, friendcon_id);
+                kill_friend_connection(m->fr_c, env->log, env->mono_time, m->dht, m->net_crypto, m->onion_c, m->net,
+                                       friendcon_id);
             }
 
             continue;
         }
 
-        if (friend_con_connected(g_c->fr_c, friendcon_id) == FRIENDCONN_STATUS_CONNECTED
+        if ((uint32_t)connection_index < MAX_GROUP_CONNECTIONS
+                && friend_con_connected(m->fr_c, friendcon_id) == FRIENDCONN_STATUS_CONNECTED
                 && g->connections[connection_index].type == GROUPCHAT_CONNECTION_CONNECTING) {
-            send_packet_online(g_c->fr_c, friendcon_id, groupnumber, g->type, g->id);
+            send_packet_online(m, env, friendcon_id, (uint16_t)groupnumber, g->type, g->id);
         }
     }
 }
 
-static bool connect_to_closest(Group_Chats *_Nonnull g_c, uint32_t groupnumber, void *_Nullable userdata)
+static bool connect_to_closest(Group_Chats *_Nonnull g_c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                               uint32_t groupnumber)
 {
     Group_c *g = get_group_c(g_c, groupnumber);
+
     if (g == nullptr) {
         return false;
     }
@@ -630,15 +893,27 @@ static bool connect_to_closest(Group_Chats *_Nonnull g_c, uint32_t groupnumber, 
         return true;
     }
 
-    if (g->changed == GROUPCHAT_CLOSEST_CHANGE_REMOVED) {
-        for (uint32_t i = 0; i < g->num_peers; ++i) {
-            add_to_closest(g, g->peers[i].real_pk, g->peers[i].temp_pk);
+    if (g->changed == GROUPCHAT_CLOSEST_CHANGE_REMOVED && g->peers != nullptr) {
+        const uint32_t limit = min_u32(g->num_peers, g->peers_cap);
+
+        for (uint32_t i = 0; i < limit; ++i) {
+            uint8_t real_pk[CRYPTO_PUBLIC_KEY_SIZE];
+            uint8_t temp_pk[CRYPTO_PUBLIC_KEY_SIZE];
+            pk_copy(real_pk, g->peers[i].real_pk);
+            pk_copy(temp_pk, g->peers[i].temp_pk);
+            add_to_closest(g, real_pk, temp_pk);
         }
     }
 
-    purge_closest(g_c, groupnumber);
+    purge_closest(g_c, m, env, groupnumber);
 
-    add_closest_connections(g_c, groupnumber, userdata);
+    add_closest_connections(g_c, m, env, groupnumber);
+
+    g = get_group_c(g_c, groupnumber);
+
+    if (g == nullptr) {
+        return false;
+    }
 
     g->changed = GROUPCHAT_CLOSEST_CHANGE_NONE;
 
@@ -647,36 +922,37 @@ static bool connect_to_closest(Group_Chats *_Nonnull g_c, uint32_t groupnumber, 
 
 static int get_frozen_index(const Group_c *_Nonnull g, uint16_t peer_number)
 {
-    for (uint32_t i = 0; i < g->num_frozen; ++i) {
+    if (g->frozen == nullptr) {
+        return -1;
+    }
+
+    const uint32_t limit = min_u32(g->num_frozen, g->frozen_cap);
+
+    for (uint32_t i = 0; i < limit; ++i) {
         if (g->frozen[i].peer_number == peer_number) {
-            return i;
+            return (int)i;
         }
     }
 
     return -1;
 }
 
-static bool delete_frozen(const Memory *_Nonnull mem, Group_c *_Nonnull g, uint32_t frozen_index)
+static bool delete_frozen(Group_c *_Nonnull g, uint32_t frozen_index)
 {
-    if (frozen_index >= g->num_frozen) {
+    if (frozen_index >= g->num_frozen || g->frozen == nullptr || frozen_index >= g->frozen_cap) {
         return false;
     }
 
     --g->num_frozen;
 
     if (g->num_frozen == 0) {
-        mem_delete(mem, g->frozen);
-        g->frozen = nullptr;
+        realloc_frozen(g, 0);
     } else {
-        if (g->num_frozen != frozen_index) {
+        if (g->num_frozen != frozen_index && g->num_frozen < g->frozen_cap) {
             g->frozen[frozen_index] = g->frozen[g->num_frozen];
         }
 
-        Group_Peer *const frozen_temp = (Group_Peer *)mem_vrealloc(mem, g->frozen, g->num_frozen, sizeof(Group_Peer));
-
-        if (frozen_temp != nullptr) {
-            g->frozen = frozen_temp;
-        }
+        realloc_frozen(g, g->num_frozen);
     }
 
     return true;
@@ -687,68 +963,82 @@ static bool delete_frozen(const Memory *_Nonnull mem, Group_c *_Nonnull g, uint3
  * @return peer index if peer is in the conference.
  * @retval -1 otherwise, and on error.
  */
-static int note_peer_active(Group_Chats *_Nonnull g_c, uint32_t groupnumber, uint16_t peer_number, void *_Nullable userdata)
+static int note_peer_active(Group_Chats *_Nonnull g_c, const Messenger_Env *_Nonnull env,
+                            Tox_Events_State *_Nullable events, uint32_t groupnumber, uint16_t peer_number)
 {
     Group_c *g = get_group_c(g_c, groupnumber);
+
     if (g == nullptr) {
         return -1;
     }
 
     const int peer_index = get_peer_index(g, peer_number);
 
-    if (peer_index != -1) {
-        g->peers[peer_index].last_active = mono_time_get(g_c->mono_time);
+    if (peer_index != -1 && g->peers != nullptr && (uint32_t)peer_index < g->peers_cap) {
+        g->peers[peer_index].last_active = mono_time_get(env->mono_time);
         return peer_index;
     }
 
     const int frozen_index = get_frozen_index(g, peer_number);
 
-    if (frozen_index == -1) {
+    if (frozen_index == -1 || g->frozen == nullptr || (uint32_t)frozen_index >= g->frozen_cap) {
         return -1;
     }
 
     /* Now thaw the peer */
 
-    if (g->num_peers >= INT32_MAX) {
+    if (g->num_peers >= (uint32_t)INT32_MAX) {
         return -1;
     }
 
-    Group_Peer *temp = (Group_Peer *)mem_vrealloc(g_c->mem, g->peers, g->num_peers + 1, sizeof(Group_Peer));
+    if (!realloc_peers(g, g->num_peers + 1U)) {
+        return -1;
+    }
 
-    if (temp == nullptr) {
+    if (g->peers == nullptr || g->num_peers >= g->peers_cap) {
         return -1;
     }
 
     const uint32_t thawed_index = g->num_peers;
 
-    g->peers = temp;
     g->peers[thawed_index] = g->frozen[frozen_index];
     g->peers[thawed_index].temp_pk_updated = false;
-    g->peers[thawed_index].last_active = mono_time_get(g_c->mono_time);
+    g->peers[thawed_index].last_active = mono_time_get(env->mono_time);
 
-    add_to_closest(g, g->peers[thawed_index].real_pk, g->peers[thawed_index].temp_pk);
+    uint8_t real_pk[CRYPTO_PUBLIC_KEY_SIZE];
+    uint8_t temp_pk[CRYPTO_PUBLIC_KEY_SIZE];
+    pk_copy(real_pk, g->peers[thawed_index].real_pk);
+    pk_copy(temp_pk, g->peers[thawed_index].temp_pk);
+    add_to_closest(g, real_pk, temp_pk);
 
     ++g->num_peers;
 
-    delete_frozen(g_c->mem, g, frozen_index);
+    delete_frozen(g, (uint32_t)frozen_index);
 
-    if (g_c->peer_list_changed_callback != nullptr) {
-        g_c->peer_list_changed_callback(g_c->m, groupnumber, userdata);
+    if (events != nullptr) {
+        uint8_t conference_id[TOX_CONFERENCE_ID_SIZE];
+        event_conference_id(g_c, groupnumber, conference_id);
+        tox_events_handle_conference_peer_list_changed(groupnumber, conference_id, events);
     }
 
     if (g->peer_on_join != nullptr) {
-        g->peer_on_join(g->object, groupnumber, thawed_index);
+        g->peer_on_join(g->av_id, groupnumber, thawed_index);
     }
 
     g->need_send_name = true;
 
-    return thawed_index;
+    return (int)thawed_index;
 }
 
-static bool delpeer(Group_Chats *_Nonnull g_c, uint32_t groupnumber, int peer_index, void *_Nullable userdata);
-static void delete_any_peer_with_pk(Group_Chats *_Nonnull g_c, uint32_t groupnumber, const uint8_t real_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE], void *_Nullable userdata)
+static bool delpeer(Group_Chats *_Nonnull g_c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                    Tox_Events_State *_Nullable events, uint32_t groupnumber, int peer_index);
+
+static void delete_any_peer_with_pk(Group_Chats *_Nonnull g_c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                    Tox_Events_State *_Nullable events, uint32_t groupnumber,
+                                    const uint8_t real_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE])
 {
     Group_c *g = get_group_c(g_c, groupnumber);
+
     if (g == nullptr) {
         return;
     }
@@ -756,13 +1046,19 @@ static void delete_any_peer_with_pk(Group_Chats *_Nonnull g_c, uint32_t groupnum
     const int peer_index = peer_in_group(g, real_pk);
 
     if (peer_index >= 0) {
-        delpeer(g_c, groupnumber, peer_index, userdata);
+        delpeer(g_c, m, env, events, groupnumber, peer_index);
+    }
+
+    g = get_group_c(g_c, groupnumber);
+
+    if (g == nullptr) {
+        return;
     }
 
     const int frozen_index = frozen_in_group(g, real_pk);
 
     if (frozen_index >= 0) {
-        delete_frozen(g_c->mem, g, frozen_index);
+        delete_frozen(g, (uint32_t)frozen_index);
     }
 }
 
@@ -778,21 +1074,31 @@ static void delete_any_peer_with_pk(Group_Chats *_Nonnull g_c, uint32_t groupnum
  * @return peer_index if success or peer already in chat.
  * @retval -1 if error.
  */
-static int addpeer(Group_Chats *_Nonnull g_c, uint32_t groupnumber, const uint8_t real_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE], const uint8_t temp_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE],
-                   uint16_t peer_number, void *_Nullable userdata, bool fresh, bool do_gc_callback)
+static int addpeer(Group_Chats *_Nonnull g_c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                   Tox_Events_State *_Nullable events, uint32_t groupnumber,
+                   const uint8_t real_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE],
+                   const uint8_t temp_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE],
+                   uint16_t peer_number, bool fresh, bool do_gc_callback)
 {
     Group_c *g = get_group_c(g_c, groupnumber);
+
     if (g == nullptr) {
         return -1;
     }
 
-    const int peer_index = fresh ?
-                           note_peer_active(g_c, groupnumber, peer_number, userdata) :
-                           get_peer_index(g, peer_number);
+    const int peer_index = fresh
+                           ? note_peer_active(g_c, env, events, groupnumber, peer_number)
+                           : get_peer_index(g, peer_number);
 
-    if (peer_index != -1) {
+    g = get_group_c(g_c, groupnumber);
+
+    if (g == nullptr) {
+        return -1;
+    }
+
+    if (peer_index != -1 && g->peers != nullptr && (uint32_t)peer_index < g->peers_cap) {
         if (!pk_equal(g->peers[peer_index].real_pk, real_pk)) {
-            LOGGER_ERROR(g_c->m->log, "peer public key is incorrect for peer %d", peer_number);
+            LOGGER_ERROR(env->log, "peer public key is incorrect for peer %u", peer_number);
             return -1;
         }
 
@@ -807,7 +1113,7 @@ static int addpeer(Group_Chats *_Nonnull g_c, uint32_t groupnumber, const uint8_
     if (!fresh) {
         const int frozen_index = get_frozen_index(g, peer_number);
 
-        if (frozen_index != -1) {
+        if (frozen_index != -1 && g->frozen != nullptr && (uint32_t)frozen_index < g->frozen_cap) {
             if (!pk_equal(g->frozen[frozen_index].real_pk, real_pk)) {
                 return -1;
             }
@@ -818,56 +1124,77 @@ static int addpeer(Group_Chats *_Nonnull g_c, uint32_t groupnumber, const uint8_
         }
     }
 
-    delete_any_peer_with_pk(g_c, groupnumber, real_pk, userdata);
+    delete_any_peer_with_pk(g_c, m, env, events, groupnumber, real_pk);
+
+    g = get_group_c(g_c, groupnumber);
+
+    if (g == nullptr) {
+        return -1;
+    }
 
     if (g->num_peers >= MAX_GROUP_PEERS) {
         return -1;
     }
 
-    Group_Peer *temp = (Group_Peer *)mem_vrealloc(g_c->mem, g->peers, g->num_peers + 1, sizeof(Group_Peer));
-
-    if (temp == nullptr) {
+    if (!realloc_peers(g, g->num_peers + 1U)) {
         return -1;
     }
 
-    temp[g->num_peers] = empty_group_peer;
-    g->peers = temp;
+    if (g->peers == nullptr || g->num_peers >= g->peers_cap) {
+        return -1;
+    }
 
     const uint32_t new_index = g->num_peers;
 
+    g->peers[new_index] = make_empty_group_peer();
     pk_copy(g->peers[new_index].real_pk, real_pk);
     pk_copy(g->peers[new_index].temp_pk, temp_pk);
     g->peers[new_index].temp_pk_updated = true;
     g->peers[new_index].peer_number = peer_number;
-    g->peers[new_index].last_active = mono_time_get(g_c->mono_time);
-    g->peers[new_index].is_friend = getfriend_id(g_c->m, real_pk) != -1;
+    g->peers[new_index].last_active = mono_time_get(env->mono_time);
+    g->peers[new_index].is_friend = getfriend_id(m, real_pk) != -1;
     ++g->num_peers;
 
     add_to_closest(g, real_pk, temp_pk);
 
-    if (do_gc_callback && g_c->peer_list_changed_callback != nullptr) {
-        g_c->peer_list_changed_callback(g_c->m, groupnumber, userdata);
+    if (do_gc_callback && events != nullptr) {
+        uint8_t conference_id[TOX_CONFERENCE_ID_SIZE];
+        event_conference_id(g_c, groupnumber, conference_id);
+        tox_events_handle_conference_peer_list_changed(groupnumber, conference_id, events);
     }
 
     if (g->peer_on_join != nullptr) {
-        g->peer_on_join(g->object, groupnumber, new_index);
+        g->peer_on_join(g->av_id, groupnumber, new_index);
     }
 
-    return new_index;
+    return (int)new_index;
 }
 
-static void remove_connection(Group_Chats *_Nonnull g_c, Group_c *_Nonnull g, uint16_t i)
+static void remove_connection(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env, Group_c *_Nonnull g, uint16_t i)
 {
+    if (i >= MAX_GROUP_CONNECTIONS) {
+        return;
+    }
+
     if ((g->connections[i].reasons & GROUPCHAT_CONNECTION_REASON_INTRODUCER) != 0) {
         --g->num_introducer_connections;
     }
 
-    kill_friend_connection(g_c->fr_c, g->connections[i].number);
+    if (m->fr_c != nullptr && m->dht != nullptr && m->net_crypto != nullptr
+            && m->onion_c != nullptr && m->net != nullptr) {
+        kill_friend_connection(m->fr_c, env->log, env->mono_time, m->dht, m->net_crypto, m->onion_c, m->net,
+                               g->connections[i].number);
+    }
+
     g->connections[i].type = GROUPCHAT_CONNECTION_NONE;
 }
 
 static void remove_from_closest(Group_c *_Nonnull g, int peer_index)
 {
+    if (peer_index < 0 || g->peers == nullptr || (uint32_t)peer_index >= g->peers_cap) {
+        return;
+    }
+
     for (uint32_t i = 0; i < DESIRED_CLOSEST; ++i) {
         if (g->closest_peers[i].active
                 && pk_equal(g->closest_peers[i].real_pk, g->peers[peer_index].real_pk)) {
@@ -883,66 +1210,66 @@ static void remove_from_closest(Group_c *_Nonnull g, int peer_index)
  *
  * return true on success
  */
-static bool delpeer(Group_Chats *g_c, uint32_t groupnumber, int peer_index, void *userdata)
+static bool delpeer(Group_Chats *_Nonnull g_c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                    Tox_Events_State *_Nullable events, uint32_t groupnumber, int peer_index)
 {
     Group_c *g = get_group_c(g_c, groupnumber);
 
-    if (g == nullptr) {
+    if (g == nullptr || peer_index < 0 || g->peers == nullptr
+            || (uint32_t)peer_index >= g->num_peers || (uint32_t)peer_index >= g->peers_cap) {
         return false;
     }
 
     remove_from_closest(g, peer_index);
 
-    const int friendcon_id = getfriend_conn_id_pk(g_c->fr_c, g->peers[peer_index].real_pk);
+    if (m->fr_c != nullptr) {
+        const int friendcon_id = getfriend_conn_id_pk(m->fr_c, g->peers[peer_index].real_pk);
 
-    if (friendcon_id >= 0) {
-        for (uint32_t i = 0; i < MAX_GROUP_CONNECTIONS; ++i) {
-            if (g->connections[i].type == GROUPCHAT_CONNECTION_NONE) {
-                continue;
-            }
+        if (friendcon_id >= 0) {
+            for (uint16_t i = 0; i < MAX_GROUP_CONNECTIONS; ++i) {
+                if (g->connections[i].type == GROUPCHAT_CONNECTION_NONE) {
+                    continue;
+                }
 
-            if (g->connections[i].number == friendcon_id) {
-                remove_connection(g_c, g, i);
-                break;
+                if (g->connections[i].number == friendcon_id) {
+                    remove_connection(m, env, g, i);
+                    break;
+                }
             }
         }
     }
 
     --g->num_peers;
 
-    void *peer_object = g->peers[peer_index].object;
+    const int32_t peer_av_id = g->peers[peer_index].av_id;
 
     if (g->num_peers == 0) {
-        mem_delete(g_c->mem, g->peers);
-        g->peers = nullptr;
+        realloc_peers(g, 0);
     } else {
-        if (g->num_peers != (uint32_t)peer_index) {
+        if (g->num_peers != (uint32_t)peer_index && g->num_peers < g->peers_cap) {
             g->peers[peer_index] = g->peers[g->num_peers];
         }
 
-        Group_Peer *temp = (Group_Peer *)mem_vrealloc(g_c->mem, g->peers, g->num_peers, sizeof(Group_Peer));
-
-        if (temp != nullptr) {
-            g->peers = temp;
-        }
+        realloc_peers(g, g->num_peers);
     }
 
-    if (g_c->peer_list_changed_callback != nullptr) {
-        g_c->peer_list_changed_callback(g_c->m, groupnumber, userdata);
+    if (events != nullptr) {
+        uint8_t conference_id[TOX_CONFERENCE_ID_SIZE];
+        event_conference_id(g_c, groupnumber, conference_id);
+        tox_events_handle_conference_peer_list_changed(groupnumber, conference_id, events);
     }
 
     if (g->peer_on_leave != nullptr) {
-        g->peer_on_leave(g->object, groupnumber, peer_object);
+        g->peer_on_leave(g->av_id, groupnumber, peer_av_id);
     }
 
     return true;
 }
 
 /** Order peers with friends first and with more recently active earlier */
-static bool group_peer_less_handler(const void *_Nonnull object, const void *_Nonnull a, const void *_Nonnull b)
+static bool group_peer_less(const uint8_t *_Nonnull ctx, const Group_Peer *_Nonnull pa, const Group_Peer *_Nonnull pb)
 {
-    const Group_Peer *pa = (const Group_Peer *)a;
-    const Group_Peer *pb = (const Group_Peer *)b;
+    (void)ctx;
 
     if (((pa->is_friend ? 1 : 0) ^ (pb->is_friend ? 1 : 0)) != 0) {
         return pa->is_friend;
@@ -951,116 +1278,92 @@ static bool group_peer_less_handler(const void *_Nonnull object, const void *_No
     return cmp_uint(pb->last_active, pa->last_active) < 0;
 }
 
-static const void *_Nonnull group_peer_get_handler(const void *_Nonnull arr, uint32_t index)
-{
-    const Group_Peer *entries = (const Group_Peer *)arr;
-    return &entries[index];
-}
-
-static void group_peer_set_handler(void *_Nonnull arr, uint32_t index, const void *_Nonnull val)
-{
-    Group_Peer *entries = (Group_Peer *)arr;
-    const Group_Peer *entry = (const Group_Peer *)val;
-    entries[index] = *entry;
-}
-
-static void *_Nonnull group_peer_subarr_handler(void *_Nonnull arr, uint32_t index, uint32_t count)
-{
-    Group_Peer *entries = (Group_Peer *)arr;
-    return &entries[index];
-}
-
-static void *_Nullable group_peer_alloc_handler(const void *_Nonnull object, uint32_t count)
-{
-    const Memory *mem = (const Memory *)object;
-    Group_Peer *tmp = (Group_Peer *)mem_valloc(mem, count, sizeof(Group_Peer));
-
-    if (tmp == nullptr) {
-        return nullptr;
-    }
-
-    return tmp;
-}
-
-static void group_peer_delete_handler(const void *_Nonnull object, void *_Nonnull arr, uint32_t count)
-{
-    const Memory *mem = (const Memory *)object;
-    mem_delete(mem, arr);
-}
-
-static const Sort_Funcs group_peer_cmp_funcs = {
-    group_peer_less_handler,
-    group_peer_get_handler,
-    group_peer_set_handler,
-    group_peer_subarr_handler,
-    group_peer_alloc_handler,
-    group_peer_delete_handler,
-};
+TOX_DEFINE_MERGE_SORT(group_peer, Group_Peer, uint8_t, group_peer_less)
 
 /** @brief Delete frozen peers as necessary to ensure at most `g->maxfrozen` remain.
  *
  * @retval true if any frozen peers are removed.
  */
-static bool delete_old_frozen(Group_c *_Nonnull g, const Memory *_Nonnull mem)
+static bool delete_old_frozen(Group_c *_Nonnull g)
 {
     if (g->num_frozen <= g->maxfrozen) {
         return false;
     }
 
     if (g->maxfrozen == 0) {
-        mem_delete(mem, g->frozen);
-        g->frozen = nullptr;
+        realloc_frozen(g, 0);
         g->num_frozen = 0;
         return true;
     }
 
-    merge_sort(g->frozen, g->num_frozen, mem, &group_peer_cmp_funcs);
-
-    Group_Peer *temp = (Group_Peer *)mem_vrealloc(mem, g->frozen, g->maxfrozen, sizeof(Group_Peer));
-
-    if (temp == nullptr) {
+    if (g->frozen == nullptr) {
+        g->num_frozen = 0;
         return false;
     }
 
-    g->frozen = temp;
+    const uint32_t count = min_u32(g->num_frozen, g->frozen_cap);
+    const uint8_t dummy_ctx = 0;
+
+    if (!group_peer_merge_sort(g->frozen, count, &dummy_ctx)) {
+        return false;
+    }
+
+    if (!realloc_frozen(g, g->maxfrozen)) {
+        return false;
+    }
 
     g->num_frozen = g->maxfrozen;
 
     return true;
 }
 
-static bool try_send_rejoin(Group_Chats *_Nonnull g_c, Group_c *_Nonnull g, const uint8_t real_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE]);
+static bool try_send_rejoin(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                            Group_c *_Nonnull g, const uint8_t real_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE]);
 
-static bool freeze_peer(Group_Chats *_Nonnull g_c, uint32_t groupnumber, int peer_index, void *_Nullable userdata)
+static bool freeze_peer(Group_Chats *_Nonnull g_c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                        Tox_Events_State *_Nullable events, uint32_t groupnumber, int peer_index)
 {
     Group_c *g = get_group_c(g_c, groupnumber);
+
+    if (g == nullptr || peer_index < 0 || g->peers == nullptr
+            || (uint32_t)peer_index >= g->num_peers || (uint32_t)peer_index >= g->peers_cap) {
+        return false;
+    }
+
+    if (g->num_frozen >= (uint32_t)INT32_MAX) {
+        return false;
+    }
+
+    if (!realloc_frozen(g, g->num_frozen + 1U)) {
+        return false;
+    }
+
+    if (g->frozen == nullptr || g->num_frozen >= g->frozen_cap) {
+        return false;
+    }
+
+    const uint32_t frozen_idx = g->num_frozen;
+    g->frozen[frozen_idx] = g->peers[peer_index];
+    g->frozen[frozen_idx].av_id = -1;
+
+    uint8_t real_pk[CRYPTO_PUBLIC_KEY_SIZE];
+    pk_copy(real_pk, g->frozen[frozen_idx].real_pk);
+
+    if (!delpeer(g_c, m, env, events, groupnumber, peer_index)) {
+        return false;
+    }
+
+    g = get_group_c(g_c, groupnumber);
+
     if (g == nullptr) {
         return false;
     }
 
-    if (g->num_frozen >= INT32_MAX) {
-        return false;
-    }
-
-    Group_Peer *temp = (Group_Peer *)mem_vrealloc(g_c->mem, g->frozen, g->num_frozen + 1, sizeof(Group_Peer));
-
-    if (temp == nullptr) {
-        return false;
-    }
-
-    g->frozen = temp;
-    g->frozen[g->num_frozen] = g->peers[peer_index];
-    g->frozen[g->num_frozen].object = nullptr;
-
-    if (!delpeer(g_c, groupnumber, peer_index, userdata)) {
-        return false;
-    }
-
-    try_send_rejoin(g_c, g, g->frozen[g->num_frozen].real_pk);
+    try_send_rejoin(m, env, g, real_pk);
 
     ++g->num_frozen;
 
-    delete_old_frozen(g, g_c->mem);
+    delete_old_frozen(g);
 
     return true;
 }
@@ -1073,8 +1376,9 @@ static bool freeze_peer(Group_Chats *_Nonnull g_c, uint32_t groupnumber, int pee
  *
  * @retval true on success.
  */
-static bool setnick(Group_Chats *_Nonnull g_c, uint32_t groupnumber, int peer_index, const uint8_t *_Nonnull nick, uint16_t nick_len,
-                    void *_Nullable userdata, bool do_gc_callback)
+static bool setnick(Group_Chats *_Nonnull g_c, Tox_Events_State *_Nullable events,
+                    uint32_t groupnumber, int peer_index,
+                    const uint8_t *_Nonnull TOX_COUNTED_BY(nick_len) nick, uint16_t nick_len, bool do_gc_callback)
 {
     if (nick_len > MAX_NAME_LENGTH) {
         return false;
@@ -1082,13 +1386,14 @@ static bool setnick(Group_Chats *_Nonnull g_c, uint32_t groupnumber, int peer_in
 
     Group_c *g = get_group_c(g_c, groupnumber);
 
-    if (g == nullptr) {
+    if (g == nullptr || peer_index < 0 || g->peers == nullptr
+            || (uint32_t)peer_index >= g->num_peers || (uint32_t)peer_index >= g->peers_cap) {
         return false;
     }
 
     g->peers[peer_index].nick_updated = true;
 
-    if (g_peer_nick_eq(&g->peers[peer_index], nick, nick_len)) {
+    if (g_peer_nick_eq(&g->peers[peer_index], nick, (uint8_t)nick_len)) {
         /* same name as already stored */
         return true;
     }
@@ -1097,10 +1402,15 @@ static bool setnick(Group_Chats *_Nonnull g_c, uint32_t groupnumber, int peer_in
         memcpy(g->peers[peer_index].nick, nick, nick_len);
     }
 
-    g->peers[peer_index].nick_len = nick_len;
+    g->peers[peer_index].nick_len = (uint8_t)nick_len;
 
-    if (do_gc_callback && g_c->peer_name_callback != nullptr) {
-        g_c->peer_name_callback(g_c->m, groupnumber, peer_index, nick, nick_len, userdata);
+    if (do_gc_callback && events != nullptr) {
+        uint8_t conference_id[TOX_CONFERENCE_ID_SIZE];
+        event_conference_id(g_c, groupnumber, conference_id);
+        uint8_t peer_public_key[TOX_PUBLIC_KEY_SIZE];
+        event_conference_peer_public_key(g_c, groupnumber, (uint32_t)peer_index, peer_public_key);
+        tox_events_handle_conference_peer_name(groupnumber, conference_id, (uint32_t)peer_index,
+                                               peer_public_key, nick, nick_len, events);
     }
 
     return true;
@@ -1110,8 +1420,8 @@ static bool setnick(Group_Chats *_Nonnull g_c, uint32_t groupnumber, int peer_in
  *
  * @retval true on success.
  */
-static bool settitle(Group_Chats *_Nonnull g_c, uint32_t groupnumber, uint32_t peer_index, const uint8_t *_Nonnull title, uint8_t title_len,
-                     void *_Nullable userdata)
+static bool settitle(Group_Chats *_Nonnull g_c, Tox_Events_State *_Nullable events, uint32_t groupnumber,
+                     uint32_t peer_index, const uint8_t *_Nonnull TOX_COUNTED_BY(title_len) title, uint16_t title_len)
 {
     if (title_len > MAX_NAME_LENGTH || title_len == 0) {
         return false;
@@ -1123,27 +1433,34 @@ static bool settitle(Group_Chats *_Nonnull g_c, uint32_t groupnumber, uint32_t p
         return false;
     }
 
-    if (g_title_eq(g, title, title_len)) {
+    if (g_title_eq(g, title, (uint8_t)title_len)) {
         /* same title as already set */
         return true;
     }
 
     memcpy(g->title, title, title_len);
-    g->title_len = title_len;
+    g->title_len = (uint8_t)title_len;
 
     g->title_fresh = true;
 
-    if (g_c->title_callback != nullptr) {
-        g_c->title_callback(g_c->m, groupnumber, peer_index, title, title_len, userdata);
+    if (events != nullptr) {
+        uint8_t conference_id[TOX_CONFERENCE_ID_SIZE];
+        event_conference_id(g_c, groupnumber, conference_id);
+        uint8_t peer_public_key[TOX_PUBLIC_KEY_SIZE];
+        event_conference_peer_public_key(g_c, groupnumber, peer_index, peer_public_key);
+        tox_events_handle_conference_title(groupnumber, conference_id, peer_index, peer_public_key,
+                                           title, title_len, events);
     }
 
     return true;
 }
 
 /** Check if the group has no online connection, and freeze all peers if so */
-static void check_disconnected(Group_Chats *_Nonnull g_c, uint32_t groupnumber, void *_Nullable userdata)
+static void check_disconnected(Group_Chats *_Nonnull g_c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                               Tox_Events_State *_Nullable events, uint32_t groupnumber)
 {
     const Group_c *g = get_group_c(g_c, groupnumber);
+
     if (g == nullptr) {
         return;
     }
@@ -1155,16 +1472,26 @@ static void check_disconnected(Group_Chats *_Nonnull g_c, uint32_t groupnumber, 
     }
 
     for (uint32_t i = 0; i < g->num_peers; ++i) {
-        while (i < g->num_peers && !pk_equal(g->peers[i].real_pk, g->real_pk)) {
-            freeze_peer(g_c, groupnumber, i, userdata);
+        while (g->peers != nullptr && i < g->num_peers && i < g->peers_cap
+                && !pk_equal(g->peers[i].real_pk, g->real_pk)) {
+            if (!freeze_peer(g_c, m, env, events, groupnumber, (int)i)) {
+                return;
+            }
+
+            g = get_group_c(g_c, groupnumber);
+
+            if (g == nullptr) {
+                return;
+            }
         }
     }
 }
 
-static void set_conns_type_connections(Group_Chats *_Nonnull g_c, uint32_t groupnumber, int friendcon_id, uint8_t type,
-                                       void *_Nullable userdata)
+static void set_conns_type_connections(Group_Chats *_Nonnull g_c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                       Tox_Events_State *_Nullable events, uint32_t groupnumber, int friendcon_id, uint8_t type)
 {
     Group_c *g = get_group_c(g_c, groupnumber);
+
     if (g == nullptr) {
         return;
     }
@@ -1179,76 +1506,98 @@ static void set_conns_type_connections(Group_Chats *_Nonnull g_c, uint32_t group
         }
 
         if (type == GROUPCHAT_CONNECTION_ONLINE) {
-            send_packet_online(g_c->fr_c, friendcon_id, groupnumber, g->type, g->id);
+            send_packet_online(m, env, friendcon_id, (uint16_t)groupnumber, g->type, g->id);
         } else {
             g->connections[i].type = type;
-            check_disconnected(g_c, groupnumber, userdata);
+            check_disconnected(g_c, m, env, events, groupnumber);
+            g = get_group_c(g_c, groupnumber);
+
+            if (g == nullptr) {
+                return;
+            }
         }
     }
 }
 
 /** Set the type for all connections with friendcon_id */
-static void set_conns_status_groups(Group_Chats *_Nonnull g_c, int friendcon_id, uint8_t type, void *_Nullable userdata)
+static void set_conns_status_groups(Group_Chats *_Nonnull g_c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                    Tox_Events_State *_Nullable events, int friendcon_id, uint8_t type)
 {
-    for (uint16_t i = 0; i < g_c->num_chats; ++i) {
-        set_conns_type_connections(g_c, i, friendcon_id, type, userdata);
+    const uint16_t limit = min_u16(g_c->num_chats, g_c->chats_capacity);
+
+    for (uint16_t i = 0; i < limit; ++i) {
+        set_conns_type_connections(g_c, m, env, events, i, friendcon_id, type);
     }
 }
 
-static void rejoin_frozen_friend(Group_Chats *_Nonnull g_c, int friendcon_id)
+static void rejoin_frozen_friend(Group_Chats *_Nonnull g_c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                 int friendcon_id)
 {
-    uint8_t real_pk[CRYPTO_PUBLIC_KEY_SIZE];
-    get_friendcon_public_keys(real_pk, nullptr, g_c->fr_c, friendcon_id);
+    if (m->fr_c == nullptr) {
+        return;
+    }
 
-    for (uint16_t i = 0; i < g_c->num_chats; ++i) {
+    uint8_t real_pk[CRYPTO_PUBLIC_KEY_SIZE] = {0};
+
+    if (get_friendcon_public_keys(real_pk, nullptr, m->fr_c, friendcon_id) == -1) {
+        return;
+    }
+
+    const uint16_t limit = min_u16(g_c->num_chats, g_c->chats_capacity);
+
+    for (uint16_t i = 0; i < limit; ++i) {
         Group_c *g = get_group_c(g_c, i);
 
-        if (g == nullptr) {
+        if (g == nullptr || g->frozen == nullptr) {
             continue;
         }
 
-        for (uint32_t j = 0; j < g->num_frozen; ++j) {
+        const uint32_t flimit = min_u32(g->num_frozen, g->frozen_cap);
+
+        for (uint32_t j = 0; j < flimit; ++j) {
             if (pk_equal(g->frozen[j].real_pk, real_pk)) {
-                try_send_rejoin(g_c, g, real_pk);
+                try_send_rejoin(m, env, g, real_pk);
                 break;
             }
         }
     }
 }
 
-static int g_handle_any_status(void *_Nonnull object, int friendcon_id, bool status, void *_Nullable userdata)
+void group_handle_any_status(Group_Chats *g_c, Messenger *m, const Messenger_Env *env,
+                             Tox_Events_State *events, int friendcon_id, bool status)
 {
-    Group_Chats *g_c = (Group_Chats *)object;
-    if (status) {
-        rejoin_frozen_friend(g_c, friendcon_id);
-    }
+    (void)events;
 
-    return 0;
+    if (status) {
+        rejoin_frozen_friend(g_c, m, env, friendcon_id);
+    }
 }
 
-static int g_handle_status(void *_Nonnull object, int friendcon_id, bool status, void *_Nullable userdata)
+int group_handle_status(Group_Chats *g_c, Messenger *m, const Messenger_Env *env,
+                        Tox_Events_State *events, int friendcon_id, bool status)
 {
-    Group_Chats *g_c = (Group_Chats *)object;
     if (status) { /* Went online */
-        set_conns_status_groups(g_c, friendcon_id, GROUPCHAT_CONNECTION_ONLINE, userdata);
+        set_conns_status_groups(g_c, m, env, events, friendcon_id, GROUPCHAT_CONNECTION_ONLINE);
     } else { /* Went offline */
-        set_conns_status_groups(g_c, friendcon_id, GROUPCHAT_CONNECTION_CONNECTING, userdata);
+        set_conns_status_groups(g_c, m, env, events, friendcon_id, GROUPCHAT_CONNECTION_CONNECTING);
         // TODO(irungentoo): remove timedout connections?
     }
 
     return 0;
 }
 
-static int g_handle_packet(void *_Nonnull object, int friendcon_id, const uint8_t *_Nonnull data, uint16_t length, void *_Nullable userdata);
-static int handle_lossy(void *_Nonnull object, int friendcon_id, const uint8_t *_Nonnull data, uint16_t length, void *_Nullable userdata);
 /** @brief Add friend to group chat.
  *
  * @return connections index on success
  * @retval -1 on failure.
  */
-static int add_conn_to_groupchat(Group_Chats *g_c, int friendcon_id, Group_c *g, uint8_t reason,
+static int add_conn_to_groupchat(Messenger *_Nonnull m, int friendcon_id, Group_c *_Nonnull g, uint8_t reason,
                                  bool lock)
 {
+    if (m->fr_c == nullptr) {
+        return -1;
+    }
+
     uint16_t empty = MAX_GROUP_CONNECTIONS;
     uint16_t ind = MAX_GROUP_CONNECTIONS;
 
@@ -1270,15 +1619,13 @@ static int add_conn_to_groupchat(Group_Chats *g_c, int friendcon_id, Group_c *g,
         }
 
         if (lock) {
-            friend_connection_lock(g_c->fr_c, friendcon_id);
+            friend_connection_lock(m->fr_c, friendcon_id);
         }
 
         g->connections[empty].type = GROUPCHAT_CONNECTION_CONNECTING;
         g->connections[empty].number = friendcon_id;
         g->connections[empty].reasons = 0;
-        // TODO(irungentoo):
-        friend_connection_callbacks(g_c->m->fr_c, friendcon_id, GROUPCHAT_CALLBACK_INDEX, &g_handle_status, &g_handle_packet,
-                                    &handle_lossy, g_c, friendcon_id);
+        friend_connection_set_callback_id(m->fr_c, friendcon_id, GROUPCHAT_CALLBACK_INDEX, true, friendcon_id);
         ind = empty;
     }
 
@@ -1290,33 +1637,44 @@ static int add_conn_to_groupchat(Group_Chats *g_c, int friendcon_id, Group_c *g,
         }
     }
 
-    return ind;
+    return (int)ind;
 }
 
-static bool send_peer_introduced(const Group_Chats *_Nonnull g_c, int friendcon_id, uint16_t group_num);
+static bool send_peer_introduced(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                 int friendcon_id, uint16_t group_num);
 
 /** @brief Removes reason for keeping connection.
  *
  * Kills connection if this was the last reason.
  */
-static void remove_connection_reason(Group_Chats *g_c, Group_c *g, uint16_t i, uint8_t reason)
+static void remove_connection_reason(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                     Group_c *_Nonnull g, uint16_t i, uint8_t reason)
 {
+    if (i >= MAX_GROUP_CONNECTIONS) {
+        return;
+    }
+
     if ((g->connections[i].reasons & reason) == 0) {
         return;
     }
 
-    g->connections[i].reasons &= ~reason;
+    g->connections[i].reasons &= (uint8_t)~reason;
 
     if (reason == GROUPCHAT_CONNECTION_REASON_INTRODUCER) {
         --g->num_introducer_connections;
 
         if (g->connections[i].type == GROUPCHAT_CONNECTION_ONLINE) {
-            send_peer_introduced(g_c, g->connections[i].number, g->connections[i].group_number);
+            send_peer_introduced(m, env, g->connections[i].number, g->connections[i].group_number);
         }
     }
 
     if (g->connections[i].reasons == 0) {
-        kill_friend_connection(g_c->fr_c, g->connections[i].number);
+        if (m->fr_c != nullptr && m->dht != nullptr && m->net_crypto != nullptr
+                && m->onion_c != nullptr && m->net != nullptr) {
+            kill_friend_connection(m->fr_c, env->log, env->mono_time, m->dht, m->net_crypto, m->onion_c, m->net,
+                                   g->connections[i].number);
+        }
+
         g->connections[i].type = GROUPCHAT_CONNECTION_NONE;
     }
 }
@@ -1329,11 +1687,16 @@ static void remove_connection_reason(Group_Chats *g_c, Group_c *g, uint16_t i, u
  * @return group number on success.
  * @retval -1 on failure.
  */
-int add_groupchat(Group_Chats *g_c, const Random *rng, uint8_t type)
+int add_groupchat(Group_Chats *g_c, Messenger *m, const Messenger_Env *env,
+                  Tox_Events_State *events, const Random *rng, uint8_t type)
 {
+    if (m->net_crypto == nullptr || m->dht == nullptr) {
+        return -1;
+    }
+
     const int32_t groupnumber = create_group_chat(g_c);
 
-    if (groupnumber == -1) {
+    if (groupnumber == -1 || g_c->chats == nullptr || (uint32_t)groupnumber >= g_c->chats_capacity) {
         return -1;
     }
 
@@ -1343,20 +1706,25 @@ int add_groupchat(Group_Chats *g_c, const Random *rng, uint8_t type)
     g->type = type;
     new_symmetric_key(rng, g->id);
     g->peer_number = 0; /* Founder is peer 0. */
-    memcpy(g->real_pk, nc_get_self_public_key(g_c->m->net_crypto), CRYPTO_PUBLIC_KEY_SIZE);
-    const int peer_index = addpeer(g_c, groupnumber, g->real_pk, dht_get_self_public_key(g_c->m->dht), 0, nullptr, true,
-                                   false);
+    uint8_t self_pk[CRYPTO_PUBLIC_KEY_SIZE];
+    uint8_t dht_pk[CRYPTO_PUBLIC_KEY_SIZE];
+    pk_copy(self_pk, nc_get_self_public_key(m->net_crypto));
+    pk_copy(dht_pk, dht_get_self_public_key(m->dht));
+    memcpy(g->real_pk, self_pk, CRYPTO_PUBLIC_KEY_SIZE);
+    const int peer_index = addpeer(g_c, m, env, events, (uint32_t)groupnumber, self_pk, dht_pk, 0, true, false);
 
     if (peer_index == -1) {
         return -1;
     }
 
-    setnick(g_c, groupnumber, peer_index, g_c->m->name, g_c->m->name_length, nullptr, false);
+    const uint16_t name_len = min_u16(m->name_length, MAX_NAME_LENGTH);
+    setnick(g_c, events, (uint32_t)groupnumber, peer_index, m->name, name_len, false);
 
     return groupnumber;
 }
 
-static bool group_leave(const Group_Chats *_Nonnull g_c, uint32_t groupnumber, bool permanent);
+static bool group_leave(Group_Chats *_Nonnull g_c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                        uint32_t groupnumber, bool permanent);
 
 /** @brief Delete a groupchat from the chats array, informing the group first as
  * appropriate.
@@ -1364,15 +1732,23 @@ static bool group_leave(const Group_Chats *_Nonnull g_c, uint32_t groupnumber, b
  * @retval true on success.
  * @retval false if groupnumber is invalid.
  */
-bool del_groupchat(Group_Chats *g_c, uint32_t groupnumber, bool leave_permanently)
+bool del_groupchat(Group_Chats *g_c, Messenger *m, const Messenger_Env *env,
+                   Tox_Events_State *events, uint32_t groupnumber, bool leave_permanently)
 {
+    (void)events;
     Group_c *g = get_group_c(g_c, groupnumber);
 
     if (g == nullptr) {
         return false;
     }
 
-    group_leave(g_c, groupnumber, leave_permanently);
+    group_leave(g_c, m, env, groupnumber, leave_permanently);
+
+    g = get_group_c(g_c, groupnumber);
+
+    if (g == nullptr) {
+        return false;
+    }
 
     for (uint32_t i = 0; i < MAX_GROUP_CONNECTIONS; ++i) {
         if (g->connections[i].type == GROUPCHAT_CONNECTION_NONE) {
@@ -1380,19 +1756,28 @@ bool del_groupchat(Group_Chats *g_c, uint32_t groupnumber, bool leave_permanentl
         }
 
         g->connections[i].type = GROUPCHAT_CONNECTION_NONE;
-        kill_friend_connection(g_c->fr_c, g->connections[i].number);
+
+        if (m->fr_c != nullptr && m->dht != nullptr && m->net_crypto != nullptr
+                && m->onion_c != nullptr && m->net != nullptr) {
+            kill_friend_connection(m->fr_c, env->log, env->mono_time, m->dht, m->net_crypto, m->onion_c, m->net,
+                                   g->connections[i].number);
+        }
     }
 
-    for (uint32_t i = 0; i < g->num_peers; ++i) {
-        if (g->peer_on_leave != nullptr) {
-            g->peer_on_leave(g->object, groupnumber, g->peers[i].object);
-            g->peers[i].object = nullptr;
+    if (g->peers != nullptr) {
+        const uint32_t plimit = min_u32(g->num_peers, g->peers_cap);
+
+        for (uint32_t i = 0; i < plimit; ++i) {
+            if (g->peer_on_leave != nullptr) {
+                g->peer_on_leave(g->av_id, groupnumber, g->peers[i].av_id);
+                g->peers[i].av_id = -1;
+            }
         }
     }
 
     if (g->group_on_delete != nullptr) {
-        g->group_on_delete(g->object, groupnumber);
-        g->object = nullptr;
+        g->group_on_delete(g->av_id, groupnumber);
+        g->av_id = -1;
     }
 
     return wipe_group_chat(g_c, groupnumber);
@@ -1401,10 +1786,12 @@ bool del_groupchat(Group_Chats *g_c, uint32_t groupnumber, bool leave_permanentl
 static const Group_Peer *_Nullable peer_in_list(const Group_c *_Nonnull g, uint32_t peernumber, bool frozen)
 {
     if (frozen) {
-        return peernumber < g->num_frozen ? &g->frozen[peernumber] : nullptr;
+        return (g->frozen != nullptr && peernumber < g->num_frozen && peernumber < g->frozen_cap)
+               ? &g->frozen[peernumber] : nullptr;
     }
 
-    return peernumber < g->num_peers ? &g->peers[peernumber] : nullptr;
+    return (g->peers != nullptr && peernumber < g->num_peers && peernumber < g->peers_cap)
+           ? &g->peers[peernumber] : nullptr;
 }
 
 /**
@@ -1417,7 +1804,8 @@ static const Group_Peer *_Nullable peer_in_list(const Group_c *_Nonnull g, uint3
  * @retval -1 if groupnumber is invalid.
  * @retval -2 if peernumber is invalid.
  */
-int group_peer_pubkey(const Group_Chats *g_c, uint32_t groupnumber, uint32_t peernumber, uint8_t *pk, bool frozen)
+int group_peer_pubkey(const Group_Chats *g_c, uint32_t groupnumber, uint32_t peernumber,
+                      uint8_t pk[CRYPTO_PUBLIC_KEY_SIZE], bool frozen)
 {
     const Group_c *g = get_group_c(g_c, groupnumber);
 
@@ -1467,7 +1855,8 @@ int group_peername_size(const Group_Chats *g_c, uint32_t groupnumber, uint32_t p
  * @retval -2 if peernumber is invalid.
  * @retval -3 if it doesn't fit.
  */
-int group_peername(const Group_Chats *g_c, uint32_t groupnumber, uint32_t peernumber, uint8_t *name, uint32_t name_size, bool frozen)
+int group_peername(const Group_Chats *g_c, uint32_t groupnumber, uint32_t peernumber,
+                   uint8_t *TOX_COUNTED_BY_OR_NULL(name_size) name, uint32_t name_size, bool frozen)
 {
     const Group_c *g = get_group_c(g_c, groupnumber);
 
@@ -1485,7 +1874,7 @@ int group_peername(const Group_Chats *g_c, uint32_t groupnumber, uint32_t peernu
         return 0;
     }
 
-    if (name == nullptr || name_size < peer->nick_len) {
+    if (name == nullptr || name_size < peer->nick_len || peer->nick_len > MAX_NAME_LENGTH) {
         return -3;
     }
 
@@ -1510,7 +1899,7 @@ int group_frozen_last_active(const Group_Chats *g_c, uint32_t groupnumber, uint3
         return -1;
     }
 
-    if (peernumber >= g->num_frozen) {
+    if (g->frozen == nullptr || peernumber >= g->num_frozen || peernumber >= g->frozen_cap) {
         return -2;
     }
 
@@ -1523,7 +1912,7 @@ int group_frozen_last_active(const Group_Chats *g_c, uint32_t groupnumber, uint3
  * @retval 0 on success.
  * @retval -1 if groupnumber is invalid.
  */
-int group_set_max_frozen(const Group_Chats *g_c, uint32_t groupnumber, uint32_t maxfrozen)
+int group_set_max_frozen(Group_Chats *g_c, uint32_t groupnumber, uint32_t maxfrozen)
 {
     Group_c *g = get_group_c(g_c, groupnumber);
 
@@ -1532,7 +1921,7 @@ int group_set_max_frozen(const Group_Chats *g_c, uint32_t groupnumber, uint32_t 
     }
 
     g->maxfrozen = maxfrozen;
-    delete_old_frozen(g, g_c->mem);
+    delete_old_frozen(g);
     return 0;
 }
 
@@ -1548,7 +1937,7 @@ int group_number_peers(const Group_Chats *g_c, uint32_t groupnumber, bool frozen
         return -1;
     }
 
-    return frozen ? g->num_frozen : g->num_peers;
+    return frozen ? (int)g->num_frozen : (int)g->num_peers;
 }
 
 /**
@@ -1566,7 +1955,7 @@ int group_peernumber_is_ours(const Group_Chats *g_c, uint32_t groupnumber, uint3
         return -1;
     }
 
-    if (peernumber >= g->num_peers) {
+    if (g->peers == nullptr || peernumber >= g->num_peers || peernumber >= g->peers_cap) {
         return -2;
     }
 
@@ -1598,7 +1987,8 @@ int group_get_type(const Group_Chats *g_c, uint32_t groupnumber)
  * @retval false on failure.
  * @retval true on success.
  */
-bool conference_get_id(const Group_Chats *g_c, uint32_t groupnumber, uint8_t *id)
+bool conference_get_id(const Group_Chats *g_c, uint32_t groupnumber,
+                       uint8_t *TOX_COUNTED_BY_OR_NULL(CRYPTO_PUBLIC_KEY_SIZE) id)
 {
     const Group_c *g = get_group_c(g_c, groupnumber);
 
@@ -1607,7 +1997,7 @@ bool conference_get_id(const Group_Chats *g_c, uint32_t groupnumber, uint8_t *id
     }
 
     if (id != nullptr) {
-        memcpy(id, g->id, sizeof(g->id));
+        memcpy(id, g->id, CRYPTO_PUBLIC_KEY_SIZE);
     }
 
     return true;
@@ -1618,19 +2008,30 @@ bool conference_get_id(const Group_Chats *g_c, uint32_t groupnumber, uint8_t *id
  * @retval true on success
  * @retval false on failure
  */
-static bool send_packet_group_peer(const Friend_Connections *_Nonnull fr_c, int friendcon_id, uint8_t packet_id, uint16_t group_num, const uint8_t *_Nonnull data, uint16_t length)
+static bool send_packet_group_peer(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                   int friendcon_id, uint8_t packet_id, uint16_t group_num,
+                                   const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length)
 {
-    if (1 + sizeof(uint16_t) + length > MAX_CRYPTO_DATA_SIZE) {
+    if (1U + sizeof(uint16_t) + length > MAX_CRYPTO_DATA_SIZE) {
+        return false;
+    }
+
+    if (m->fr_c == nullptr || m->net_crypto == nullptr || m->net == nullptr) {
         return false;
     }
 
     group_num = net_htons(group_num);
-    const uint32_t packet_size = 1 + sizeof(uint16_t) + length;
-    VLA(uint8_t, packet, packet_size);
+    const uint16_t packet_size = (uint16_t)(1U + sizeof(uint16_t) + length);
+    uint8_t packet[MAX_CRYPTO_DATA_SIZE];
     packet[0] = packet_id;
     memcpy(packet + 1, &group_num, sizeof(uint16_t));
-    memcpy(packet + 1 + sizeof(uint16_t), data, length);
-    return write_cryptpacket(friendconn_net_crypto(fr_c), friend_connection_crypt_connection_id(fr_c, friendcon_id),
+
+    if (length > 0) {
+        memcpy(packet + 1 + sizeof(uint16_t), data, length);
+    }
+
+    return write_cryptpacket(m->net_crypto, env->log, env->mono_time, m->net,
+                             friend_connection_crypt_connection_id(m->fr_c, friendcon_id),
                              packet, packet_size, false) != -1;
 }
 
@@ -1639,19 +2040,30 @@ static bool send_packet_group_peer(const Friend_Connections *_Nonnull fr_c, int 
  * @retval true on success
  * @retval false on failure
  */
-static bool send_lossy_group_peer(const Friend_Connections *_Nonnull fr_c, int friendcon_id, uint8_t packet_id, uint16_t group_num, const uint8_t *_Nonnull data, uint16_t length)
+static bool send_lossy_group_peer(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                  int friendcon_id, uint8_t packet_id, uint16_t group_num,
+                                  const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length)
 {
-    if (1 + sizeof(uint16_t) + length > MAX_CRYPTO_DATA_SIZE) {
+    if (1U + sizeof(uint16_t) + length > MAX_CRYPTO_DATA_SIZE) {
+        return false;
+    }
+
+    if (m->fr_c == nullptr || m->net_crypto == nullptr || m->net == nullptr) {
         return false;
     }
 
     group_num = net_htons(group_num);
-    const uint32_t packet_size = 1 + sizeof(uint16_t) + length;
-    VLA(uint8_t, packet, packet_size);
+    const uint16_t packet_size = (uint16_t)(1U + sizeof(uint16_t) + length);
+    uint8_t packet[MAX_CRYPTO_DATA_SIZE];
     packet[0] = packet_id;
     memcpy(packet + 1, &group_num, sizeof(uint16_t));
-    memcpy(packet + 1 + sizeof(uint16_t), data, length);
-    return send_lossy_cryptpacket(friendconn_net_crypto(fr_c), friend_connection_crypt_connection_id(fr_c, friendcon_id),
+
+    if (length > 0) {
+        memcpy(packet + 1 + sizeof(uint16_t), data, length);
+    }
+
+    return send_lossy_cryptpacket(m->net_crypto, env->log, env->mono_time, m->net,
+                                  friend_connection_crypt_connection_id(m->fr_c, friendcon_id),
                                   packet, packet_size) != -1;
 }
 
@@ -1662,8 +2074,10 @@ static bool send_lossy_group_peer(const Friend_Connections *_Nonnull fr_c, int f
  * @retval -2 if invite packet failed to send.
  * @retval -3 if we are not connected to the group chat.
  */
-int invite_friend(const Group_Chats *g_c, int32_t friendnumber, uint32_t groupnumber)
+int invite_friend(const Group_Chats *g_c, Messenger *m, const Messenger_Env *env,
+                  Tox_Events_State *events, int32_t friendnumber, uint32_t groupnumber)
 {
+    (void)events;
     const Group_c *g = get_group_c(g_c, groupnumber);
 
     if (g == nullptr) {
@@ -1681,7 +2095,7 @@ int invite_friend(const Group_Chats *g_c, int32_t friendnumber, uint32_t groupnu
     invite[1 + sizeof(groupchat_num)] = g->type;
     memcpy(invite + 1 + sizeof(groupchat_num) + 1, g->id, GROUP_ID_LENGTH);
 
-    if (send_conference_invite_packet(g_c->m, friendnumber, invite, sizeof(invite))) {
+    if (send_conference_invite_packet(m, env, friendnumber, invite, sizeof(invite))) {
         return 0;
     }
 
@@ -1692,32 +2106,41 @@ int invite_friend(const Group_Chats *g_c, int32_t friendnumber, uint32_t groupnu
  * @retval true if a packet was sent.
  * @retval false otherwise.
  */
-static bool try_send_rejoin(Group_Chats *g_c, Group_c *g, const uint8_t real_pk[CRYPTO_PUBLIC_KEY_SIZE])
+static bool try_send_rejoin(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                            Group_c *_Nonnull g, const uint8_t real_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE])
 {
-    const int friendcon_id = getfriend_conn_id_pk(g_c->fr_c, real_pk);
+    if (m->fr_c == nullptr || m->net_crypto == nullptr || m->net == nullptr) {
+        return false;
+    }
+
+    const int friendcon_id = getfriend_conn_id_pk(m->fr_c, real_pk);
 
     if (friendcon_id == -1) {
         return false;
     }
 
-    uint8_t packet[1 + 1 + GROUP_ID_LENGTH];
+    uint8_t packet[1U + 1U + GROUP_ID_LENGTH];
     packet[0] = PACKET_ID_REJOIN_CONFERENCE;
     packet[1] = g->type;
     memcpy(packet + 2, g->id, GROUP_ID_LENGTH);
 
-    if (write_cryptpacket(friendconn_net_crypto(g_c->fr_c), friend_connection_crypt_connection_id(g_c->fr_c, friendcon_id),
+    if (write_cryptpacket(m->net_crypto, env->log, env->mono_time, m->net,
+                          friend_connection_crypt_connection_id(m->fr_c, friendcon_id),
                           packet, sizeof(packet), false) == -1) {
         return false;
     }
 
-    add_conn_to_groupchat(g_c, friendcon_id, g, GROUPCHAT_CONNECTION_REASON_INTRODUCER, true);
+    add_conn_to_groupchat(m, friendcon_id, g, GROUPCHAT_CONNECTION_REASON_INTRODUCER, true);
 
     return true;
 }
 
-static bool send_peer_query(const Group_Chats *_Nonnull g_c, int friendcon_id, uint16_t group_num);
+static bool send_peer_query(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                            int friendcon_id, uint16_t group_num);
 
-static bool send_invite_response(Group_Chats *_Nonnull g_c, int groupnumber, int32_t friendnumber, const uint8_t *_Nonnull data, uint16_t length);
+static bool send_invite_response(Group_Chats *_Nonnull g_c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                 uint32_t groupnumber, int32_t friendnumber,
+                                 const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length);
 
 /** @brief Join a group (we need to have been invited first).
  *
@@ -1732,9 +2155,12 @@ static bool send_invite_response(Group_Chats *_Nonnull g_c, int groupnumber, int
  * @retval -5 if group instance failed to initialize.
  * @retval -6 if join packet fails to send.
  */
-int join_groupchat(Group_Chats *g_c, int32_t friendnumber, uint8_t expected_type, const uint8_t *data, uint16_t length)
+int join_groupchat(Group_Chats *g_c, Messenger *m, const Messenger_Env *env,
+                   Tox_Events_State *events, int32_t friendnumber, uint8_t expected_type,
+                   const uint8_t *TOX_COUNTED_BY(length) data, uint16_t length)
 {
-    if (length != sizeof(uint16_t) + 1 + GROUP_ID_LENGTH) {
+    (void)events;
+    if (length != sizeof(uint16_t) + 1U + GROUP_ID_LENGTH) {
         return -1;
     }
 
@@ -1742,38 +2168,47 @@ int join_groupchat(Group_Chats *g_c, int32_t friendnumber, uint8_t expected_type
         return -2;
     }
 
-    const int friendcon_id = getfriendcon_id(g_c->m, friendnumber);
+    const int friendcon_id = getfriendcon_id(m, friendnumber);
 
     if (friendcon_id == -1) {
         return -3;
     }
 
-    if (get_group_num(g_c, data[sizeof(uint16_t)], data + sizeof(uint16_t) + 1) != -1) {
+    if (get_group_num(g_c, data[sizeof(uint16_t)], data + sizeof(uint16_t) + 1U) != -1) {
         return -4;
     }
 
-    const int groupnumber = create_group_chat(g_c);
+    if (m->net_crypto == nullptr) {
+        return -5;
+    }
 
-    if (groupnumber == -1) {
+    const int32_t groupnumber = create_group_chat(g_c);
+
+    if (groupnumber == -1 || g_c->chats == nullptr || (uint32_t)groupnumber >= g_c->chats_capacity) {
         return -5;
     }
 
     Group_c *g = &g_c->chats[groupnumber];
 
     g->status = GROUPCHAT_STATUS_VALID;
-    memcpy(g->real_pk, nc_get_self_public_key(g_c->m->net_crypto), CRYPTO_PUBLIC_KEY_SIZE);
+    memcpy(g->real_pk, nc_get_self_public_key(m->net_crypto), CRYPTO_PUBLIC_KEY_SIZE);
 
-    if (!send_invite_response(g_c, groupnumber, friendnumber, data, length)) {
-        g->status = GROUPCHAT_STATUS_NONE;
+    if (!send_invite_response(g_c, m, env, (uint32_t)groupnumber, friendnumber, data, length)) {
+        wipe_group_chat(g_c, (uint32_t)groupnumber);
         return -6;
     }
 
     return groupnumber;
 }
 
-static bool send_invite_response(Group_Chats *g_c, int groupnumber, int32_t friendnumber, const uint8_t *data,
-                                 uint16_t length)
+static bool send_invite_response(Group_Chats *_Nonnull g_c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                 uint32_t groupnumber, int32_t friendnumber,
+                                 const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length)
 {
+    if (length != sizeof(uint16_t) + 1U + GROUP_ID_LENGTH) {
+        return false;
+    }
+
     Group_c *g = get_group_c(g_c, groupnumber);
 
     if (g == nullptr) {
@@ -1782,17 +2217,17 @@ static bool send_invite_response(Group_Chats *g_c, int groupnumber, int32_t frie
 
     const bool member = g->status == GROUPCHAT_STATUS_CONNECTED;
 
-    const uint32_t response_size = member ? INVITE_MEMBER_PACKET_SIZE : INVITE_ACCEPT_PACKET_SIZE;
-    VLA(uint8_t, response, response_size);
+    const uint16_t response_size = (uint16_t)(member ? INVITE_MEMBER_PACKET_SIZE : INVITE_ACCEPT_PACKET_SIZE);
+    uint8_t response[INVITE_MEMBER_PACKET_SIZE];
     response[0] = member ? INVITE_MEMBER_ID : INVITE_ACCEPT_ID;
-    net_pack_u16(response + 1, groupnumber);
+    net_pack_u16(response + 1, (uint16_t)groupnumber);
     memcpy(response + 1 + sizeof(uint16_t), data, length);
 
     if (member) {
         net_pack_u16(response + 1 + sizeof(uint16_t) + length, g->peer_number);
     }
 
-    if (!send_conference_invite_packet(g_c->m, friendnumber, response, response_size)) {
+    if (!send_conference_invite_packet(m, env, friendnumber, response, response_size)) {
         return false;
     }
 
@@ -1801,27 +2236,27 @@ static bool send_invite_response(Group_Chats *g_c, int groupnumber, int32_t frie
         memcpy(g->id, data + sizeof(uint16_t) + 1, GROUP_ID_LENGTH);
     }
 
-    uint16_t other_groupnum;
+    uint16_t other_groupnum = 0;
     net_unpack_u16(data, &other_groupnum);
 
-    const int friendcon_id = getfriendcon_id(g_c->m, friendnumber);
+    const int friendcon_id = getfriendcon_id(m, friendnumber);
 
     if (friendcon_id == -1) {
         return false;
     }
 
-    const int connection_index = add_conn_to_groupchat(g_c, friendcon_id, g, GROUPCHAT_CONNECTION_REASON_INTRODUCER, true);
+    const int connection_index = add_conn_to_groupchat(m, friendcon_id, g, GROUPCHAT_CONNECTION_REASON_INTRODUCER, true);
 
     if (member) {
-        add_conn_to_groupchat(g_c, friendcon_id, g, GROUPCHAT_CONNECTION_REASON_INTRODUCING, false);
+        add_conn_to_groupchat(m, friendcon_id, g, GROUPCHAT_CONNECTION_REASON_INTRODUCING, false);
     }
 
-    if (connection_index != -1) {
+    if (connection_index != -1 && (uint32_t)connection_index < MAX_GROUP_CONNECTIONS) {
         g->connections[connection_index].group_number = other_groupnum;
         g->connections[connection_index].type = GROUPCHAT_CONNECTION_ONLINE;
     }
 
-    send_peer_query(g_c, friendcon_id, other_groupnum);
+    send_peer_query(m, env, friendcon_id, other_groupnum);
 
     return true;
 }
@@ -1832,54 +2267,12 @@ void group_lossy_packet_registerhandler(Group_Chats *g_c, uint8_t byte, lossy_pa
     g_c->lossy_packethandlers[byte] = function;
 }
 
-/** Set the callback for group invites. */
-void g_callback_group_invite(Group_Chats *g_c, g_conference_invite_cb *function)
-{
-    g_c->invite_callback = function;
-}
-
-/** Set the callback for group connection. */
-void g_callback_group_connected(Group_Chats *g_c, g_conference_connected_cb *function)
-{
-    g_c->connected_callback = function;
-}
-
-/** Set the callback for group messages. */
-void g_callback_group_message(Group_Chats *g_c, g_conference_message_cb *function)
-{
-    g_c->message_callback = function;
-}
-
-/** @brief Set callback function for peer nickname changes.
- *
- * It gets called every time a peer changes their nickname.
- */
-void g_callback_peer_name(Group_Chats *g_c, peer_name_cb *function)
-{
-    g_c->peer_name_callback = function;
-}
-
-/** @brief Set callback function for peer list changes.
- *
- * It gets called every time the name list changes(new peer, deleted peer)
- */
-void g_callback_peer_list_changed(Group_Chats *g_c, peer_list_changed_cb *function)
-{
-    g_c->peer_list_changed_callback = function;
-}
-
-/** Set callback function for title changes. */
-void g_callback_group_title(Group_Chats *g_c, title_cb *function)
-{
-    g_c->title_callback = function;
-}
-
 /** @brief Set a function to be called when a new peer joins a group chat.
  *
  * @retval 0 on success.
  * @retval -1 on failure.
  */
-int callback_groupchat_peer_new(const Group_Chats *g_c, uint32_t groupnumber, peer_on_join_cb *function)
+int callback_groupchat_peer_new(Group_Chats *g_c, uint32_t groupnumber, peer_on_join_cb *function)
 {
     Group_c *g = get_group_c(g_c, groupnumber);
 
@@ -1896,7 +2289,7 @@ int callback_groupchat_peer_new(const Group_Chats *g_c, uint32_t groupnumber, pe
  * @retval 0 on success.
  * @retval -1 on failure.
  */
-int callback_groupchat_peer_delete(const Group_Chats *g_c, uint32_t groupnumber, peer_on_leave_cb *function)
+int callback_groupchat_peer_delete(Group_Chats *g_c, uint32_t groupnumber, peer_on_leave_cb *function)
 {
     Group_c *g = get_group_c(g_c, groupnumber);
 
@@ -1913,7 +2306,7 @@ int callback_groupchat_peer_delete(const Group_Chats *g_c, uint32_t groupnumber,
  * @retval 0 on success.
  * @retval -1 on failure.
  */
-int callback_groupchat_delete(const Group_Chats *g_c, uint32_t groupnumber, group_on_delete_cb *function)
+int callback_groupchat_delete(Group_Chats *g_c, uint32_t groupnumber, group_on_delete_cb *function)
 {
     Group_c *g = get_group_c(g_c, groupnumber);
 
@@ -1925,20 +2318,26 @@ int callback_groupchat_delete(const Group_Chats *g_c, uint32_t groupnumber, grou
     return 0;
 }
 
-static int send_message_group(const Group_Chats *_Nonnull g_c, uint32_t groupnumber, uint8_t message_id, const uint8_t *_Nullable data,
-                              uint16_t len);
+static int send_message_group(Group_Chats *_Nonnull g_c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                              uint32_t groupnumber, uint8_t message_id,
+                              const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(len) data, uint16_t len);
+
 /** @brief send a ping message
  * return true on success
  */
-static bool group_ping_send(const Group_Chats *_Nonnull g_c, uint32_t groupnumber)
+static bool group_ping_send(Group_Chats *_Nonnull g_c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                            uint32_t groupnumber)
 {
-    return send_message_group(g_c, groupnumber, GROUP_MESSAGE_PING_ID, nullptr, 0) > 0;
+    return send_message_group(g_c, m, env, groupnumber, GROUP_MESSAGE_PING_ID, nullptr, 0) > 0;
 }
 
 /** @brief send a new_peer message
  * return true on success
  */
-static bool group_new_peer_send(const Group_Chats *_Nonnull g_c, uint32_t groupnumber, uint16_t peer_num, const uint8_t *_Nonnull real_pk, const uint8_t *_Nonnull temp_pk)
+static bool group_new_peer_send(Group_Chats *_Nonnull g_c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                uint32_t groupnumber, uint16_t peer_num,
+                                const uint8_t real_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE],
+                                const uint8_t temp_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE])
 {
     uint8_t packet[GROUP_MESSAGE_NEW_PEER_LENGTH];
 
@@ -1947,51 +2346,55 @@ static bool group_new_peer_send(const Group_Chats *_Nonnull g_c, uint32_t groupn
     memcpy(packet + sizeof(uint16_t), real_pk, CRYPTO_PUBLIC_KEY_SIZE);
     memcpy(packet + sizeof(uint16_t) + CRYPTO_PUBLIC_KEY_SIZE, temp_pk, CRYPTO_PUBLIC_KEY_SIZE);
 
-    return send_message_group(g_c, groupnumber, GROUP_MESSAGE_NEW_PEER_ID, packet, sizeof(packet)) > 0;
+    return send_message_group(g_c, m, env, groupnumber, GROUP_MESSAGE_NEW_PEER_ID, packet, sizeof(packet)) > 0;
 }
 
 /** @brief send a kill_peer message
  * return true on success
  */
-static bool group_kill_peer_send(const Group_Chats *_Nonnull g_c, uint32_t groupnumber, uint16_t peer_num)
+static bool group_kill_peer_send(Group_Chats *_Nonnull g_c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                 uint32_t groupnumber, uint16_t peer_num)
 {
     uint8_t packet[GROUP_MESSAGE_KILL_PEER_LENGTH];
 
     peer_num = net_htons(peer_num);
     memcpy(packet, &peer_num, sizeof(uint16_t));
 
-    return send_message_group(g_c, groupnumber, GROUP_MESSAGE_KILL_PEER_ID, packet, sizeof(packet)) > 0;
+    return send_message_group(g_c, m, env, groupnumber, GROUP_MESSAGE_KILL_PEER_ID, packet, sizeof(packet)) > 0;
 }
 
 /** @brief send a freeze_peer message
  * return true on success
  */
-static bool group_freeze_peer_send(const Group_Chats *_Nonnull g_c, uint32_t groupnumber, uint16_t peer_num)
+static bool group_freeze_peer_send(Group_Chats *_Nonnull g_c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                   uint32_t groupnumber, uint16_t peer_num)
 {
     uint8_t packet[GROUP_MESSAGE_KILL_PEER_LENGTH];
 
     peer_num = net_htons(peer_num);
     memcpy(packet, &peer_num, sizeof(uint16_t));
 
-    return send_message_group(g_c, groupnumber, GROUP_MESSAGE_FREEZE_PEER_ID, packet, sizeof(packet)) > 0;
+    return send_message_group(g_c, m, env, groupnumber, GROUP_MESSAGE_FREEZE_PEER_ID, packet, sizeof(packet)) > 0;
 }
 
 /** @brief send a name message
  * return true on success
  */
-static bool group_name_send(const Group_Chats *_Nonnull g_c, uint32_t groupnumber, const uint8_t *_Nonnull nick, uint16_t nick_len)
+static bool group_name_send(Group_Chats *_Nonnull g_c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                            uint32_t groupnumber, const uint8_t *_Nonnull TOX_COUNTED_BY(nick_len) nick, uint16_t nick_len)
 {
     if (nick_len > MAX_NAME_LENGTH) {
         return false;
     }
 
-    return send_message_group(g_c, groupnumber, GROUP_MESSAGE_NAME_ID, nick, nick_len) > 0;
+    return send_message_group(g_c, m, env, groupnumber, GROUP_MESSAGE_NAME_ID, nick, nick_len) > 0;
 }
 
 /** @brief send message to announce leaving group
  * return true on success
  */
-static bool group_leave(const Group_Chats *g_c, uint32_t groupnumber, bool permanent)
+static bool group_leave(Group_Chats *_Nonnull g_c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                        uint32_t groupnumber, bool permanent)
 {
     const Group_c *g = get_group_c(g_c, groupnumber);
 
@@ -2000,10 +2403,10 @@ static bool group_leave(const Group_Chats *g_c, uint32_t groupnumber, bool perma
     }
 
     if (permanent) {
-        return group_kill_peer_send(g_c, groupnumber, g->peer_number);
-    } else {
-        return group_freeze_peer_send(g_c, groupnumber, g->peer_number);
+        return group_kill_peer_send(g_c, m, env, groupnumber, g->peer_number);
     }
+
+    return group_freeze_peer_send(g_c, m, env, groupnumber, g->peer_number);
 }
 
 /** @brief set the group's title, limited to MAX_NAME_LENGTH.
@@ -2012,8 +2415,11 @@ static bool group_leave(const Group_Chats *g_c, uint32_t groupnumber, bool perma
  * @retval -2 if title is too long or empty.
  * @retval -3 if packet fails to send.
  */
-int group_title_send(const Group_Chats *g_c, uint32_t groupnumber, const uint8_t *title, uint8_t title_len)
+int group_title_send(Group_Chats *g_c, Messenger *m, const Messenger_Env *env,
+                     Tox_Events_State *events, uint32_t groupnumber,
+                     const uint8_t *TOX_COUNTED_BY(title_len) title, uint8_t title_len)
 {
+    (void)events;
     Group_c *g = get_group_c(g_c, groupnumber);
 
     if (g == nullptr) {
@@ -2036,7 +2442,7 @@ int group_title_send(const Group_Chats *g_c, uint32_t groupnumber, const uint8_t
         return 0;
     }
 
-    if (send_message_group(g_c, groupnumber, GROUP_MESSAGE_TITLE_ID, title, title_len) > 0) {
+    if (send_message_group(g_c, m, env, groupnumber, GROUP_MESSAGE_TITLE_ID, title, title_len) > 0) {
         return 0;
     }
 
@@ -2069,7 +2475,8 @@ int group_title_get_size(const Group_Chats *g_c, uint32_t groupnumber)
  * @retval -2 if title is too long or empty.
  * @retval -3 if it doesn't fit.
  */
-int group_title_get(const Group_Chats *g_c, uint32_t groupnumber, uint8_t *title, uint32_t title_size)
+int group_title_get(const Group_Chats *g_c, uint32_t groupnumber,
+                    uint8_t *TOX_COUNTED_BY_OR_NULL(title_size) title, uint32_t title_size)
 {
     const Group_c *g = get_group_c(g_c, groupnumber);
 
@@ -2093,14 +2500,14 @@ static bool get_peer_number(const Group_c *_Nonnull g, const uint8_t real_pk[_No
 {
     const int peer_index = peer_in_group(g, real_pk);
 
-    if (peer_index >= 0) {
+    if (peer_index >= 0 && g->peers != nullptr && (uint32_t)peer_index < g->peers_cap) {
         *peer_number = g->peers[peer_index].peer_number;
         return true;
     }
 
     const int frozen_index = frozen_in_group(g, real_pk);
 
-    if (frozen_index >= 0) {
+    if (frozen_index >= 0 && g->frozen != nullptr && (uint32_t)frozen_index < g->frozen_cap) {
         *peer_number = g->frozen[frozen_index].peer_number;
         return true;
     }
@@ -2108,10 +2515,10 @@ static bool get_peer_number(const Group_c *_Nonnull g, const uint8_t real_pk[_No
     return false;
 }
 
-static void handle_friend_invite_packet(Messenger *_Nonnull m, uint32_t friend_number, const uint8_t *_Nonnull cookie, uint16_t length,
-                                        void *_Nullable user_data)
+void group_handle_invite_packet(Group_Chats *g_c, Messenger *m, const Messenger_Env *env,
+                                Tox_Events_State *events, uint32_t friend_number,
+                                const uint8_t *TOX_COUNTED_BY(length) cookie, uint16_t length)
 {
-    Group_Chats *g_c = m->conferences_object;
     if (length <= 1) {
         return;
     }
@@ -2128,22 +2535,27 @@ static void handle_friend_invite_packet(Messenger *_Nonnull m, uint32_t friend_n
                 return;
             }
 
-            const int groupnumber = get_group_num(g_c, type, cookie + 1 + sizeof(uint16_t) + 1);
+            const int32_t groupnumber = get_group_num(g_c, type, cookie + 1 + sizeof(uint16_t) + 1);
 
             const uint8_t *invite_data = cookie + 1;
-            const uint16_t invite_length = length - 1;
+            const uint16_t invite_length = (uint16_t)(length - 1U);
 
             if (groupnumber == -1) {
-                if (g_c->invite_callback != nullptr) {
-                    g_c->invite_callback(m, friend_number, type, invite_data, invite_length, user_data);
+                if (events != nullptr) {
+                    uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE];
+                    event_friend_public_key(m, friend_number, friend_public_key);
+                    tox_events_handle_conference_invite(friend_number, friend_public_key,
+                                                        groupchat_type_to_tox(type),
+                                                        invite_data, invite_length, events);
                 }
 
                 return;
             } else {
-                const Group_c *g = get_group_c(g_c, groupnumber);
+                const Group_c *g = get_group_c(g_c, (uint32_t)groupnumber);
 
                 if (g != nullptr && g->status == GROUPCHAT_STATUS_CONNECTED) {
-                    send_invite_response(g_c, groupnumber, m_friend_number(friend_number), invite_data, invite_length);
+                    send_invite_response(g_c, m, env, (uint32_t)groupnumber,
+                                         m_friend_number(friend_number), invite_data, invite_length);
                 }
             }
 
@@ -2158,8 +2570,8 @@ static void handle_friend_invite_packet(Messenger *_Nonnull m, uint32_t friend_n
                 return;
             }
 
-            uint16_t other_groupnum;
-            uint16_t groupnum;
+            uint16_t other_groupnum = 0;
+            uint16_t groupnum = 0;
             net_unpack_u16(cookie + 1, &other_groupnum);
             net_unpack_u16(cookie + 1 + sizeof(uint16_t), &groupnum);
 
@@ -2169,18 +2581,18 @@ static void handle_friend_invite_packet(Messenger *_Nonnull m, uint32_t friend_n
                 return;
             }
 
-            if (cookie[1 + sizeof(uint16_t) * 2] != g->type) {
+            if (cookie[1 + sizeof(uint16_t) * 2U] != g->type) {
                 return;
             }
 
-            if (!group_id_eq(cookie + 1 + sizeof(uint16_t) * 2 + 1, g->id)) {
+            if (!group_id_eq(cookie + 1 + sizeof(uint16_t) * 2U + 1, g->id)) {
                 return;
             }
 
-            uint16_t peer_number;
+            uint16_t peer_number = 0;
 
             if (member) {
-                net_unpack_u16(cookie + 1 + sizeof(uint16_t) * 2 + 1 + GROUP_ID_LENGTH, &peer_number);
+                net_unpack_u16(cookie + 1 + sizeof(uint16_t) * 2U + 1 + GROUP_ID_LENGTH, &peer_number);
             } else {
                 /* TODO(irungentoo): what if two people enter the group at the
                  * same time and are given the same peer_number by different
@@ -2199,6 +2611,10 @@ static void handle_friend_invite_packet(Messenger *_Nonnull m, uint32_t friend_n
                 }
             }
 
+            if (m->fr_c == nullptr) {
+                return;
+            }
+
             const int friendcon_id = getfriendcon_id(m, m_friend_number(friend_number));
 
             if (friendcon_id == -1) {
@@ -2206,25 +2622,31 @@ static void handle_friend_invite_packet(Messenger *_Nonnull m, uint32_t friend_n
                 return;
             }
 
-            uint8_t real_pk[CRYPTO_PUBLIC_KEY_SIZE];
-            uint8_t temp_pk[CRYPTO_PUBLIC_KEY_SIZE];
-            get_friendcon_public_keys(real_pk, temp_pk, g_c->fr_c, friendcon_id);
+            uint8_t real_pk[CRYPTO_PUBLIC_KEY_SIZE] = {0};
+            uint8_t temp_pk[CRYPTO_PUBLIC_KEY_SIZE] = {0};
+            get_friendcon_public_keys(real_pk, temp_pk, m->fr_c, friendcon_id);
 
-            addpeer(g_c, groupnum, real_pk, temp_pk, peer_number, user_data, true, true);
-            const int connection_index = add_conn_to_groupchat(g_c, friendcon_id, g,
+            addpeer(g_c, m, env, events, groupnum, real_pk, temp_pk, peer_number, true, true);
+            g = get_group_c(g_c, groupnum);
+
+            if (g == nullptr) {
+                return;
+            }
+
+            const int connection_index = add_conn_to_groupchat(m, friendcon_id, g,
                                          GROUPCHAT_CONNECTION_REASON_INTRODUCING, true);
 
             if (member) {
-                add_conn_to_groupchat(g_c, friendcon_id, g, GROUPCHAT_CONNECTION_REASON_INTRODUCER, false);
-                send_peer_query(g_c, friendcon_id, other_groupnum);
+                add_conn_to_groupchat(m, friendcon_id, g, GROUPCHAT_CONNECTION_REASON_INTRODUCER, false);
+                send_peer_query(m, env, friendcon_id, other_groupnum);
             }
 
-            if (connection_index != -1) {
+            if (connection_index != -1 && (uint32_t)connection_index < MAX_GROUP_CONNECTIONS) {
                 g->connections[connection_index].group_number = other_groupnum;
                 g->connections[connection_index].type = GROUPCHAT_CONNECTION_ONLINE;
             }
 
-            group_new_peer_send(g_c, groupnum, peer_number, real_pk, temp_pk);
+            group_new_peer_send(g_c, m, env, groupnum, peer_number, real_pk, temp_pk);
 
             break;
         }
@@ -2248,7 +2670,7 @@ static int friend_in_connections(const Group_c *_Nonnull g, int friendcon_id)
         }
 
         if (g->connections[i].number == friendcon_id) {
-            return i;
+            return (int)i;
         }
     }
 
@@ -2269,38 +2691,47 @@ static unsigned int count_connected(const Group_c *_Nonnull g)
     return count;
 }
 
-static bool send_packet_online(const Friend_Connections *fr_c, int friendcon_id, uint16_t group_num,
-                               uint8_t type, const uint8_t *id)
+static bool send_packet_online(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                               int friendcon_id, uint16_t group_num,
+                               uint8_t type, const uint8_t id[_Nonnull GROUP_ID_LENGTH])
 {
-    uint8_t packet[1 + ONLINE_PACKET_DATA_SIZE];
+    if (m->fr_c == nullptr || m->net_crypto == nullptr || m->net == nullptr) {
+        return false;
+    }
+
+    uint8_t packet[1U + ONLINE_PACKET_DATA_SIZE];
     group_num = net_htons(group_num);
     packet[0] = PACKET_ID_ONLINE_PACKET;
     memcpy(packet + 1, &group_num, sizeof(uint16_t));
     packet[1 + sizeof(uint16_t)] = type;
     memcpy(packet + 1 + sizeof(uint16_t) + 1, id, GROUP_ID_LENGTH);
-    return write_cryptpacket(friendconn_net_crypto(fr_c), friend_connection_crypt_connection_id(fr_c, friendcon_id), packet,
+    return write_cryptpacket(m->net_crypto, env->log, env->mono_time, m->net,
+                             friend_connection_crypt_connection_id(m->fr_c, friendcon_id), packet,
                              sizeof(packet), false) != -1;
 }
 
-static bool ping_groupchat(const Group_Chats *_Nonnull g_c, uint32_t groupnumber);
+static bool ping_groupchat(Group_Chats *_Nonnull g_c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                           uint32_t groupnumber);
 
-static int handle_packet_online(const Group_Chats *_Nonnull g_c, int friendcon_id, const uint8_t *_Nonnull data, uint16_t length)
+static int handle_packet_online(Group_Chats *_Nonnull g_c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                int friendcon_id,
+                                const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length)
 {
     if (length != ONLINE_PACKET_DATA_SIZE) {
         return -1;
     }
 
-    const int groupnumber = get_group_num(g_c, data[sizeof(uint16_t)], data + sizeof(uint16_t) + 1);
+    const int32_t groupnumber = get_group_num(g_c, data[sizeof(uint16_t)], data + sizeof(uint16_t) + 1);
 
     if (groupnumber == -1) {
         return -1;
     }
 
-    uint16_t other_groupnum;
+    uint16_t other_groupnum = 0;
     memcpy(&other_groupnum, data, sizeof(uint16_t));
     other_groupnum = net_ntohs(other_groupnum);
 
-    Group_c *g = get_group_c(g_c, groupnumber);
+    Group_c *g = get_group_c(g_c, (uint32_t)groupnumber);
 
     if (g == nullptr) {
         return -1;
@@ -2308,7 +2739,7 @@ static int handle_packet_online(const Group_Chats *_Nonnull g_c, int friendcon_i
 
     const int index = friend_in_connections(g, friendcon_id);
 
-    if (index == -1) {
+    if (index == -1 || (uint32_t)index >= MAX_GROUP_CONNECTIONS) {
         return -1;
     }
 
@@ -2317,67 +2748,80 @@ static int handle_packet_online(const Group_Chats *_Nonnull g_c, int friendcon_i
     }
 
     if (count_connected(g) == 0 || (g->connections[index].reasons & GROUPCHAT_CONNECTION_REASON_INTRODUCER) != 0) {
-        send_peer_query(g_c, friendcon_id, other_groupnum);
+        send_peer_query(m, env, friendcon_id, other_groupnum);
     }
 
     g->connections[index].group_number = other_groupnum;
     g->connections[index].type = GROUPCHAT_CONNECTION_ONLINE;
-    send_packet_online(g_c->fr_c, friendcon_id, groupnumber, g->type, g->id);
+    send_packet_online(m, env, friendcon_id, (uint16_t)groupnumber, g->type, g->id);
 
-    if ((g->connections[index].reasons & GROUPCHAT_CONNECTION_REASON_INTRODUCING) != 0) {
-        uint8_t real_pk[CRYPTO_PUBLIC_KEY_SIZE];
-        uint8_t temp_pk[CRYPTO_PUBLIC_KEY_SIZE];
-        get_friendcon_public_keys(real_pk, temp_pk, g_c->fr_c, friendcon_id);
+    if ((g->connections[index].reasons & GROUPCHAT_CONNECTION_REASON_INTRODUCING) != 0 && m->fr_c != nullptr) {
+        uint8_t real_pk[CRYPTO_PUBLIC_KEY_SIZE] = {0};
+        uint8_t temp_pk[CRYPTO_PUBLIC_KEY_SIZE] = {0};
+        get_friendcon_public_keys(real_pk, temp_pk, m->fr_c, friendcon_id);
 
         const int peer_index = peer_in_group(g, real_pk);
 
-        if (peer_index != -1) {
-            group_new_peer_send(g_c, groupnumber, g->peers[peer_index].peer_number, real_pk, temp_pk);
+        if (peer_index != -1 && g->peers != nullptr && (uint32_t)peer_index < g->peers_cap) {
+            const uint16_t peer_num = g->peers[peer_index].peer_number;
+            group_new_peer_send(g_c, m, env, (uint32_t)groupnumber, peer_num, real_pk, temp_pk);
+            g = get_group_c(g_c, (uint32_t)groupnumber);
+
+            if (g == nullptr) {
+                return -1;
+            }
         }
 
         g->need_send_name = true;
     }
 
-    ping_groupchat(g_c, groupnumber);
+    ping_groupchat(g_c, m, env, (uint32_t)groupnumber);
 
     return 0;
 }
 
-static int handle_packet_rejoin(Group_Chats *_Nonnull g_c, int friendcon_id, const uint8_t *_Nonnull data, uint16_t length,
-                                void *_Nullable userdata)
+static int handle_packet_rejoin(Group_Chats *_Nonnull g_c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                Tox_Events_State *_Nullable events, int friendcon_id,
+                                const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length)
 {
-    if (length < 1 + GROUP_ID_LENGTH) {
+    if (length < 1U + GROUP_ID_LENGTH || m->fr_c == nullptr) {
         return -1;
     }
 
-    const int32_t groupnum = get_group_num(g_c, *data, data + 1);
+    const int32_t groupnum = get_group_num(g_c, data[0], data + 1);
 
     if (groupnum == -1) {
         return -1;
     }
 
-    Group_c *g = get_group_c(g_c, groupnum);
+    Group_c *g = get_group_c(g_c, (uint32_t)groupnum);
 
     if (g == nullptr) {
         return -1;
     }
 
-    uint8_t real_pk[CRYPTO_PUBLIC_KEY_SIZE];
-    uint8_t temp_pk[CRYPTO_PUBLIC_KEY_SIZE];
-    get_friendcon_public_keys(real_pk, temp_pk, g_c->fr_c, friendcon_id);
+    uint8_t real_pk[CRYPTO_PUBLIC_KEY_SIZE] = {0};
+    uint8_t temp_pk[CRYPTO_PUBLIC_KEY_SIZE] = {0};
+    get_friendcon_public_keys(real_pk, temp_pk, m->fr_c, friendcon_id);
 
-    uint16_t peer_number;
+    uint16_t peer_number = 0;
 
     if (!get_peer_number(g, real_pk, &peer_number)) {
         return -1;
     }
 
-    addpeer(g_c, groupnum, real_pk, temp_pk, peer_number, userdata, true, true);
-    const int connection_index = add_conn_to_groupchat(g_c, friendcon_id, g,
+    addpeer(g_c, m, env, events, (uint32_t)groupnum, real_pk, temp_pk, peer_number, true, true);
+    g = get_group_c(g_c, (uint32_t)groupnum);
+
+    if (g == nullptr) {
+        return -1;
+    }
+
+    const int connection_index = add_conn_to_groupchat(m, friendcon_id, g,
                                  GROUPCHAT_CONNECTION_REASON_INTRODUCING, true);
 
     if (connection_index != -1) {
-        send_packet_online(g_c->fr_c, friendcon_id, groupnum, g->type, g->id);
+        send_packet_online(m, env, friendcon_id, (uint16_t)groupnum, g->type, g->id);
     }
 
     return 0;
@@ -2389,83 +2833,107 @@ static int handle_packet_rejoin(Group_Chats *_Nonnull g_c, int friendcon_id, con
  * @retval true on success.
  * @retval false on failure
  */
-static bool send_peer_introduced(const Group_Chats *g_c, int friendcon_id, uint16_t group_num)
+static bool send_peer_introduced(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                 int friendcon_id, uint16_t group_num)
 {
     uint8_t packet[1];
     packet[0] = PEER_INTRODUCED_ID;
-    return send_packet_group_peer(g_c->fr_c, friendcon_id, PACKET_ID_DIRECT_CONFERENCE, group_num, packet, sizeof(packet));
+    return send_packet_group_peer(m, env, friendcon_id, PACKET_ID_DIRECT_CONFERENCE, group_num, packet, sizeof(packet));
 }
 
 /**
  * @retval true on success.
  * @retval false on failure
  */
-static bool send_peer_query(const Group_Chats *g_c, int friendcon_id, uint16_t group_num)
+static bool send_peer_query(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                            int friendcon_id, uint16_t group_num)
 {
     uint8_t packet[1];
     packet[0] = PEER_QUERY_ID;
-    return send_packet_group_peer(g_c->fr_c, friendcon_id, PACKET_ID_DIRECT_CONFERENCE, group_num, packet, sizeof(packet));
+    return send_packet_group_peer(m, env, friendcon_id, PACKET_ID_DIRECT_CONFERENCE, group_num, packet, sizeof(packet));
 }
 
 /**
  * @return number of peers sent on success.
  * @retval 0 on failure.
  */
-static unsigned int send_peers(const Group_Chats *_Nonnull g_c, const Group_c *_Nonnull g, int friendcon_id, uint16_t group_num)
+static unsigned int send_peers(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                               const Group_c *_Nonnull g, int friendcon_id, uint16_t group_num)
 {
-    uint8_t response_packet[MAX_CRYPTO_DATA_SIZE - (1 + sizeof(uint16_t))];
+    uint8_t response_packet[MAX_CRYPTO_DATA_SIZE - (1U + sizeof(uint16_t))];
     response_packet[0] = PEER_RESPONSE_ID;
-    uint8_t *p = response_packet + 1;
+    uint16_t pos = 1;
 
     uint16_t sent = 0;
+    const uint32_t num_peers = g->peers != nullptr ? min_u32(g->num_peers, g->peers_cap) : 0;
 
-    for (uint32_t i = 0; i <= g->num_peers; ++i) {
-        if (i == g->num_peers
-                || (p - response_packet) + sizeof(uint16_t) + CRYPTO_PUBLIC_KEY_SIZE * 2 + 1 + g->peers[i].nick_len >
-                sizeof(response_packet)) {
-            if (send_packet_group_peer(g_c->fr_c, friendcon_id, PACKET_ID_DIRECT_CONFERENCE, group_num, response_packet,
-                                       p - response_packet)) {
-                sent = i;
+    for (uint32_t i = 0; i <= num_peers; ++i) {
+        bool should_flush = (i == num_peers);
+
+        if (!should_flush && g->peers != nullptr) {
+            const uint8_t nick_len = g->peers[i].nick_len <= MAX_NAME_LENGTH ? g->peers[i].nick_len : MAX_NAME_LENGTH;
+            should_flush = (size_t)pos + sizeof(uint16_t) + CRYPTO_PUBLIC_KEY_SIZE * 2U + 1U + nick_len
+                           > sizeof(response_packet);
+        }
+
+        if (should_flush) {
+            if (send_packet_group_peer(m, env, friendcon_id, PACKET_ID_DIRECT_CONFERENCE, group_num, response_packet,
+                                       pos)) {
+                sent = (uint16_t)i;
             } else {
                 return sent;
             }
 
-            if (i == g->num_peers) {
+            if (i == num_peers) {
                 break;
             }
 
-            p = response_packet + 1;
+            pos = 1;
+        }
+
+        if (g->peers == nullptr) {
+            break;
+        }
+
+        const uint8_t nick_len = g->peers[i].nick_len <= MAX_NAME_LENGTH ? g->peers[i].nick_len : MAX_NAME_LENGTH;
+
+        if ((size_t)pos + sizeof(uint16_t) + CRYPTO_PUBLIC_KEY_SIZE * 2U + 1U + nick_len > sizeof(response_packet)) {
+            return sent;
         }
 
         const uint16_t peer_num = net_htons(g->peers[i].peer_number);
-        memcpy(p, &peer_num, sizeof(peer_num));
-        p += sizeof(peer_num);
-        memcpy(p, g->peers[i].real_pk, CRYPTO_PUBLIC_KEY_SIZE);
-        p += CRYPTO_PUBLIC_KEY_SIZE;
-        memcpy(p, g->peers[i].temp_pk, CRYPTO_PUBLIC_KEY_SIZE);
-        p += CRYPTO_PUBLIC_KEY_SIZE;
-        *p = g->peers[i].nick_len;
-        p += 1;
-        memcpy(p, g->peers[i].nick, g->peers[i].nick_len);
-        p += g->peers[i].nick_len;
+        memcpy(response_packet + pos, &peer_num, sizeof(peer_num));
+        pos += (uint16_t)sizeof(peer_num);
+        memcpy(response_packet + pos, g->peers[i].real_pk, CRYPTO_PUBLIC_KEY_SIZE);
+        pos += CRYPTO_PUBLIC_KEY_SIZE;
+        memcpy(response_packet + pos, g->peers[i].temp_pk, CRYPTO_PUBLIC_KEY_SIZE);
+        pos += CRYPTO_PUBLIC_KEY_SIZE;
+        response_packet[pos] = nick_len;
+        pos += 1U;
+
+        if (nick_len > 0) {
+            memcpy(response_packet + pos, g->peers[i].nick, nick_len);
+            pos += nick_len;
+        }
     }
 
-    if (g->title_len > 0) {
-        const uint32_t title_packet_size = 1 + g->title_len;
-        VLA(uint8_t, title_packet, title_packet_size);
+    if (g->title_len > 0 && g->title_len <= MAX_NAME_LENGTH) {
+        const uint16_t title_packet_size = (uint16_t)(1U + g->title_len);
+        uint8_t title_packet[1U + MAX_NAME_LENGTH];
         title_packet[0] = PEER_TITLE_ID;
         memcpy(title_packet + 1, g->title, g->title_len);
-        send_packet_group_peer(g_c->fr_c, friendcon_id, PACKET_ID_DIRECT_CONFERENCE, group_num,
+        send_packet_group_peer(m, env, friendcon_id, PACKET_ID_DIRECT_CONFERENCE, group_num,
                                title_packet, title_packet_size);
     }
 
     return sent;
 }
 
-static int handle_send_peers(Group_Chats *_Nonnull g_c, uint32_t groupnumber, const uint8_t *_Nonnull data, uint16_t length,
-                             void *_Nullable userdata)
+static int handle_send_peers(Group_Chats *_Nonnull g_c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                             Tox_Events_State *_Nullable events, uint32_t groupnumber,
+                             const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length)
 {
-    if (length == 0) {
+    if (length == 0 || m->net_crypto == nullptr) {
         return -1;
     }
 
@@ -2475,51 +2943,73 @@ static int handle_send_peers(Group_Chats *_Nonnull g_c, uint32_t groupnumber, co
         return -1;
     }
 
-    const uint8_t *d = data;
+    const uint16_t entry_header = (uint16_t)(sizeof(uint16_t) + CRYPTO_PUBLIC_KEY_SIZE * 2U + 1U);
+    uint16_t pos = 0;
 
-    while ((unsigned int)(length - (d - data)) >= sizeof(uint16_t) + CRYPTO_PUBLIC_KEY_SIZE * 2 + 1) {
-        uint16_t peer_num;
-        memcpy(&peer_num, d, sizeof(peer_num));
+    while ((uint16_t)(length - pos) >= entry_header) {
+        uint16_t peer_num = 0;
+        memcpy(&peer_num, data + pos, sizeof(peer_num));
         peer_num = net_ntohs(peer_num);
-        d += sizeof(uint16_t);
+        pos += (uint16_t)sizeof(uint16_t);
+
+        uint8_t real_pk[CRYPTO_PUBLIC_KEY_SIZE];
+        uint8_t temp_pk[CRYPTO_PUBLIC_KEY_SIZE];
+        memcpy(real_pk, data + pos, CRYPTO_PUBLIC_KEY_SIZE);
+        memcpy(temp_pk, data + pos + CRYPTO_PUBLIC_KEY_SIZE, CRYPTO_PUBLIC_KEY_SIZE);
 
         if (g->status == GROUPCHAT_STATUS_VALID
-                && pk_equal(d, nc_get_self_public_key(g_c->m->net_crypto))) {
+                && pk_equal(real_pk, nc_get_self_public_key(m->net_crypto))) {
             g->peer_number = peer_num;
             g->status = GROUPCHAT_STATUS_CONNECTED;
 
-            if (g_c->connected_callback != nullptr) {
-                g_c->connected_callback(g_c->m, groupnumber, userdata);
+            if (events != nullptr) {
+                uint8_t conference_id[TOX_CONFERENCE_ID_SIZE];
+                event_conference_id(g_c, groupnumber, conference_id);
+                tox_events_handle_conference_connected(groupnumber, conference_id, events);
             }
 
             g->need_send_name = true;
         }
 
-        const int peer_index = addpeer(g_c, groupnumber, d, d + CRYPTO_PUBLIC_KEY_SIZE, peer_num, userdata, false, true);
+        const int peer_index = addpeer(g_c, m, env, events, groupnumber, real_pk, temp_pk, peer_num, false, true);
 
-        d += CRYPTO_PUBLIC_KEY_SIZE * 2;
-        const uint8_t name_length = *d;
-        d += 1;
+        g = get_group_c(g_c, groupnumber);
 
-        if (name_length > (length - (d - data)) || name_length > MAX_NAME_LENGTH) {
+        if (g == nullptr) {
+            return -1;
+        }
+
+        pos += (uint16_t)(CRYPTO_PUBLIC_KEY_SIZE * 2U);
+        const uint8_t name_length = data[pos];
+        pos += 1U;
+
+        if (name_length > (uint16_t)(length - pos) || name_length > MAX_NAME_LENGTH) {
             return -1;
         }
 
         // Frozen peers have no index. We still need the peers after them.
-        if (peer_index != -1 && !g->peers[peer_index].nick_updated) {
-            setnick(g_c, groupnumber, peer_index, d, name_length, userdata, true);
+        if (peer_index != -1 && g->peers != nullptr && (uint32_t)peer_index < g->peers_cap
+                && !g->peers[peer_index].nick_updated) {
+            setnick(g_c, events, groupnumber, peer_index, data + pos, name_length, true);
+            g = get_group_c(g_c, groupnumber);
+
+            if (g == nullptr) {
+                return -1;
+            }
         }
 
-        d += name_length;
+        pos += name_length;
     }
 
     return 0;
 }
 
-static void handle_direct_packet(Group_Chats *_Nonnull g_c, uint32_t groupnumber, const uint8_t *_Nonnull data, uint16_t length,
-                                 uint32_t connection_index, void *_Nullable userdata)
+static void handle_direct_packet(Group_Chats *_Nonnull g_c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                 Tox_Events_State *_Nullable events, uint32_t groupnumber,
+                                 const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length,
+                                 uint32_t connection_index)
 {
-    if (length == 0) {
+    if (length == 0 || connection_index >= MAX_GROUP_CONNECTIONS) {
         return;
     }
 
@@ -2531,7 +3021,7 @@ static void handle_direct_packet(Group_Chats *_Nonnull g_c, uint32_t groupnumber
 
     switch (data[0]) {
         case PEER_INTRODUCED_ID: {
-            remove_connection_reason(g_c, g, connection_index, GROUPCHAT_CONNECTION_REASON_INTRODUCING);
+            remove_connection_reason(m, env, g, (uint16_t)connection_index, GROUPCHAT_CONNECTION_REASON_INTRODUCING);
             break;
         }
 
@@ -2540,20 +3030,24 @@ static void handle_direct_packet(Group_Chats *_Nonnull g_c, uint32_t groupnumber
                 return;
             }
 
-            send_peers(g_c, g, g->connections[connection_index].number, g->connections[connection_index].group_number);
+            send_peers(m, env, g, g->connections[connection_index].number, g->connections[connection_index].group_number);
             break;
         }
 
         case PEER_RESPONSE_ID: {
-            handle_send_peers(g_c, groupnumber, data + 1, length - 1, userdata);
+            handle_send_peers(g_c, m, env, events, groupnumber, data + 1, (uint16_t)(length - 1U));
             break;
         }
 
         case PEER_TITLE_ID: {
             if (!g->title_fresh) {
-                settitle(g_c, groupnumber, UINT32_MAX, data + 1, length - 1, userdata);
+                settitle(g_c, events, groupnumber, UINT32_MAX, data + 1, (uint16_t)(length - 1U));
             }
 
+            break;
+        }
+
+        default: {
             break;
         }
     }
@@ -2565,7 +3059,9 @@ static void handle_direct_packet(Group_Chats *_Nonnull g_c, uint32_t groupnumber
  *
  * @return number of messages sent.
  */
-static unsigned int send_message_all_connections(const Group_Chats *_Nonnull g_c, const Group_c *_Nonnull g, const uint8_t *_Nonnull data, uint16_t length, int receiver)
+static unsigned int send_message_all_connections(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+        const Group_c *_Nonnull g,
+        const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length, int receiver)
 {
     uint16_t sent = 0;
 
@@ -2578,7 +3074,7 @@ static unsigned int send_message_all_connections(const Group_Chats *_Nonnull g_c
             continue;
         }
 
-        if (send_packet_group_peer(g_c->fr_c, g->connections[i].number, PACKET_ID_MESSAGE_CONFERENCE,
+        if (send_packet_group_peer(m, env, g->connections[i].number, PACKET_ID_MESSAGE_CONFERENCE,
                                    g->connections[i].group_number, data, length)) {
             ++sent;
         }
@@ -2593,7 +3089,9 @@ static unsigned int send_message_all_connections(const Group_Chats *_Nonnull g_c
  *
  * @return number of messages sent.
  */
-static unsigned int send_lossy_all_connections(const Group_Chats *_Nonnull g_c, const Group_c *_Nonnull g, const uint8_t *_Nonnull data, uint16_t length, int receiver)
+static unsigned int send_lossy_all_connections(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+        const Group_c *_Nonnull g,
+        const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length, int receiver)
 {
     unsigned int sent = 0;
     unsigned int num_connected_closest = 0;
@@ -2617,13 +3115,13 @@ static unsigned int send_lossy_all_connections(const Group_Chats *_Nonnull g_c, 
             continue;
         }
 
-        if (send_lossy_group_peer(g_c->fr_c, g->connections[i].number, PACKET_ID_LOSSY_CONFERENCE,
+        if (send_lossy_group_peer(m, env, g->connections[i].number, PACKET_ID_LOSSY_CONFERENCE,
                                   g->connections[i].group_number, data, length)) {
             ++sent;
         }
     }
 
-    if (num_connected_closest == 0) {
+    if (num_connected_closest == 0 || m->fr_c == nullptr) {
         return sent;
     }
 
@@ -2631,13 +3129,19 @@ static unsigned int send_lossy_all_connections(const Group_Chats *_Nonnull g_c, 
     uint64_t comp_val_old[2] = {UINT64_MAX, UINT64_MAX};
 
     for (unsigned int i = 0; i < num_connected_closest; ++i) {
+        const unsigned int conn_idx = connected_closest[i];
+
+        if (conn_idx >= MAX_GROUP_CONNECTIONS) {
+            continue;
+        }
+
         uint8_t real_pk[CRYPTO_PUBLIC_KEY_SIZE] = {0};
-        get_friendcon_public_keys(real_pk, nullptr, g_c->fr_c, g->connections[connected_closest[i]].number);
+        get_friendcon_public_keys(real_pk, nullptr, m->fr_c, g->connections[conn_idx].number);
         const uint64_t comp_val = calculate_comp_value(g->real_pk, real_pk);
 
         for (uint8_t j = 0; j < 2; ++j) {
             if (j > 0 ? (comp_val > comp_val_old[j]) : (comp_val < comp_val_old[j])) {
-                to_send[j] = connected_closest[i];
+                to_send[j] = conn_idx;
                 comp_val_old[j] = comp_val;
             }
         }
@@ -2648,8 +3152,9 @@ static unsigned int send_lossy_all_connections(const Group_Chats *_Nonnull g_c, 
             break;
         }
 
-        if (send_lossy_group_peer(g_c->fr_c, g->connections[to_send[j]].number, PACKET_ID_LOSSY_CONFERENCE,
-                                  g->connections[to_send[j]].group_number, data, length)) {
+        if (to_send[j] < MAX_GROUP_CONNECTIONS
+                && send_lossy_group_peer(m, env, g->connections[to_send[j]].number, PACKET_ID_LOSSY_CONFERENCE,
+                                         g->connections[to_send[j]].group_number, data, length)) {
             ++sent;
         }
     }
@@ -2665,8 +3170,9 @@ static unsigned int send_lossy_all_connections(const Group_Chats *_Nonnull g_c, 
  * @retval -3 if we are not connected to the group.
  * @retval -4 if message failed to send.
  */
-static int send_message_group(const Group_Chats *g_c, uint32_t groupnumber, uint8_t message_id, const uint8_t *data,
-                              uint16_t len)
+static int send_message_group(Group_Chats *_Nonnull g_c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                              uint32_t groupnumber, uint8_t message_id,
+                              const uint8_t *_Nullable TOX_COUNTED_BY_OR_NULL(len) data, uint16_t len)
 {
     assert(len == 0 || data != nullptr);
     Group_c *g = get_group_c(g_c, groupnumber);
@@ -2683,8 +3189,8 @@ static int send_message_group(const Group_Chats *g_c, uint32_t groupnumber, uint
         return -3;
     }
 
-    const uint16_t packet_size = sizeof(uint16_t) + sizeof(uint32_t) + 1 + len;
-    VLA(uint8_t, packet, packet_size);
+    const uint16_t packet_size = (uint16_t)(sizeof(uint16_t) + sizeof(uint32_t) + 1U + len);
+    uint8_t packet[MAX_CRYPTO_DATA_SIZE];
     const uint16_t peer_num = net_htons(g->peer_number);
     memcpy(packet, &peer_num, sizeof(peer_num));
 
@@ -2699,26 +3205,29 @@ static int send_message_group(const Group_Chats *g_c, uint32_t groupnumber, uint
 
     packet[sizeof(uint16_t) + sizeof(uint32_t)] = message_id;
 
-    if (len != 0) {
-        memcpy(packet + sizeof(uint16_t) + sizeof(uint32_t) + 1, data, len);
+    if (len != 0 && data != nullptr) {
+        memcpy(packet + sizeof(uint16_t) + sizeof(uint32_t) + 1U, data, len);
     }
 
-    const unsigned int ret = send_message_all_connections(g_c, g, packet, packet_size, -1);
+    const unsigned int ret = send_message_all_connections(m, env, g, packet, packet_size, -1);
 
     if (ret == 0) {
         return -4;
     }
 
-    return ret;
+    return (int)ret;
 }
 
 /** @brief send a group message
  * @retval 0 on success
  * @see send_message_group for error codes.
  */
-int group_message_send(const Group_Chats *g_c, uint32_t groupnumber, const uint8_t *message, uint16_t length)
+int group_message_send(Group_Chats *g_c, Messenger *m, const Messenger_Env *env,
+                       Tox_Events_State *events, uint32_t groupnumber,
+                       const uint8_t *TOX_COUNTED_BY(length) message, uint16_t length)
 {
-    const int ret = send_message_group(g_c, groupnumber, PACKET_ID_MESSAGE, message, length);
+    (void)events;
+    const int ret = send_message_group(g_c, m, env, groupnumber, PACKET_ID_MESSAGE, message, length);
 
     if (ret > 0) {
         return 0;
@@ -2731,9 +3240,12 @@ int group_message_send(const Group_Chats *g_c, uint32_t groupnumber, const uint8
  * @retval 0 on success
  * @see send_message_group for error codes.
  */
-int group_action_send(const Group_Chats *g_c, uint32_t groupnumber, const uint8_t *action, uint16_t length)
+int group_action_send(Group_Chats *g_c, Messenger *m, const Messenger_Env *env,
+                      Tox_Events_State *events, uint32_t groupnumber,
+                      const uint8_t *TOX_COUNTED_BY(length) action, uint16_t length)
 {
-    const int ret = send_message_group(g_c, groupnumber, PACKET_ID_ACTION, action, length);
+    (void)events;
+    const int ret = send_message_group(g_c, m, env, groupnumber, PACKET_ID_ACTION, action, length);
 
     if (ret > 0) {
         return 0;
@@ -2747,9 +3259,12 @@ int group_action_send(const Group_Chats *g_c, uint32_t groupnumber, const uint8_
  * @retval -1 on failure.
  * @retval 0 on success.
  */
-int send_group_lossy_packet(const Group_Chats *g_c, uint32_t groupnumber, const uint8_t *data, uint16_t length)
+int send_group_lossy_packet(const Group_Chats *g_c, Messenger *m, const Messenger_Env *env,
+                            Tox_Events_State *events, uint32_t groupnumber,
+                            const uint8_t *TOX_COUNTED_BY(length) data, uint16_t length)
 {
-    if (1 + sizeof(uint16_t) + sizeof(uint16_t) * 2 + length > MAX_CRYPTO_DATA_SIZE) {
+    (void)events;
+    if (1U + sizeof(uint16_t) + sizeof(uint16_t) * 2U + length > MAX_CRYPTO_DATA_SIZE) {
         return -1;
     }
 
@@ -2759,15 +3274,18 @@ int send_group_lossy_packet(const Group_Chats *g_c, uint32_t groupnumber, const 
         return -1;
     }
 
-    const uint16_t packet_size = sizeof(uint16_t) * 2 + length;
-    VLA(uint8_t, packet, packet_size);
+    const uint16_t packet_size = (uint16_t)(sizeof(uint16_t) * 2U + length);
+    uint8_t packet[MAX_CRYPTO_DATA_SIZE];
     const uint16_t peer_number = net_htons(g->peer_number);
     memcpy(packet, &peer_number, sizeof(uint16_t));
     const uint16_t message_num = net_htons(g->lossy_message_number);
     memcpy(packet + sizeof(uint16_t), &message_num, sizeof(uint16_t));
-    memcpy(packet + sizeof(uint16_t) * 2, data, length);
 
-    if (send_lossy_all_connections(g_c, g, packet, packet_size, -1) == 0) {
+    if (length > 0) {
+        memcpy(packet + sizeof(uint16_t) * 2U, data, length);
+    }
+
+    if (send_lossy_all_connections(m, env, g, packet, packet_size, -1) == 0) {
         return -1;
     }
 
@@ -2784,11 +3302,13 @@ static int find_message_slot_or_reject(uint32_t message_number, uint8_t message_
     const bool ignore_older = message_id == GROUP_MESSAGE_NAME_ID || message_id == GROUP_MESSAGE_TITLE_ID;
 
     uint8_t i;
+    const uint8_t count = peer->num_last_message_infos <= MAX_LAST_MESSAGE_INFOS
+                          ? peer->num_last_message_infos : (uint8_t)MAX_LAST_MESSAGE_INFOS;
 
-    for (i = 0; i < peer->num_last_message_infos; ++i) {
+    for (i = 0; i < count; ++i) {
         const Message_Info *const info = &peer->last_message_infos[i];
 
-        if (message_number - (info->message_number + 1) <= ((uint32_t)1 << 31)) {
+        if (message_number - (info->message_number + 1U) <= ((uint32_t)1 << 31)) {
             break;
         }
 
@@ -2813,7 +3333,7 @@ static bool check_message_info(uint32_t message_number, uint8_t message_id, Grou
 {
     const int slot = find_message_slot_or_reject(message_number, message_id, peer);
 
-    if (slot < 0 || slot >= MAX_LAST_MESSAGE_INFOS) {
+    if (slot < 0 || (uint32_t)slot >= MAX_LAST_MESSAGE_INFOS) {
         return false;
     }
 
@@ -2821,46 +3341,57 @@ static bool check_message_info(uint32_t message_number, uint8_t message_id, Grou
         ++peer->num_last_message_infos;
     }
 
-    Message_Info *const infos = peer->last_message_infos;
-    memmove(&infos[slot + 1], &infos[slot], (peer->num_last_message_infos - 1 - slot) * sizeof(Message_Info));
+    for (uint8_t i = (uint8_t)(peer->num_last_message_infos - 1U); i > (uint8_t)slot; --i) {
+        peer->last_message_infos[i] = peer->last_message_infos[i - 1U];
+    }
 
-    infos[slot].message_number = message_number;
-    infos[slot].message_id = message_id;
+    peer->last_message_infos[slot].message_number = message_number;
+    peer->last_message_infos[slot].message_id = message_id;
 
     return true;
 }
 
-static void handle_message_packet_group(Group_Chats *_Nonnull g_c, uint32_t groupnumber, const uint8_t *_Nonnull data, uint16_t length,
-                                        int connection_index, void *_Nullable userdata)
+static void handle_message_packet_group(Group_Chats *_Nonnull g_c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                        Tox_Events_State *_Nullable events, uint32_t groupnumber,
+                                        const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint16_t length,
+                                        int connection_index)
 {
-    if (length < sizeof(uint16_t) + sizeof(uint32_t) + 1) {
+    if (length < sizeof(uint16_t) + sizeof(uint32_t) + 1U
+            || connection_index < 0 || (uint32_t)connection_index >= MAX_GROUP_CONNECTIONS) {
         return;
     }
 
     Group_c *g = get_group_c(g_c, groupnumber);
 
-    if (g == nullptr) {
+    if (g == nullptr || m->fr_c == nullptr) {
         return;
     }
 
-    uint16_t peer_number;
+    uint16_t peer_number = 0;
     memcpy(&peer_number, data, sizeof(uint16_t));
     peer_number = net_ntohs(peer_number);
 
-    uint32_t message_number;
+    uint32_t message_number = 0;
     memcpy(&message_number, data + sizeof(uint16_t), sizeof(message_number));
     message_number = net_ntohl(message_number);
 
+    const uint16_t header_len = (uint16_t)(sizeof(uint16_t) + sizeof(message_number) + 1U);
     const uint8_t message_id = data[sizeof(uint16_t) + sizeof(message_number)];
-    const uint8_t *msg_data = data + sizeof(uint16_t) + sizeof(message_number) + 1;
-    const uint16_t msg_data_len = length - (sizeof(uint16_t) + sizeof(message_number) + 1);
+    const uint8_t *msg_data = data + header_len;
+    const uint16_t msg_data_len = (uint16_t)(length - header_len);
 
     const bool ignore_frozen = message_id == GROUP_MESSAGE_FREEZE_PEER_ID;
 
     const int index = ignore_frozen ? get_peer_index(g, peer_number)
-                      : note_peer_active(g_c, groupnumber, peer_number, userdata);
+                      : note_peer_active(g_c, env, events, groupnumber, peer_number);
 
-    if (index == -1) {
+    g = get_group_c(g_c, groupnumber);
+
+    if (g == nullptr) {
+        return;
+    }
+
+    if (index == -1 || g->peers == nullptr || (uint32_t)index >= g->peers_cap) {
         if (ignore_frozen) {
             return;
         }
@@ -2872,25 +3403,25 @@ static void handle_message_packet_group(Group_Chats *_Nonnull g_c, uint32_t grou
         /* If we don't know the peer this packet came from, then we query the
          * list of peers from the relaying peer.
          * (They wouldn't have relayed it if they didn't know the peer.) */
-        send_peer_query(g_c, g->connections[connection_index].number, g->connections[connection_index].group_number);
+        send_peer_query(m, env, g->connections[connection_index].number, g->connections[connection_index].group_number);
         return;
     }
 
     if (g->num_introducer_connections > 0 && count_connected(g) > DESIRED_CLOSEST) {
-        for (uint32_t i = 0; i < MAX_GROUP_CONNECTIONS; ++i) {
+        for (uint16_t i = 0; i < MAX_GROUP_CONNECTIONS; ++i) {
             if (g->connections[i].type == GROUPCHAT_CONNECTION_NONE
                     || (g->connections[i].reasons & GROUPCHAT_CONNECTION_REASON_INTRODUCER) == 0
                     || (int)i == connection_index) {
                 continue;
             }
 
-            uint8_t real_pk[CRYPTO_PUBLIC_KEY_SIZE];
-            get_friendcon_public_keys(real_pk, nullptr, g_c->fr_c, g->connections[i].number);
+            uint8_t real_pk[CRYPTO_PUBLIC_KEY_SIZE] = {0};
+            get_friendcon_public_keys(real_pk, nullptr, m->fr_c, g->connections[i].number);
 
             if (pk_equal(g->peers[index].real_pk, real_pk)) {
                 /* Received message from peer relayed via another peer, so
                  * the introduction was successful */
-                remove_connection_reason(g_c, g, i, GROUPCHAT_CONNECTION_REASON_INTRODUCER);
+                remove_connection_reason(m, env, g, i, GROUPCHAT_CONNECTION_REASON_INTRODUCER);
             }
         }
     }
@@ -2899,8 +3430,8 @@ static void handle_message_packet_group(Group_Chats *_Nonnull g_c, uint32_t grou
         return;
     }
 
-    uint8_t real_pk[CRYPTO_PUBLIC_KEY_SIZE];
-    get_friendcon_public_keys(real_pk, nullptr, g_c->fr_c, g->connections[connection_index].number);
+    uint8_t real_pk[CRYPTO_PUBLIC_KEY_SIZE] = {0};
+    get_friendcon_public_keys(real_pk, nullptr, m->fr_c, g->connections[connection_index].number);
     const bool direct_from_sender = pk_equal(g->peers[index].real_pk, real_pk);
 
     switch (message_id) {
@@ -2913,11 +3444,14 @@ static void handle_message_packet_group(Group_Chats *_Nonnull g_c, uint32_t grou
                 return;
             }
 
-            uint16_t new_peer_number;
+            uint16_t new_peer_number = 0;
             memcpy(&new_peer_number, msg_data, sizeof(uint16_t));
             new_peer_number = net_ntohs(new_peer_number);
-            addpeer(g_c, groupnumber, msg_data + sizeof(uint16_t), msg_data + sizeof(uint16_t) + CRYPTO_PUBLIC_KEY_SIZE,
-                    new_peer_number, userdata, true, true);
+            uint8_t new_real_pk[CRYPTO_PUBLIC_KEY_SIZE];
+            uint8_t new_temp_pk[CRYPTO_PUBLIC_KEY_SIZE];
+            memcpy(new_real_pk, msg_data + sizeof(uint16_t), CRYPTO_PUBLIC_KEY_SIZE);
+            memcpy(new_temp_pk, msg_data + sizeof(uint16_t) + CRYPTO_PUBLIC_KEY_SIZE, CRYPTO_PUBLIC_KEY_SIZE);
+            addpeer(g_c, m, env, events, groupnumber, new_real_pk, new_temp_pk, new_peer_number, true, true);
             break;
         }
 
@@ -2927,15 +3461,15 @@ static void handle_message_packet_group(Group_Chats *_Nonnull g_c, uint32_t grou
                 return;
             }
 
-            uint16_t kill_peer_number;
+            uint16_t kill_peer_number = 0;
             memcpy(&kill_peer_number, msg_data, sizeof(uint16_t));
             kill_peer_number = net_ntohs(kill_peer_number);
 
             if (peer_number == kill_peer_number) {
                 if (message_id == GROUP_MESSAGE_KILL_PEER_ID) {
-                    delpeer(g_c, groupnumber, index, userdata);
+                    delpeer(g_c, m, env, events, groupnumber, index);
                 } else {
-                    freeze_peer(g_c, groupnumber, index, userdata);
+                    freeze_peer(g_c, m, env, events, groupnumber, index);
                 }
             } else {
                 return;
@@ -2946,7 +3480,7 @@ static void handle_message_packet_group(Group_Chats *_Nonnull g_c, uint32_t grou
         }
 
         case GROUP_MESSAGE_NAME_ID: {
-            if (!setnick(g_c, groupnumber, index, msg_data, msg_data_len, userdata, true)) {
+            if (!setnick(g_c, events, groupnumber, index, msg_data, msg_data_len, true)) {
                 return;
             }
 
@@ -2954,7 +3488,7 @@ static void handle_message_packet_group(Group_Chats *_Nonnull g_c, uint32_t grou
         }
 
         case GROUP_MESSAGE_TITLE_ID: {
-            if (!settitle(g_c, groupnumber, index, msg_data, msg_data_len, userdata)) {
+            if (!settitle(g_c, events, groupnumber, (uint32_t)index, msg_data, msg_data_len)) {
                 return;
             }
 
@@ -2966,13 +3500,14 @@ static void handle_message_packet_group(Group_Chats *_Nonnull g_c, uint32_t grou
                 return;
             }
 
-            VLA(uint8_t, newmsg, msg_data_len + 1);
-            memcpy(newmsg, msg_data, msg_data_len);
-            newmsg[msg_data_len] = 0;
-
-            // TODO(irungentoo):
-            if (g_c->message_callback != nullptr) {
-                g_c->message_callback(g_c->m, groupnumber, index, 0, newmsg, msg_data_len, userdata);
+            if (events != nullptr) {
+                uint8_t conference_id[TOX_CONFERENCE_ID_SIZE];
+                event_conference_id(g_c, groupnumber, conference_id);
+                uint8_t peer_public_key[TOX_PUBLIC_KEY_SIZE];
+                event_conference_peer_public_key(g_c, groupnumber, (uint32_t)index, peer_public_key);
+                tox_events_handle_conference_message(groupnumber, conference_id, (uint32_t)index,
+                                                     peer_public_key, TOX_MESSAGE_TYPE_NORMAL,
+                                                     msg_data, msg_data_len, events);
             }
 
             break;
@@ -2983,13 +3518,14 @@ static void handle_message_packet_group(Group_Chats *_Nonnull g_c, uint32_t grou
                 return;
             }
 
-            VLA(uint8_t, newmsg, msg_data_len + 1);
-            memcpy(newmsg, msg_data, msg_data_len);
-            newmsg[msg_data_len] = 0;
-
-            // TODO(irungentoo):
-            if (g_c->message_callback != nullptr) {
-                g_c->message_callback(g_c->m, groupnumber, index, 1, newmsg, msg_data_len, userdata);
+            if (events != nullptr) {
+                uint8_t conference_id[TOX_CONFERENCE_ID_SIZE];
+                event_conference_id(g_c, groupnumber, conference_id);
+                uint8_t peer_public_key[TOX_PUBLIC_KEY_SIZE];
+                event_conference_peer_public_key(g_c, groupnumber, (uint32_t)index, peer_public_key);
+                tox_events_handle_conference_message(groupnumber, conference_id, (uint32_t)index,
+                                                     peer_public_key, TOX_MESSAGE_TYPE_ACTION,
+                                                     msg_data, msg_data_len, events);
             }
 
             break;
@@ -3004,26 +3540,32 @@ static void handle_message_packet_group(Group_Chats *_Nonnull g_c, uint32_t grou
      * back. When the sender only has one group connection (e.g. because there
      * are only two peers in the group), this is the only way for them to
      * receive their own message. */
-    send_message_all_connections(g_c, g, data, length, direct_from_sender ? -1 : connection_index);
+    g = get_group_c(g_c, groupnumber);
+
+    if (g == nullptr) {
+        return;
+    }
+
+    send_message_all_connections(m, env, g, data, length, direct_from_sender ? -1 : connection_index);
 }
 
-static int g_handle_packet(void *object, int friendcon_id, const uint8_t *data, uint16_t length, void *userdata)
+int group_handle_packet(Group_Chats *g_c, Messenger *m, const Messenger_Env *env,
+                        Tox_Events_State *events, int friendcon_id,
+                        const uint8_t *TOX_COUNTED_BY(length) data, uint16_t length)
 {
-    Group_Chats *g_c = (Group_Chats *)object;
-
-    if (length < 1 + sizeof(uint16_t) + 1) {
+    if (length < 1U + sizeof(uint16_t) + 1U) {
         return -1;
     }
 
     if (data[0] == PACKET_ID_ONLINE_PACKET) {
-        return handle_packet_online(g_c, friendcon_id, data + 1, length - 1);
+        return handle_packet_online(g_c, m, env, friendcon_id, data + 1, (uint16_t)(length - 1U));
     }
 
     if (data[0] == PACKET_ID_REJOIN_CONFERENCE) {
-        return handle_packet_rejoin(g_c, friendcon_id, data + 1, length - 1, userdata);
+        return handle_packet_rejoin(g_c, m, env, events, friendcon_id, data + 1, (uint16_t)(length - 1U));
     }
 
-    uint16_t groupnumber;
+    uint16_t groupnumber = 0;
     memcpy(&groupnumber, data + 1, sizeof(uint16_t));
     groupnumber = net_ntohs(groupnumber);
     const Group_c *g = get_group_c(g_c, groupnumber);
@@ -3038,15 +3580,17 @@ static int g_handle_packet(void *object, int friendcon_id, const uint8_t *data, 
         return -1;
     }
 
+    const uint16_t header_len = (uint16_t)(1U + sizeof(uint16_t));
+
     if (data[0] == PACKET_ID_DIRECT_CONFERENCE) {
-        handle_direct_packet(g_c, groupnumber, data + 1 + sizeof(uint16_t),
-                             length - (1 + sizeof(uint16_t)), index, userdata);
+        handle_direct_packet(g_c, m, env, events, groupnumber, data + header_len,
+                             (uint16_t)(length - header_len), (uint32_t)index);
         return 0;
     }
 
     if (data[0] == PACKET_ID_MESSAGE_CONFERENCE) {
-        handle_message_packet_group(g_c, groupnumber, data + 1 + sizeof(uint16_t),
-                                    length - (1 + sizeof(uint16_t)), index, userdata);
+        handle_message_packet_group(g_c, m, env, events, groupnumber, data + header_len,
+                                    (uint16_t)(length - header_len), index);
         return 0;
     }
 
@@ -3063,13 +3607,13 @@ static int g_handle_packet(void *object, int friendcon_id, const uint8_t *data, 
  */
 static int lossy_packet_not_received(const Group_c *_Nonnull g, int peer_index, uint16_t message_number)
 {
-    if (peer_index == -1) {
+    if (peer_index < 0 || g->peers == nullptr || (uint32_t)peer_index >= g->peers_cap) {
         return -1;
     }
 
     if (g->peers[peer_index].bottom_lossy_number == g->peers[peer_index].top_lossy_number) {
         g->peers[peer_index].top_lossy_number = message_number;
-        g->peers[peer_index].bottom_lossy_number = (uint16_t)(message_number - (MAX_LOSSY_COUNT - 1));
+        g->peers[peer_index].bottom_lossy_number = (uint16_t)(message_number - (MAX_LOSSY_COUNT - 1U));
         g->peers[peer_index].recv_lossy[message_number % MAX_LOSSY_COUNT] = 1;
         return 0;
     }
@@ -3083,7 +3627,7 @@ static int lossy_packet_not_received(const Group_c *_Nonnull g, int peer_index, 
         return 0;
     }
 
-    if ((uint16_t)(message_number - g->peers[peer_index].bottom_lossy_number) > (1 << 15)) {
+    if ((uint16_t)(message_number - g->peers[peer_index].bottom_lossy_number) > (1U << 15)) {
         return -1;
     }
 
@@ -3093,18 +3637,17 @@ static int lossy_packet_not_received(const Group_c *_Nonnull g, int peer_index, 
         memset(g->peers[peer_index].recv_lossy, 0, sizeof(g->peers[peer_index].recv_lossy));
     } else {  // top_distance < MAX_LOSSY_COUNT
         for (unsigned int i = g->peers[peer_index].bottom_lossy_number;
-                i != g->peers[peer_index].bottom_lossy_number + top_distance;
+                i != (unsigned int)g->peers[peer_index].bottom_lossy_number + top_distance;
                 ++i) {
             g->peers[peer_index].recv_lossy[i % MAX_LOSSY_COUNT] = 0;
         }
     }
 
     g->peers[peer_index].top_lossy_number = message_number;
-    g->peers[peer_index].bottom_lossy_number = (uint16_t)(message_number - (MAX_LOSSY_COUNT - 1));
+    g->peers[peer_index].bottom_lossy_number = (uint16_t)(message_number - (MAX_LOSSY_COUNT - 1U));
     g->peers[peer_index].recv_lossy[message_number % MAX_LOSSY_COUNT] = 1;
 
     return 0;
-
 }
 
 /** Does this group type make use of lossy packets? */
@@ -3113,24 +3656,25 @@ static bool type_uses_lossy(uint8_t type)
     return type == GROUPCHAT_TYPE_AV;
 }
 
-static int handle_lossy(void *object, int friendcon_id, const uint8_t *data, uint16_t length, void *userdata)
+int group_handle_lossy_packet(Group_Chats *g_c, Messenger *m, const Messenger_Env *env,
+                              Tox_Events_State *events, int friendcon_id,
+                              const uint8_t *TOX_COUNTED_BY(length) data, uint16_t length)
 {
-    const Group_Chats *g_c = (const Group_Chats *)object;
+    (void)events;
+    if (length < 1U + sizeof(uint16_t) * 3U + 1U) {
+        return -1;
+    }
 
     if (data[0] != PACKET_ID_LOSSY_CONFERENCE) {
         return -1;
     }
 
-    if (length < 1 + sizeof(uint16_t) * 3 + 1) {
-        return -1;
-    }
-
-    uint16_t groupnumber;
-    uint16_t peer_number;
-    uint16_t message_number;
+    uint16_t groupnumber = 0;
+    uint16_t peer_number = 0;
+    uint16_t message_number = 0;
     memcpy(&groupnumber, data + 1, sizeof(uint16_t));
     memcpy(&peer_number, data + 1 + sizeof(uint16_t), sizeof(uint16_t));
-    memcpy(&message_number, data + 1 + sizeof(uint16_t) * 2, sizeof(uint16_t));
+    memcpy(&message_number, data + 1 + sizeof(uint16_t) * 2U, sizeof(uint16_t));
     groupnumber = net_ntohs(groupnumber);
     peer_number = net_ntohs(peer_number);
     message_number = net_ntohs(message_number);
@@ -3157,7 +3701,7 @@ static int handle_lossy(void *object, int friendcon_id, const uint8_t *data, uin
 
     const int peer_index = get_peer_index(g, peer_number);
 
-    if (peer_index == -1) {
+    if (peer_index == -1 || g->peers == nullptr || (uint32_t)peer_index >= g->peers_cap) {
         return -1;
     }
 
@@ -3165,32 +3709,34 @@ static int handle_lossy(void *object, int friendcon_id, const uint8_t *data, uin
         return -1;
     }
 
-    const uint8_t *lossy_data = data + 1 + sizeof(uint16_t) * 3;
-    uint16_t lossy_length = length - (1 + sizeof(uint16_t) * 3);
-    const uint8_t message_id = lossy_data[0];
-    ++lossy_data;
-    --lossy_length;
+    const uint16_t lossy_offset = (uint16_t)(1U + sizeof(uint16_t) * 3U);
+    const uint8_t message_id = data[lossy_offset];
+    const uint8_t *lossy_data = data + lossy_offset + 1U;
+    const uint16_t lossy_length = (uint16_t)(length - lossy_offset - 1U);
 
-    send_lossy_all_connections(g_c, g, data + 1 + sizeof(uint16_t), length - (1 + sizeof(uint16_t)), index);
+    send_lossy_all_connections(m, env, g, data + 1 + sizeof(uint16_t),
+                               (uint16_t)(length - (1U + sizeof(uint16_t))), index);
 
-    if (g_c->lossy_packethandlers[message_id] == nullptr) {
+    lossy_packet_cb *const handler = g_c->lossy_packethandlers[message_id];
+
+    if (handler == nullptr) {
         return -1;
     }
 
-    if (g_c->lossy_packethandlers[message_id](g->object, groupnumber, peer_index, g->peers[peer_index].object,
-            lossy_data, lossy_length) == -1) {
+    if (handler(g->av_id, groupnumber, (uint32_t)peer_index, g->peers[peer_index].av_id,
+                lossy_data, lossy_length) == -1) {
         return -1;
     }
 
     return 0;
 }
 
-/** @brief Set the object that is tied to the group chat.
+/** @brief Set the AV handle ID tied to the group chat.
  *
  * @retval 0 on success.
- * @retval -1 on failure
+ * @retval -1 on failure.
  */
-int group_set_object(const Group_Chats *g_c, uint32_t groupnumber, void *object)
+int group_set_av_id(Group_Chats *g_c, uint32_t groupnumber, int32_t av_id)
 {
     Group_c *g = get_group_c(g_c, groupnumber);
 
@@ -3198,71 +3744,72 @@ int group_set_object(const Group_Chats *g_c, uint32_t groupnumber, void *object)
         return -1;
     }
 
-    g->object = object;
+    g->av_id = av_id;
     return 0;
 }
 
-/** @brief Set the object that is tied to the group peer.
+/** @brief Set the AV handle ID tied to the group peer.
  *
  * @retval 0 on success.
- * @retval -1 on failure
+ * @retval -1 on failure.
  */
-int group_peer_set_object(const Group_Chats *g_c, uint32_t groupnumber, uint32_t peernumber, void *object)
+int group_peer_set_av_id(Group_Chats *g_c, uint32_t groupnumber, uint32_t peernumber, int32_t peer_av_id)
 {
-    const Group_c *g = get_group_c(g_c, groupnumber);
+    Group_c *g = get_group_c(g_c, groupnumber);
 
     if (g == nullptr) {
         return -1;
     }
 
-    if (peernumber >= g->num_peers) {
+    if (g->peers == nullptr || peernumber >= g->num_peers || peernumber >= g->peers_cap) {
         return -1;
     }
 
-    g->peers[peernumber].object = object;
+    g->peers[peernumber].av_id = peer_av_id;
     return 0;
 }
 
-/** @brief Return the object tied to the group chat previously set by group_set_object.
+/** @brief Return the AV handle ID tied to the group chat previously set by group_set_av_id.
  *
- * @retval NULL on failure.
- * @return object on success.
+ * @retval -1 on failure or unset.
+ * @return av_id on success.
  */
-void *group_get_object(const Group_Chats *g_c, uint32_t groupnumber)
+int32_t group_get_av_id(const Group_Chats *g_c, uint32_t groupnumber)
 {
     const Group_c *g = get_group_c(g_c, groupnumber);
 
     if (g == nullptr) {
-        return nullptr;
+        return -1;
     }
 
-    return g->object;
+    return g->av_id;
 }
 
-/** @brief Return the object tied to the group chat peer previously set by group_peer_set_object.
+/** @brief Return the AV handle ID tied to the group chat peer previously set by group_peer_set_av_id.
  *
- * @retval NULL on failure.
- * @return object on success.
+ * @retval -1 on failure or unset.
+ * @return peer_av_id on success.
  */
-void *group_peer_get_object(const Group_Chats *g_c, uint32_t groupnumber, uint32_t peernumber)
+int32_t group_peer_get_av_id(const Group_Chats *g_c, uint32_t groupnumber, uint32_t peernumber)
 {
     const Group_c *g = get_group_c(g_c, groupnumber);
 
     if (g == nullptr) {
-        return nullptr;
+        return -1;
     }
 
-    if (peernumber >= g->num_peers) {
-        return nullptr;
+    if (g->peers == nullptr || peernumber >= g->num_peers || peernumber >= g->peers_cap) {
+        return -1;
     }
 
-    return g->peers[peernumber].object;
+    return g->peers[peernumber].av_id;
 }
 
 /** Interval in seconds to send ping messages */
-#define GROUP_PING_INTERVAL 20
+#define GROUP_PING_INTERVAL 20U
 
-static bool ping_groupchat(const Group_Chats *g_c, uint32_t groupnumber)
+static bool ping_groupchat(Group_Chats *_Nonnull g_c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                           uint32_t groupnumber)
 {
     Group_c *g = get_group_c(g_c, groupnumber);
 
@@ -3270,9 +3817,15 @@ static bool ping_groupchat(const Group_Chats *g_c, uint32_t groupnumber)
         return false;
     }
 
-    if (mono_time_is_timeout(g_c->mono_time, g->last_sent_ping, GROUP_PING_INTERVAL)) {
-        if (group_ping_send(g_c, groupnumber)) {
-            g->last_sent_ping = mono_time_get(g_c->mono_time);
+    if (mono_time_is_timeout(env->mono_time, g->last_sent_ping, GROUP_PING_INTERVAL)) {
+        if (group_ping_send(g_c, m, env, groupnumber)) {
+            g = get_group_c(g_c, groupnumber);
+
+            if (g == nullptr) {
+                return false;
+            }
+
+            g->last_sent_ping = mono_time_get(env->mono_time);
         }
     }
 
@@ -3280,22 +3833,33 @@ static bool ping_groupchat(const Group_Chats *g_c, uint32_t groupnumber)
 }
 
 /** Seconds of inactivity after which to freeze a peer */
-#define FREEZE_TIMEOUT (GROUP_PING_INTERVAL * 3)
+#define FREEZE_TIMEOUT (GROUP_PING_INTERVAL * 3U)
 
-static bool groupchat_freeze_timedout(Group_Chats *_Nonnull g_c, uint32_t groupnumber, void *_Nullable userdata)
+static bool groupchat_freeze_timedout(Group_Chats *_Nonnull g_c, Messenger *_Nonnull m, const Messenger_Env *_Nonnull env,
+                                      Tox_Events_State *_Nullable events, uint32_t groupnumber)
 {
     Group_c *g = get_group_c(g_c, groupnumber);
+
     if (g == nullptr) {
         return false;
     }
 
     for (uint32_t i = 0; i < g->num_peers; ++i) {
+        if (g->peers == nullptr || i >= g->peers_cap) {
+            break;
+        }
+
         if (g->peers[i].peer_number == g->peer_number) {
             continue;
         }
 
-        if (mono_time_is_timeout(g_c->mono_time, g->peers[i].last_active, FREEZE_TIMEOUT)) {
-            freeze_peer(g_c, groupnumber, i, userdata);
+        if (mono_time_is_timeout(env->mono_time, g->peers[i].last_active, FREEZE_TIMEOUT)) {
+            freeze_peer(g_c, m, env, events, groupnumber, (int)i);
+            g = get_group_c(g_c, groupnumber);
+
+            if (g == nullptr) {
+                return false;
+            }
         }
     }
 
@@ -3323,7 +3887,7 @@ static void squash_connections(Group_c *_Nonnull g)
     }
 }
 
-#define MIN_EMPTY_CONNECTIONS (1 + MAX_GROUP_CONNECTIONS / 10)
+#define MIN_EMPTY_CONNECTIONS (1U + MAX_GROUP_CONNECTIONS / 10U)
 
 static uint16_t empty_connection_count(const Group_c *_Nonnull g)
 {
@@ -3349,7 +3913,7 @@ static uint16_t empty_connection_count(const Group_c *_Nonnull g)
  * This invalidates connections array indices (which is
  * why we do this periodically rather than on adding a connection).
  */
-static void clean_connections(Group_Chats *_Nonnull g_c, Group_c *_Nonnull g)
+static void clean_connections(Messenger *_Nonnull m, const Messenger_Env *_Nonnull env, Group_c *_Nonnull g)
 {
     for (uint16_t to_clear = empty_connection_count(g); to_clear > 0; --to_clear) {
         // Remove a connection. Prefer non-closest connections, and given
@@ -3373,8 +3937,8 @@ static void clean_connections(Group_Chats *_Nonnull g_c, Group_c *_Nonnull g)
             }
         }
 
-        if (g->connections[i].type != GROUPCHAT_CONNECTION_NONE) {
-            remove_connection(g_c, g, i);
+        if (i < MAX_GROUP_CONNECTIONS && g->connections[i].type != GROUPCHAT_CONNECTION_NONE) {
+            remove_connection(m, env, g, i);
         }
     }
 
@@ -3382,9 +3946,18 @@ static void clean_connections(Group_Chats *_Nonnull g_c, Group_c *_Nonnull g)
 }
 
 /** Send current name (set in messenger) to all online groups. */
-void send_name_all_groups(Group_Chats *g_c)
+void send_name_all_groups(Group_Chats *g_c, Messenger *m, const Messenger_Env *env,
+                          Tox_Events_State *events)
 {
-    for (uint16_t i = 0; i < g_c->num_chats; ++i) {
+    const uint16_t limit = min_u16(g_c->num_chats, g_c->chats_capacity);
+    const uint16_t name_len = min_u16(m->name_length, MAX_NAME_LENGTH);
+    uint8_t self_name[MAX_NAME_LENGTH] = {0};
+
+    if (name_len > 0) {
+        memcpy(self_name, m->name, name_len);
+    }
+
+    for (uint16_t i = 0; i < limit; ++i) {
         Group_c *g = get_group_c(g_c, i);
 
         if (g == nullptr) {
@@ -3395,70 +3968,98 @@ void send_name_all_groups(Group_Chats *g_c)
             const int peer_index = peer_in_group(g, g->real_pk);
 
             if (peer_index != -1) {
-                setnick(g_c, i, peer_index, g_c->m->name, g_c->m->name_length, nullptr, false);
+                setnick(g_c, events, i, peer_index, self_name, name_len, false);
             }
 
-            group_name_send(g_c, i, g_c->m->name, g_c->m->name_length);
-            g->need_send_name = false;
+            group_name_send(g_c, m, env, i, self_name, name_len);
+            g = get_group_c(g_c, i);
+
+            if (g != nullptr) {
+                g->need_send_name = false;
+            }
         }
     }
 }
 
-#define SAVED_PEER_SIZE_CONSTANT (2 * CRYPTO_PUBLIC_KEY_SIZE + sizeof(uint16_t) + sizeof(uint64_t) + 1)
+#define SAVED_PEER_SIZE_CONSTANT (2U * CRYPTO_PUBLIC_KEY_SIZE + sizeof(uint16_t) + sizeof(uint64_t) + 1U)
 
 static uint32_t saved_peer_size(const Group_Peer *_Nonnull peer)
 {
-    return SAVED_PEER_SIZE_CONSTANT + peer->nick_len;
+    return (uint32_t)(SAVED_PEER_SIZE_CONSTANT + peer->nick_len);
 }
 
 /** @brief Save a peer in data, which has length bytes of room.
  *
  * @return how many bytes it wrote, or 0 if it doesn't fit.
  */
-static uint32_t save_peer(const Group_Peer *_Nonnull peer, uint8_t *_Nonnull data, uint32_t length)
+static uint32_t save_peer(const Group_Peer *_Nonnull peer,
+                          uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint32_t length)
 {
     const uint32_t size = saved_peer_size(peer);
 
-    if (length < size) {
+    if (length < size || peer->nick_len > MAX_NAME_LENGTH) {
         return 0;
     }
 
-    memcpy(data, peer->real_pk, CRYPTO_PUBLIC_KEY_SIZE);
-    data += CRYPTO_PUBLIC_KEY_SIZE;
+    uint32_t pos = 0;
 
-    memcpy(data, peer->temp_pk, CRYPTO_PUBLIC_KEY_SIZE);
-    data += CRYPTO_PUBLIC_KEY_SIZE;
+    memcpy(data + pos, peer->real_pk, CRYPTO_PUBLIC_KEY_SIZE);
+    pos += CRYPTO_PUBLIC_KEY_SIZE;
 
-    host_to_lendian_bytes16(data, peer->peer_number);
-    data += sizeof(uint16_t);
+    memcpy(data + pos, peer->temp_pk, CRYPTO_PUBLIC_KEY_SIZE);
+    pos += CRYPTO_PUBLIC_KEY_SIZE;
 
-    host_to_lendian_bytes64(data, peer->last_active);
-    data += sizeof(uint64_t);
+    host_to_lendian_bytes16(data + pos, peer->peer_number);
+    pos += sizeof(uint16_t);
+
+    host_to_lendian_bytes64(data + pos, peer->last_active);
+    pos += sizeof(uint64_t);
 
     // TODO(iphydf): This looks broken: nick_len can be > 255.
-    *data = peer->nick_len;
-    ++data;
+    data[pos] = peer->nick_len;
+    ++pos;
 
-    memcpy(data, peer->nick, peer->nick_len);
+    if (peer->nick_len > 0) {
+        memcpy(data + pos, peer->nick, peer->nick_len);
+        pos += peer->nick_len;
+    }
 
-    return size;
+    return pos;
 }
 
-#define SAVED_CONF_SIZE_CONSTANT (1 + GROUP_ID_LENGTH + sizeof(uint32_t) \
-      + sizeof(uint16_t) + sizeof(uint16_t) + sizeof(uint32_t) + 1)
+#define SAVED_CONF_SIZE_CONSTANT (1U + GROUP_ID_LENGTH + sizeof(uint32_t) \
+      + sizeof(uint16_t) + sizeof(uint16_t) + sizeof(uint32_t) + 1U)
 
 static uint32_t saved_conf_size(const Group_c *_Nonnull g)
 {
-    uint32_t len = SAVED_CONF_SIZE_CONSTANT + g->title_len;
+    uint32_t len = (uint32_t)(SAVED_CONF_SIZE_CONSTANT + g->title_len);
 
-    for (uint32_t j = 0; j < g->num_peers + g->num_frozen; ++j) {
-        const Group_Peer *peer = (j < g->num_peers) ? &g->peers[j] : &g->frozen[j - g->num_peers];
+    if (g->peers != nullptr) {
+        const uint32_t num_peers = min_u32(g->num_peers, g->peers_cap);
 
-        if (pk_equal(peer->real_pk, g->real_pk)) {
-            continue;
+        for (uint32_t j = 0; j < num_peers; ++j) {
+            const Group_Peer *peer = &g->peers[j];
+
+            if (pk_equal(peer->real_pk, g->real_pk)) {
+                continue;
+            }
+
+            len += saved_peer_size(peer);
         }
+    }
 
-        len += saved_peer_size(peer);
+    if (g->frozen != nullptr) {
+        const uint32_t num_frozen = min_u32(g->num_frozen, g->frozen_cap);
+
+        for (uint32_t j = 0; j < num_frozen; ++j) {
+            const Group_Peer *peer = &g->frozen[j];
+
+            if (pk_equal(peer->real_pk, g->real_pk)) {
+                continue;
+            }
+
+            len += saved_peer_size(peer);
+        }
     }
 
     return len;
@@ -3468,77 +4069,105 @@ static uint32_t saved_conf_size(const Group_c *_Nonnull g)
  * Save a future message number. The save will remain valid until we have sent
  * this many more messages.
  */
-#define SAVE_OFFSET_MESSAGE_NUMBER (1 << 16)
-#define SAVE_OFFSET_LOSSY_MESSAGE_NUMBER (1 << 13)
+#define SAVE_OFFSET_MESSAGE_NUMBER (1U << 16)
+#define SAVE_OFFSET_LOSSY_MESSAGE_NUMBER (1U << 13)
 
 /** @brief Save a conference in data, which has length bytes of room.
  *
  * @return how many bytes it wrote, or 0 if it doesn't fit.
  */
-static uint32_t save_conf(const Group_c *_Nonnull g, uint8_t *_Nonnull data, uint32_t length)
+static uint32_t save_conf(const Group_c *_Nonnull g,
+                          uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint32_t length)
 {
-    uint32_t size = SAVED_CONF_SIZE_CONSTANT + g->title_len;
+    const uint32_t header_size = (uint32_t)(SAVED_CONF_SIZE_CONSTANT + g->title_len);
 
-    if (length < size) {
+    if (length < header_size || g->title_len > MAX_NAME_LENGTH) {
         return 0;
     }
 
-    *data = g->type;
-    ++data;
+    uint32_t pos = 0;
 
-    memcpy(data, g->id, GROUP_ID_LENGTH);
-    data += GROUP_ID_LENGTH;
+    data[pos] = g->type;
+    ++pos;
 
-    host_to_lendian_bytes32(data, g->message_number + SAVE_OFFSET_MESSAGE_NUMBER);
-    data += sizeof(uint32_t);
+    memcpy(data + pos, g->id, GROUP_ID_LENGTH);
+    pos += GROUP_ID_LENGTH;
 
-    host_to_lendian_bytes16(data, g->lossy_message_number + SAVE_OFFSET_LOSSY_MESSAGE_NUMBER);
-    data += sizeof(uint16_t);
+    host_to_lendian_bytes32(data + pos, g->message_number + SAVE_OFFSET_MESSAGE_NUMBER);
+    pos += sizeof(uint32_t);
 
-    host_to_lendian_bytes16(data, g->peer_number);
-    data += sizeof(uint16_t);
+    host_to_lendian_bytes16(data + pos, (uint16_t)(g->lossy_message_number + SAVE_OFFSET_LOSSY_MESSAGE_NUMBER));
+    pos += sizeof(uint16_t);
 
-    uint8_t *const numsaved_location = data;
-    data += sizeof(uint32_t);
+    host_to_lendian_bytes16(data + pos, g->peer_number);
+    pos += sizeof(uint16_t);
 
-    *data = g->title_len;
-    ++data;
+    const uint32_t numsaved_pos = pos;
+    pos += sizeof(uint32_t);
 
-    memcpy(data, g->title, g->title_len);
-    data += g->title_len;
-    length -= size;
+    data[pos] = g->title_len;
+    ++pos;
+
+    if (g->title_len > 0) {
+        memcpy(data + pos, g->title, g->title_len);
+        pos += g->title_len;
+    }
 
     uint32_t numsaved = 0;
 
-    for (uint32_t j = 0; j < g->num_peers + g->num_frozen; ++j) {
-        const Group_Peer *peer = (j < g->num_peers) ? &g->peers[j] : &g->frozen[j - g->num_peers];
+    if (g->peers != nullptr) {
+        const uint32_t num_peers = min_u32(g->num_peers, g->peers_cap);
 
-        if (pk_equal(peer->real_pk, g->real_pk)) {
-            continue;
+        for (uint32_t j = 0; j < num_peers; ++j) {
+            const Group_Peer *peer = &g->peers[j];
+
+            if (pk_equal(peer->real_pk, g->real_pk)) {
+                continue;
+            }
+
+            const uint32_t peer_size = save_peer(peer, data + pos, length - pos);
+
+            if (peer_size == 0) {
+                return 0;
+            }
+
+            pos += peer_size;
+            ++numsaved;
         }
-
-        const uint32_t peer_size = save_peer(peer, data, length);
-
-        if (peer_size == 0) {
-            return 0;
-        }
-
-        data += peer_size;
-        length -= peer_size;
-        size += peer_size;
-        ++numsaved;
     }
 
-    host_to_lendian_bytes32(numsaved_location, numsaved);
+    if (g->frozen != nullptr) {
+        const uint32_t num_frozen = min_u32(g->num_frozen, g->frozen_cap);
 
-    return size;
+        for (uint32_t j = 0; j < num_frozen; ++j) {
+            const Group_Peer *peer = &g->frozen[j];
+
+            if (pk_equal(peer->real_pk, g->real_pk)) {
+                continue;
+            }
+
+            const uint32_t peer_size = save_peer(peer, data + pos, length - pos);
+
+            if (peer_size == 0) {
+                return 0;
+            }
+
+            pos += peer_size;
+            ++numsaved;
+        }
+    }
+
+    host_to_lendian_bytes32(data + numsaved_pos, numsaved);
+
+    return pos;
 }
 
 static uint32_t conferences_section_size(const Group_Chats *_Nonnull g_c)
 {
     uint32_t len = 0;
+    const uint16_t limit = min_u16(g_c->num_chats, g_c->chats_capacity);
 
-    for (uint16_t i = 0; i < g_c->num_chats; ++i) {
+    for (uint16_t i = 0; i < limit; ++i) {
         const Group_c *g = get_group_c(g_c, i);
 
         if (g == nullptr || g->status != GROUPCHAT_STATUS_CONNECTED) {
@@ -3553,10 +4182,11 @@ static uint32_t conferences_section_size(const Group_Chats *_Nonnull g_c)
 
 uint32_t conferences_size(const Group_Chats *g_c)
 {
-    return 2 * sizeof(uint32_t) + conferences_section_size(g_c);
+    return (uint32_t)(2U * sizeof(uint32_t)) + conferences_section_size(g_c);
 }
 
-uint32_t conferences_save(const Group_Chats *g_c, uint8_t data[], uint32_t length)
+uint32_t conferences_save(const Group_Chats *g_c,
+                          uint8_t *TOX_COUNTED_BY(length) data, uint32_t length)
 {
     const uint32_t len = conferences_section_size(g_c);
 
@@ -3566,8 +4196,9 @@ uint32_t conferences_save(const Group_Chats *g_c, uint8_t data[], uint32_t lengt
 
     state_write_section_header(data, STATE_COOKIE_TYPE, len, STATE_TYPE_CONFERENCES);
     uint32_t written = STATE_SECTION_HEADER_SIZE;
+    const uint16_t limit = min_u16(g_c->num_chats, g_c->chats_capacity);
 
-    for (uint16_t i = 0; i < g_c->num_chats; ++i) {
+    for (uint16_t i = 0; i < limit; ++i) {
         const Group_c *g = get_group_c(g_c, i);
 
         if (g == nullptr || g->status != GROUPCHAT_STATUS_CONNECTED) {
@@ -3589,106 +4220,111 @@ uint32_t conferences_save(const Group_Chats *g_c, uint8_t data[], uint32_t lengt
 /**
  * @brief load_group Load a Group section from a save file
  * @param g Group to load
- * @param g_c Reference to all groupchats, need for utility functions
- * @param data Start of the data to deserialze
+ * @param m Reference to Messenger
+ * @param data Start of the data to deserialize
  * @param length Length of data
  * @return 0 on error, number of consumed bytes otherwise
  */
-static uint32_t load_group(Group_c *_Nonnull g, const Group_Chats *_Nonnull g_c, const uint8_t *_Nonnull data, uint32_t length)
+static uint32_t load_group(Group_c *_Nonnull g, const Messenger *_Nonnull m,
+                           const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint32_t length)
 {
-    const uint8_t *init_data = data;
+    if (length < SAVED_CONF_SIZE_CONSTANT || m->net_crypto == nullptr) {
+        return 0;
+    }
 
     // Initialize to default values so we can unconditionally free in case of an error
     setup_conference(g);
 
-    g->type = *data;
-    ++data;
+    uint32_t pos = 0;
 
-    memcpy(g->id, data, GROUP_ID_LENGTH);
-    data += GROUP_ID_LENGTH;
+    g->type = data[pos];
+    ++pos;
 
-    lendian_bytes_to_host32(&g->message_number, data);
-    data += sizeof(uint32_t);
+    memcpy(g->id, data + pos, GROUP_ID_LENGTH);
+    pos += GROUP_ID_LENGTH;
 
-    lendian_bytes_to_host16(&g->lossy_message_number, data);
-    data += sizeof(uint16_t);
+    lendian_bytes_to_host32(&g->message_number, data + pos);
+    pos += sizeof(uint32_t);
 
-    lendian_bytes_to_host16(&g->peer_number, data);
-    data += sizeof(uint16_t);
+    lendian_bytes_to_host16(&g->lossy_message_number, data + pos);
+    pos += sizeof(uint16_t);
 
-    uint32_t num_frozen;
-    lendian_bytes_to_host32(&num_frozen, data);
-    data += sizeof(uint32_t);
+    lendian_bytes_to_host16(&g->peer_number, data + pos);
+    pos += sizeof(uint16_t);
 
-    const uint8_t title_len = *data;
+    uint32_t num_frozen = 0;
+    lendian_bytes_to_host32(&num_frozen, data + pos);
+    pos += sizeof(uint32_t);
+
+    const uint8_t title_len = data[pos];
 
     if (title_len > MAX_NAME_LENGTH) {
         return 0;
     }
 
-    ++data;
+    ++pos;
 
-    assert((data - init_data) < UINT32_MAX);
-
-    if (length < (uint32_t)(data - init_data) + title_len) {
+    if (length - pos < title_len) {
         return 0;
     }
 
-    memcpy(g->title, data, title_len);
+    if (title_len > 0) {
+        memcpy(g->title, data + pos, title_len);
+        pos += title_len;
+    }
+
     g->title_len = title_len;
-    data += title_len;
 
     for (uint32_t j = 0; j < num_frozen; ++j) {
-
-        assert((data - init_data) < UINT32_MAX);
-
-        if (length - (uint32_t)(data - init_data) < SAVED_PEER_SIZE_CONSTANT) {
+        if (length - pos < SAVED_PEER_SIZE_CONSTANT) {
             return 0;
         }
 
-        // This is inefficient, but allows us to check data consistency before allocating memory
-        Group_Peer *tmp_frozen = (Group_Peer *)mem_vrealloc(g_c->mem, g->frozen, j + 1, sizeof(Group_Peer));
-
-        if (tmp_frozen == nullptr) {
+        // Check data consistency before allocating memory.
+        if (!realloc_frozen(g, j + 1U)) {
             // Memory allocation failure
             return 0;
         }
 
-        g->frozen = tmp_frozen;
+        if (g->frozen == nullptr || j >= g->frozen_cap) {
+            return 0;
+        }
 
         Group_Peer *peer = &g->frozen[j];
-        *peer = empty_group_peer;
+        *peer = make_empty_group_peer();
 
-        pk_copy(peer->real_pk, data);
-        data += CRYPTO_PUBLIC_KEY_SIZE;
-        pk_copy(peer->temp_pk, data);
-        data += CRYPTO_PUBLIC_KEY_SIZE;
+        pk_copy(peer->real_pk, data + pos);
+        pos += CRYPTO_PUBLIC_KEY_SIZE;
+        pk_copy(peer->temp_pk, data + pos);
+        pos += CRYPTO_PUBLIC_KEY_SIZE;
 
-        lendian_bytes_to_host16(&peer->peer_number, data);
-        data += sizeof(uint16_t);
+        lendian_bytes_to_host16(&peer->peer_number, data + pos);
+        pos += sizeof(uint16_t);
 
-        lendian_bytes_to_host64(&peer->last_active, data);
-        data += sizeof(uint64_t);
+        lendian_bytes_to_host64(&peer->last_active, data + pos);
+        pos += sizeof(uint64_t);
 
-        const uint8_t nick_len = *data;
+        const uint8_t nick_len = data[pos];
 
         if (nick_len > MAX_NAME_LENGTH) {
             return 0;
         }
 
-        ++data;
-        assert((data - init_data) < UINT32_MAX);
+        ++pos;
 
-        if (length - (uint32_t)(data - init_data) < nick_len) {
+        if (length - pos < nick_len) {
             return 0;
         }
 
-        memcpy(peer->nick, data, nick_len);
+        if (nick_len > 0) {
+            memcpy(peer->nick, data + pos, nick_len);
+            pos += nick_len;
+        }
+
         peer->nick_len = nick_len;
-        data += nick_len;
 
         // NOTE: this relies on friends being loaded before conferences.
-        peer->is_friend = getfriend_id(g_c->m, peer->real_pk) != -1;
+        peer->is_friend = getfriend_id(m, peer->real_pk) != -1;
         ++g->num_frozen;
     }
 
@@ -3698,59 +4334,72 @@ static uint32_t load_group(Group_c *_Nonnull g, const Group_Chats *_Nonnull g_c,
 
     g->status = GROUPCHAT_STATUS_CONNECTED;
 
-    pk_copy(g->real_pk, nc_get_self_public_key(g_c->m->net_crypto));
+    pk_copy(g->real_pk, nc_get_self_public_key(m->net_crypto));
 
-    assert((data - init_data) < UINT32_MAX);
-
-    return (uint32_t)(data - init_data);
+    return pos;
 }
 
-static State_Load_Status load_conferences_helper(Group_Chats *_Nonnull g_c, const uint8_t *_Nonnull data, uint32_t length)
+static State_Load_Status load_conferences_helper(Group_Chats *_Nonnull g_c, Messenger *_Nonnull m,
+        const Messenger_Env *_Nonnull env, Tox_Events_State *_Nullable events,
+        const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint32_t length)
 {
-    const uint8_t *init_data = data;
+    if (m->dht == nullptr) {
+        return STATE_LOAD_STATUS_ERROR;
+    }
 
-    while (length - (uint32_t)(data - init_data) >= SAVED_CONF_SIZE_CONSTANT) {
-        const int groupnumber = create_group_chat(g_c);
+    uint32_t pos = 0;
 
-        if (groupnumber == -1) {
+    while (length - pos >= SAVED_CONF_SIZE_CONSTANT) {
+        const int32_t groupnumber = create_group_chat(g_c);
+
+        if (groupnumber == -1 || g_c->chats == nullptr || (uint32_t)groupnumber >= g_c->chats_capacity) {
             // If this fails there's a serious problem, don't bother with cleanup
-            LOGGER_ERROR(g_c->m->log, "conference creation failed");
+            LOGGER_ERROR(env->log, "conference creation failed");
             return STATE_LOAD_STATUS_ERROR;
         }
 
         Group_c *g = &g_c->chats[groupnumber];
 
-        const uint32_t consumed = load_group(g, g_c, data, length - (uint32_t)(data - init_data));
+        const uint32_t consumed = load_group(g, m, data + pos, length - pos);
 
         if (consumed == 0) {
             // remove partially loaded stuff, wipe_group_chat must be able to wipe a partially loaded group
-            if (!wipe_group_chat(g_c, groupnumber)) {
-                LOGGER_ERROR(g_c->m->log, "failed to wipe partially loaded conference %d", groupnumber);
+            if (!wipe_group_chat(g_c, (uint32_t)groupnumber)) {
+                LOGGER_ERROR(env->log, "failed to wipe partially loaded conference %d", groupnumber);
             }
 
-            LOGGER_ERROR(g_c->m->log, "conference loading failed");
+            LOGGER_ERROR(env->log, "conference loading failed");
             return STATE_LOAD_STATUS_ERROR;
         }
 
-        data += consumed;
+        pos += consumed;
 
-        const int peer_index = addpeer(g_c, groupnumber, g->real_pk, dht_get_self_public_key(g_c->m->dht), g->peer_number,
-                                       nullptr, true, false);
+        uint8_t self_real_pk[CRYPTO_PUBLIC_KEY_SIZE];
+        uint8_t self_dht_pk[CRYPTO_PUBLIC_KEY_SIZE];
+        pk_copy(self_real_pk, g->real_pk);
+        pk_copy(self_dht_pk, dht_get_self_public_key(m->dht));
+        const uint16_t self_peer_num = g->peer_number;
+
+        const int peer_index = addpeer(g_c, m, env, events, (uint32_t)groupnumber, self_real_pk,
+                                       self_dht_pk, self_peer_num, true, false);
 
         if (peer_index == -1) {
-            LOGGER_ERROR(g_c->m->log, "adding peer %d failed", g->peer_number);
+            LOGGER_ERROR(env->log, "adding peer %u failed", self_peer_num);
             return STATE_LOAD_STATUS_ERROR;
         }
 
-        setnick(g_c, groupnumber, peer_index, g_c->m->name, g_c->m->name_length, nullptr, false);
+        const uint16_t name_len = min_u16(m->name_length, MAX_NAME_LENGTH);
+        setnick(g_c, events, (uint32_t)groupnumber, peer_index, m->name, name_len, false);
     }
 
     return STATE_LOAD_STATUS_CONTINUE;
 }
 
-static State_Load_Status load_conferences(Group_Chats *_Nonnull g_c, const uint8_t *_Nonnull data, uint32_t length)
+static State_Load_Status load_conferences(Group_Chats *_Nonnull g_c, Messenger *_Nonnull m,
+        const Messenger_Env *_Nonnull env, Tox_Events_State *_Nullable events,
+        const uint8_t *_Nonnull TOX_COUNTED_BY(length) data, uint32_t length)
 {
-    const State_Load_Status res = load_conferences_helper(g_c, data, length);
+    const State_Load_Status res = load_conferences_helper(g_c, m, env, events, data, length);
 
     if (res == STATE_LOAD_STATUS_CONTINUE) {
         return res;
@@ -3768,49 +4417,39 @@ static State_Load_Status load_conferences(Group_Chats *_Nonnull g_c, const uint8
     return res;
 }
 
-bool conferences_load_state_section(Group_Chats *g_c, const uint8_t *data, uint32_t length, uint16_t type,
-                                    State_Load_Status *status)
+bool conferences_load_state_section(Group_Chats *g_c, Messenger *m, const Messenger_Env *env,
+                                    Tox_Events_State *events,
+                                    const uint8_t *TOX_COUNTED_BY(length) data, uint32_t length,
+                                    uint16_t type, State_Load_Status *status)
 {
     if (type != STATE_TYPE_CONFERENCES) {
         return false;
     }
 
-    *status = load_conferences(g_c, data, length);
+    *status = load_conferences(g_c, m, env, events, data, length);
     return true;
 }
 
 /** Create new groupchat instance. */
-Group_Chats *new_groupchats(const Mono_Time *mono_time, const Memory *mem, Messenger *m)
+Group_Chats *TOX_OWNED _Nullable new_groupchats(const Memory *mem)
 {
-    if (m == nullptr) {
-        return nullptr;
-    }
-
-    Group_Chats *temp = (Group_Chats *)mem_alloc(mem, sizeof(Group_Chats));
-
-    if (temp == nullptr) {
-        return nullptr;
-    }
-
-    temp->mem = mem;
-    temp->mono_time = mono_time;
-    temp->m = m;
-    temp->fr_c = m->fr_c;
-    m_callback_conference_invite(m, &handle_friend_invite_packet);
-
-    set_global_status_callback(m->fr_c, &g_handle_any_status, temp);
-
-    return temp;
+    (void)mem;
+    return (Group_Chats *)calloc(1, sizeof(Group_Chats));
 }
 
 /** main groupchats loop. */
-void do_groupchats(Group_Chats *g_c, void *userdata)
+void do_groupchats(Group_Chats *g_c, Messenger *m, const Messenger_Env *env,
+                   Tox_Events_State *events)
 {
-    if (g_c == nullptr) {
-        return;
+    const uint16_t limit = min_u16(g_c->num_chats, g_c->chats_capacity);
+    const uint16_t name_len = min_u16(m->name_length, MAX_NAME_LENGTH);
+    uint8_t self_name[MAX_NAME_LENGTH] = {0};
+
+    if (name_len > 0) {
+        memcpy(self_name, m->name, name_len);
     }
 
-    for (uint16_t i = 0; i < g_c->num_chats; ++i) {
+    for (uint16_t i = 0; i < limit; ++i) {
         Group_c *g = get_group_c(g_c, i);
 
         if (g == nullptr) {
@@ -3818,14 +4457,25 @@ void do_groupchats(Group_Chats *g_c, void *userdata)
         }
 
         if (g->status == GROUPCHAT_STATUS_CONNECTED) {
-            connect_to_closest(g_c, i, userdata);
-            ping_groupchat(g_c, i);
-            groupchat_freeze_timedout(g_c, i, userdata);
-            clean_connections(g_c, g);
+            connect_to_closest(g_c, m, env, i);
+            ping_groupchat(g_c, m, env, i);
+            groupchat_freeze_timedout(g_c, m, env, events, i);
+
+            g = get_group_c(g_c, i);
+
+            if (g == nullptr) {
+                continue;
+            }
+
+            clean_connections(m, env, g);
 
             if (g->need_send_name) {
-                group_name_send(g_c, i, g_c->m->name, g_c->m->name_length);
-                g->need_send_name = false;
+                group_name_send(g_c, m, env, i, self_name, name_len);
+                g = get_group_c(g_c, i);
+
+                if (g != nullptr) {
+                    g->need_send_name = false;
+                }
             }
         }
     }
@@ -3834,19 +4484,62 @@ void do_groupchats(Group_Chats *g_c, void *userdata)
 }
 
 /** Free everything related with group chats. */
-void kill_groupchats(Group_Chats *g_c)
+void kill_groupchats(Group_Chats *TOX_OWNED _Nullable g_c, Messenger *m, const Messenger_Env *env)
 {
     if (g_c == nullptr) {
         return;
     }
 
-    for (uint16_t i = 0; i < g_c->num_chats; ++i) {
-        del_groupchat(g_c, i, false);
+    if (m != nullptr && env != nullptr) {
+        const uint16_t count = g_c->num_chats;
+
+        for (uint16_t i = 0; i < count; ++i) {
+            del_groupchat(g_c, m, env, nullptr, i, false);
+        }
+    } else if (g_c->chats != nullptr) {
+        const uint16_t limit = min_u16(g_c->num_chats, g_c->chats_capacity);
+
+        for (uint16_t i = 0; i < limit; ++i) {
+            Group_c *g = &g_c->chats[i];
+
+            if (g->status == GROUPCHAT_STATUS_NONE) {
+                continue;
+            }
+
+            if (g->peers != nullptr) {
+                const uint32_t plimit = min_u32(g->num_peers, g->peers_cap);
+
+                for (uint32_t j = 0; j < plimit; ++j) {
+                    if (g->peer_on_leave != nullptr) {
+                        g->peer_on_leave(g->av_id, i, g->peers[j].av_id);
+                        g->peers[j].av_id = -1;
+                    }
+                }
+            }
+
+            if (g->group_on_delete != nullptr) {
+                g->group_on_delete(g->av_id, i);
+                g->av_id = -1;
+            }
+        }
     }
 
-    m_callback_conference_invite(g_c->m, nullptr);
-    set_global_status_callback(g_c->m->fr_c, nullptr, nullptr);
-    mem_delete(g_c->mem, g_c);
+    const uint16_t old_cap = g_c->chats_capacity;
+    Group_c *old_chats = TOX_TAKE(g_c->chats);
+    TOX_SET(g_c->chats, g_c->chats_capacity, nullptr, 0);
+    g_c->num_chats = 0;
+    g_c->first_free = 0;
+
+    if (old_chats != nullptr) {
+        for (uint16_t i = 0; i < old_cap; ++i) {
+            wipe_group_c(&old_chats[i]);
+        }
+
+        wipe_group_c(old_chats);
+        free(old_chats);
+    }
+
+    free(g_c);
 }
 
 /**
@@ -3857,9 +4550,14 @@ void kill_groupchats(Group_Chats *g_c)
  */
 uint32_t count_chatlist(const Group_Chats *g_c)
 {
-    uint32_t ret = 0;
+    if (g_c->chats == nullptr) {
+        return 0;
+    }
 
-    for (uint16_t i = 0; i < g_c->num_chats; ++i) {
+    uint32_t ret = 0;
+    const uint16_t limit = min_u16(g_c->num_chats, g_c->chats_capacity);
+
+    for (uint16_t i = 0; i < limit; ++i) {
         if (g_c->chats[i].status != GROUPCHAT_STATUS_NONE) {
             ++ret;
         }
@@ -3875,19 +4573,17 @@ uint32_t count_chatlist(const Group_Chats *g_c)
  * If the array was too small, the contents
  * of out_list will be truncated to list_size.
  */
-uint32_t copy_chatlist(const Group_Chats *g_c, uint32_t *out_list, uint32_t list_size)
+uint32_t copy_chatlist(const Group_Chats *g_c,
+                       uint32_t *TOX_COUNTED_BY_OR_NULL(list_size) out_list, uint32_t list_size)
 {
-    if (out_list == nullptr) {
-        return 0;
-    }
-
-    if (g_c->num_chats == 0) {
+    if (out_list == nullptr || g_c->chats == nullptr || g_c->num_chats == 0) {
         return 0;
     }
 
     uint32_t ret = 0;
+    const uint16_t limit = min_u16(g_c->num_chats, g_c->chats_capacity);
 
-    for (uint16_t i = 0; i < g_c->num_chats; ++i) {
+    for (uint16_t i = 0; i < limit; ++i) {
         if (ret >= list_size) {
             break;  /* Abandon ship */
         }

@@ -4,91 +4,25 @@
 
 #include "bin_unpack.h"
 
+#include <stdlib.h>
 #include <string.h>
 
-#include "../third_party/cmp/cmp.h"
-#include "attributes.h"
 #include "ccompat.h"
-#include "mem.h"
 
-struct Bin_Unpack {
-    const Memory *_Nonnull mem;
-
-    const uint8_t *_Nonnull bytes;
-    uint32_t bytes_size;
-    cmp_ctx_t ctx;
-};
-
-static bool buf_reader(cmp_ctx_t *_Nonnull ctx, void *_Nullable data, size_t limit)
+Bin_Unpack bin_unpack_new(const uint8_t *TOX_COUNTED_BY(buf_size) buf, uint32_t buf_size)
 {
-    uint8_t *const bytes = (uint8_t *)data;
-
-    if (limit == 0) {
-        return true;
-    }
-
-    if (bytes == nullptr) {
-        return false;
-    }
-    Bin_Unpack *const reader = (Bin_Unpack *)ctx->buf;
-    if (reader == nullptr || reader->bytes == nullptr) {
-        return false;
-    }
-    if (limit > reader->bytes_size) {
-        return false;
-    }
-    memcpy(bytes, reader->bytes, limit);
-    reader->bytes += limit;
-    reader->bytes_size -= limit;
-    return true;
-}
-
-static bool buf_skipper(cmp_ctx_t *_Nonnull ctx, size_t count)
-{
-    if (count == 0) {
-        return true;
-    }
-    Bin_Unpack *const reader = (Bin_Unpack *)ctx->buf;
-    if (reader == nullptr || reader->bytes == nullptr) {
-        return false;
-    }
-    if (count > reader->bytes_size) {
-        return false;
-    }
-    reader->bytes += count;
-    reader->bytes_size -= count;
-    return true;
-}
-
-static size_t null_writer(cmp_ctx_t *_Nonnull ctx, const void *_Nullable data, size_t count)
-{
-    return 0;
-}
-
-static void bin_unpack_init(Bin_Unpack *_Nonnull bu, const Memory *_Nonnull mem, const uint8_t *_Nonnull buf, uint32_t buf_size)
-{
-    bu->mem = mem;
-    bu->bytes = buf;
-    bu->bytes_size = buf_size;
-    cmp_init(&bu->ctx, bu, buf_reader, buf_skipper, null_writer);
-}
-
-bool bin_unpack_obj(const Memory *mem, bin_unpack_cb *callback, void *obj, const uint8_t *buf, uint32_t buf_size)
-{
-    Bin_Unpack bu;
-    bin_unpack_init(&bu, mem, buf, buf_size);
-    return callback(obj, &bu);
+    return cmp_reader_init(buf, buf_size);
 }
 
 bool bin_unpack_array(Bin_Unpack *bu, uint32_t *size)
 {
-    return cmp_read_array(&bu->ctx, size) && *size <= bu->bytes_size;
+    return cmp_read_array(bu, size) && *size <= cmp_reader_remaining(bu);
 }
 
 bool bin_unpack_array_fixed(Bin_Unpack *bu, uint32_t required_size, uint32_t *actual_size)
 {
     uint32_t size = 0;
-    const bool success = cmp_read_array(&bu->ctx, &size) && size == required_size;
+    const bool success = cmp_read_array(bu, &size) && size == required_size;
     if (actual_size != nullptr) {
         *actual_size = size;
     }
@@ -97,68 +31,68 @@ bool bin_unpack_array_fixed(Bin_Unpack *bu, uint32_t required_size, uint32_t *ac
 
 bool bin_unpack_bool(Bin_Unpack *bu, bool *val)
 {
-    return cmp_read_bool(&bu->ctx, val);
+    return cmp_read_bool(bu, val);
 }
 
 bool bin_unpack_u08(Bin_Unpack *bu, uint8_t *val)
 {
-    return cmp_read_uchar(&bu->ctx, val);
+    return cmp_read_uchar(bu, val);
 }
 
 bool bin_unpack_u16(Bin_Unpack *bu, uint16_t *val)
 {
-    return cmp_read_ushort(&bu->ctx, val);
+    return cmp_read_ushort(bu, val);
 }
 
 bool bin_unpack_u32(Bin_Unpack *bu, uint32_t *val)
 {
-    return cmp_read_uint(&bu->ctx, val);
+    return cmp_read_uint(bu, val);
 }
 
 bool bin_unpack_u64(Bin_Unpack *bu, uint64_t *val)
 {
-    return cmp_read_ulong(&bu->ctx, val);
+    return cmp_read_ulong(bu, val);
 }
 
 bool bin_unpack_nil(Bin_Unpack *bu)
 {
-    return cmp_read_nil(&bu->ctx);
+    return cmp_read_nil(bu);
 }
 
-bool bin_unpack_bin(Bin_Unpack *bu, uint8_t **data_ptr, uint32_t *data_length_ptr)
+bool bin_unpack_bin(Bin_Unpack *bu, Bin_Unpack_Bytes *out)
 {
-    uint32_t bin_size;
-    if (!bin_unpack_bin_size(bu, &bin_size) || bin_size > bu->bytes_size) {
-        // There aren't as many bytes as this bin claims to want to allocate.
+    uint32_t bin_size = 0;
+    if (!bin_unpack_bin_size(bu, &bin_size) || bin_size > cmp_reader_remaining(bu)) {
         return false;
     }
 
     if (bin_size == 0) {
-        *data_ptr = nullptr;
-        *data_length_ptr = 0;
+        uint8_t *old = TOX_TAKE(out->data);
+        TOX_SET(out->data, out->length, nullptr, 0);
+        free(old);
         return true;
     }
 
-    uint8_t *const data = (uint8_t *)mem_balloc(bu->mem, bin_size);
-
+    uint8_t *const data = (uint8_t *)calloc(bin_size, 1);
     if (data == nullptr) {
         return false;
     }
 
     if (!bin_unpack_bin_b(bu, data, bin_size)) {
-        mem_delete(bu->mem, data);
+        free(data);
         return false;
     }
 
-    *data_ptr = data;
-    *data_length_ptr = bin_size;
+    uint8_t *old = TOX_TAKE(out->data);
+    TOX_SET(out->data, out->length, data, bin_size);
+    free(old);
     return true;
 }
 
-bool bin_unpack_str(Bin_Unpack *bu, char **str_ptr, uint32_t *str_length_ptr)
+bool bin_unpack_str(Bin_Unpack *bu, Bin_Unpack_Str *out)
 {
-    uint32_t str_size;
-    if (!cmp_read_str_size(&bu->ctx, &str_size) || str_size > bu->bytes_size) {
+    uint32_t str_size = 0;
+    if (!cmp_read_str_size(bu, &str_size) || str_size > cmp_reader_remaining(bu)) {
         return false;
     }
 
@@ -166,40 +100,50 @@ bool bin_unpack_str(Bin_Unpack *bu, char **str_ptr, uint32_t *str_length_ptr)
         return false;
     }
 
-    char *const str = (char *)mem_balloc(bu->mem, str_size + 1);
-
-    if (str == nullptr) {
+    const uint32_t alloc_len = str_size + 1U;
+    uint8_t *const raw = (uint8_t *)calloc(alloc_len, 1);
+    if (raw == nullptr) {
         return false;
     }
 
     if (str_size > 0) {
-        if (!bin_unpack_bin_b(bu, (uint8_t *)str, str_size)) {
-            mem_delete(bu->mem, str);
+        if (!bin_unpack_bin_b(bu, raw, str_size)) {
+            free(raw);
             return false;
         }
     }
 
-    str[str_size] = 0;
-    *str_ptr = str;
-    *str_length_ptr = str_size;
+    raw[str_size] = 0;
+    char *const str = (char *)calloc(alloc_len, 1);
+    if (str == nullptr) {
+        free(raw);
+        return false;
+    }
+    memcpy(str, raw, alloc_len);
+    free(raw);
+
+    char *old = TOX_TAKE(out->data);
+    TOX_SET(out->data, out->alloc_len, str, alloc_len);
+    out->length = str_size;
+    free(old);
     return true;
 }
 
-bool bin_unpack_bin_max(Bin_Unpack *bu, uint8_t *data, uint16_t max_data_length, uint16_t *data_length_ptr)
+bool bin_unpack_bin_max(Bin_Unpack *bu, uint8_t *TOX_COUNTED_BY(max_data_length) data, uint16_t max_data_length, uint16_t *data_length_ptr)
 {
-    uint32_t bin_size;
+    uint32_t bin_size = 0;
     if (!bin_unpack_bin_size(bu, &bin_size) || bin_size > max_data_length) {
         return false;
     }
 
-    *data_length_ptr = bin_size;
+    *data_length_ptr = (uint16_t)bin_size;
 
     return bin_unpack_bin_b(bu, data, bin_size);
 }
 
-bool bin_unpack_bin_fixed(Bin_Unpack *bu, uint8_t *data, uint32_t data_length)
+bool bin_unpack_bin_fixed(Bin_Unpack *bu, uint8_t *TOX_COUNTED_BY(data_length) data, uint32_t data_length)
 {
-    uint32_t bin_size;
+    uint32_t bin_size = 0;
     if (!bin_unpack_bin_size(bu, &bin_size) || bin_size != data_length) {
         return false;
     }
@@ -209,7 +153,7 @@ bool bin_unpack_bin_fixed(Bin_Unpack *bu, uint8_t *data, uint32_t data_length)
 
 bool bin_unpack_bin_size(Bin_Unpack *bu, uint32_t *size)
 {
-    return cmp_read_bin_size(&bu->ctx, size);
+    return cmp_read_bin_size(bu, size);
 }
 
 bool bin_unpack_u08_b(Bin_Unpack *bu, uint8_t *val)
@@ -225,7 +169,7 @@ bool bin_unpack_u16_b(Bin_Unpack *bu, uint16_t *val)
             && bin_unpack_u08_b(bu, &lo))) {
         return false;
     }
-    *val = ((uint16_t)hi << 8) | lo;
+    *val = (uint16_t)(((uint16_t)hi << 8) | lo);
     return true;
 }
 
@@ -253,7 +197,7 @@ bool bin_unpack_u64_b(Bin_Unpack *bu, uint64_t *val)
     return true;
 }
 
-bool bin_unpack_bin_b(Bin_Unpack *bu, uint8_t *data, uint32_t length)
+bool bin_unpack_bin_b(Bin_Unpack *bu, uint8_t *TOX_COUNTED_BY_OR_NULL(length) data, uint32_t length)
 {
-    return bu->ctx.read(&bu->ctx, data, length);
+    return cmp_read_raw(bu, data, length);
 }

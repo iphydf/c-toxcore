@@ -5,12 +5,14 @@
 #include "events_alloc.h"
 
 #include <assert.h>
+#include <stdlib.h>
 
 #include "../attributes.h"
 #include "../bin_pack.h"
 #include "../bin_unpack.h"
 #include "../ccompat.h"
 #include "../mem.h"
+#include "../os_memory.h"
 #include "../tox.h"
 #include "../tox_event.h"
 #include "../tox_event_struct.h"
@@ -42,11 +44,9 @@ Tox_Connection tox_event_self_connection_status_get_connection_status(const Tox_
 
 static void tox_event_self_connection_status_construct(Tox_Event_Self_Connection_Status *_Nonnull self_connection_status)
 {
-    *self_connection_status = (Tox_Event_Self_Connection_Status) {
-        TOX_CONNECTION_NONE
-    };
+    (void)self_connection_status;
 }
-static void tox_event_self_connection_status_destruct(Tox_Event_Self_Connection_Status *_Nonnull self_connection_status, const Memory *_Nonnull mem)
+static void tox_event_self_connection_status_destruct(Tox_Event_Self_Connection_Status *TOX_EMPTIES _Nonnull self_connection_status, const Memory *_Nonnull mem)
 {
     return;
 }
@@ -74,10 +74,10 @@ const Tox_Event_Self_Connection_Status *tox_event_get_self_connection_status(con
     return event->type == TOX_EVENT_TYPE_SELF_CONNECTION_STATUS ? event->data.self_connection_status : nullptr;
 }
 
-Tox_Event_Self_Connection_Status *tox_event_self_connection_status_new(const Memory *mem)
+Tox_Event_Self_Connection_Status *TOX_OWNED _Nullable tox_event_self_connection_status_new(const Memory *mem)
 {
     Tox_Event_Self_Connection_Status *const self_connection_status =
-        (Tox_Event_Self_Connection_Status *)mem_alloc(mem, sizeof(Tox_Event_Self_Connection_Status));
+        (Tox_Event_Self_Connection_Status *)calloc(1, sizeof(Tox_Event_Self_Connection_Status));
 
     if (self_connection_status == nullptr) {
         return nullptr;
@@ -87,48 +87,46 @@ Tox_Event_Self_Connection_Status *tox_event_self_connection_status_new(const Mem
     return self_connection_status;
 }
 
-void tox_event_self_connection_status_free(Tox_Event_Self_Connection_Status *self_connection_status, const Memory *mem)
+void tox_event_self_connection_status_free(Tox_Event_Self_Connection_Status *TOX_OWNED _Nullable self_connection_status, const Memory *mem)
 {
+    (void)mem;
     if (self_connection_status != nullptr) {
         tox_event_self_connection_status_destruct(self_connection_status, mem);
+        free(self_connection_status);
     }
-    mem_delete(mem, self_connection_status);
 }
 
-static void tox_events_add_self_connection_status(Tox_Events_State *_Nonnull state, Tox_Event_Self_Connection_Status *_Nonnull self_connection_status)
+static void tox_events_add_self_connection_status(Tox_Events_State *_Nonnull state, Tox_Event_Self_Connection_Status *TOX_OWNED _Nonnull self_connection_status)
 {
+    const Memory *mem = os_memory();
     if (state->events == nullptr) {
-        tox_event_self_connection_status_free(self_connection_status, state->mem);
+        tox_event_self_connection_status_free(self_connection_status, mem);
         return;
     }
 
-    Tox_Event event;
+    Tox_Event event = {0};
     event.type = TOX_EVENT_TYPE_SELF_CONNECTION_STATUS;
     event.data.self_connection_status = self_connection_status;
 
     if (!tox_events_add(state->events, &event)) {
-        tox_event_self_connection_status_free(self_connection_status, state->mem);
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
     }
 }
 
-bool tox_event_self_connection_status_unpack(
-    Tox_Event_Self_Connection_Status **event, Bin_Unpack *bu, const Memory *mem)
+Tox_Event_Self_Connection_Status *TOX_OWNED _Nullable tox_event_self_connection_status_unpack(Bin_Unpack *bu, const Memory *mem)
 {
-    assert(event != nullptr);
-    Tox_Event_Self_Connection_Status *const unpacked = tox_event_self_connection_status_new(mem);
+    Tox_Event_Self_Connection_Status *TOX_SINGLE const unpacked = tox_event_self_connection_status_new(mem);
 
     if (unpacked == nullptr) {
-        return false;
+        return nullptr;
     }
 
     if (!tox_event_self_connection_status_unpack_into(unpacked, bu)) {
         tox_event_self_connection_status_free(unpacked, mem);
-        return false;
+        return nullptr;
     }
 
-    *event = unpacked;
-    return true;
+    return unpacked;
 }
 
 /*****************************************************
@@ -141,7 +139,7 @@ void tox_events_handle_self_connection_status(
     Tox_Connection connection_status,
     Tox_Events_State *state)
 {
-    Tox_Event_Self_Connection_Status *self_connection_status = tox_event_self_connection_status_new(state->mem);
+    Tox_Event_Self_Connection_Status *TOX_SINGLE self_connection_status = tox_event_self_connection_status_new(os_memory());
 
     if (self_connection_status == nullptr) {
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;

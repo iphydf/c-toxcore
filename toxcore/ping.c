@@ -10,6 +10,7 @@
 #include "ping.h"
 
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "DHT.h"
@@ -23,145 +24,133 @@
 #include "ping_array.h"
 #include "util.h"
 
-#define PING_NUM_MAX 512
+#define PING_NUM_MAX 512U
 
-/** Maximum newly announced nodes to ping per TIME_TO_PING seconds. */
-#define MAX_TO_PING 32
+#define MAX_TO_PING 32U
 
-/** Ping newly announced nodes to ping per TIME_TO_PING seconds*/
-#define TIME_TO_PING 2
+#define TIME_TO_PING 2U
 
 struct Ping {
-    const Mono_Time *_Nonnull mono_time;
-    const Logger *_Nonnull log;
-    const Random *_Nonnull rng;
-    const Memory *_Nonnull mem;
-    DHT *_Nonnull dht;
-    Networking_Core *_Nonnull net;
+    const Random *TOX_STATIC _Nonnull rng;
+    const Memory *TOX_STATIC _Nonnull mem;
 
-    Ping_Array  *_Nonnull ping_array;
+    Ping_Array *TOX_OWNED _Nullable ping_array;
     Node_format to_ping[MAX_TO_PING];
     uint64_t    last_to_ping;
 };
 
-#define PING_PLAIN_SIZE (1 + sizeof(uint64_t))
-#define DHT_PING_SIZE (1 + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_NONCE_SIZE + PING_PLAIN_SIZE + CRYPTO_MAC_SIZE)
+#define PING_PLAIN_SIZE (1U + sizeof(uint64_t))
+#define DHT_PING_SIZE (1U + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_NONCE_SIZE + PING_PLAIN_SIZE + CRYPTO_MAC_SIZE)
 #define PING_DATA_SIZE (CRYPTO_PUBLIC_KEY_SIZE + SIZE_IPPORT)
 
-void ping_send_request(Ping *ping, const IP_Port *ipp, const uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE])
+void ping_send_request(Ping *ping, const Logger *log, const Mono_Time *mono_time,
+                       DHT *dht, Networking_Core *net,
+                       const IP_Port *ipp, const uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE])
 {
-    uint8_t   pk[DHT_PING_SIZE];
-    int       rc;
-    uint64_t  ping_id;
-
-    if (pk_equal(public_key, dht_get_self_public_key(ping->dht))) {
+    if (ping->ping_array == nullptr || pk_equal(public_key, dht_get_self_public_key(dht))) {
         return;
     }
 
-    // generate key to encrypt ping_id with recipient privkey
-    const uint8_t *shared_key = dht_get_shared_key_sent(ping->dht, public_key);
+    const uint8_t *shared_key = dht_get_shared_key_sent(dht, log, mono_time, public_key);
 
     if (shared_key == nullptr) {
         return;
     }
 
-    // Generate random ping_id.
-    uint8_t data[PING_DATA_SIZE];
+    uint8_t data[PING_DATA_SIZE] = {0};
     pk_copy(data, public_key);
-    const int packed_len = pack_ip_port(ping->log, &data[CRYPTO_PUBLIC_KEY_SIZE], PING_DATA_SIZE - CRYPTO_PUBLIC_KEY_SIZE, ipp);
+    const int packed_len = pack_ip_port(log, &data[CRYPTO_PUBLIC_KEY_SIZE], PING_DATA_SIZE - CRYPTO_PUBLIC_KEY_SIZE, ipp);
     if (packed_len < 0) {
-        LOGGER_ERROR(ping->log, "failed to pack IP/Port");
+        LOGGER_ERROR(log, "failed to pack IP/Port");
         return;
     }
     assert(packed_len <= SIZE_IPPORT);
-    memzero(&data[CRYPTO_PUBLIC_KEY_SIZE + packed_len], SIZE_IPPORT - packed_len);
-    ping_id = ping_array_add(ping->ping_array, ping->mono_time, ping->rng, data, sizeof(data));
+    memzero(&data[CRYPTO_PUBLIC_KEY_SIZE + packed_len], (size_t)(SIZE_IPPORT - packed_len));
+    const uint64_t ping_id = ping_array_add(ping->ping_array, mono_time, ping->rng, data, sizeof(data));
 
     if (ping_id == 0) {
         return;
     }
 
-    uint8_t ping_plain[PING_PLAIN_SIZE];
+    uint8_t ping_plain[PING_PLAIN_SIZE] = {0};
     ping_plain[0] = NET_PACKET_PING_REQUEST;
     memcpy(ping_plain + 1, &ping_id, sizeof(ping_id));
 
+    uint8_t pk[DHT_PING_SIZE] = {0};
     pk[0] = NET_PACKET_PING_REQUEST;
-    pk_copy(pk + 1, dht_get_self_public_key(ping->dht));     // Our pubkey
-    random_nonce(ping->rng, pk + 1 + CRYPTO_PUBLIC_KEY_SIZE); // Generate new nonce
+    pk_copy(pk + 1, dht_get_self_public_key(dht));
+    random_nonce(ping->rng, pk + 1 + CRYPTO_PUBLIC_KEY_SIZE);
 
-    rc = encrypt_data_symmetric(ping->mem, shared_key,
-                                pk + 1 + CRYPTO_PUBLIC_KEY_SIZE,
-                                ping_plain, sizeof(ping_plain),
-                                pk + 1 + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_NONCE_SIZE);
+    const int rc = encrypt_data_symmetric(ping->mem, shared_key,
+                                          pk + 1 + CRYPTO_PUBLIC_KEY_SIZE,
+                                          ping_plain, sizeof(ping_plain),
+                                          pk + 1 + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_NONCE_SIZE);
 
-    if (rc != PING_PLAIN_SIZE + CRYPTO_MAC_SIZE) {
+    if (rc != (int)(PING_PLAIN_SIZE + CRYPTO_MAC_SIZE)) {
         return;
     }
 
-    // We never check this return value and failures in sendpacket are already logged
-    sendpacket(ping->net, ipp, pk, sizeof(pk));
+    sendpacket(net, log, ipp, pk, sizeof(pk));
 }
 
-static int ping_send_response(const Ping *_Nonnull ping, const IP_Port *_Nonnull ipp, const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE], uint64_t ping_id,
+static int ping_send_response(const Ping *_Nonnull ping, const Logger *_Nonnull log, const DHT *_Nonnull dht,
+                              Networking_Core *_Nonnull net, const IP_Port *_Nonnull ipp,
+                              const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE], uint64_t ping_id,
                               const uint8_t shared_encryption_key[_Nonnull CRYPTO_SHARED_KEY_SIZE])
 {
-    uint8_t pk[DHT_PING_SIZE];
-
-    if (pk_equal(public_key, dht_get_self_public_key(ping->dht))) {
+    if (pk_equal(public_key, dht_get_self_public_key(dht))) {
         return 1;
     }
 
-    uint8_t ping_plain[PING_PLAIN_SIZE];
+    uint8_t ping_plain[PING_PLAIN_SIZE] = {0};
     ping_plain[0] = NET_PACKET_PING_RESPONSE;
     memcpy(ping_plain + 1, &ping_id, sizeof(ping_id));
 
+    uint8_t pk[DHT_PING_SIZE] = {0};
     pk[0] = NET_PACKET_PING_RESPONSE;
-    pk_copy(pk + 1, dht_get_self_public_key(ping->dht));     // Our pubkey
-    random_nonce(ping->rng, pk + 1 + CRYPTO_PUBLIC_KEY_SIZE); // Generate new nonce
+    pk_copy(pk + 1, dht_get_self_public_key(dht));
+    random_nonce(ping->rng, pk + 1 + CRYPTO_PUBLIC_KEY_SIZE);
 
-    // Encrypt ping_id using recipient privkey
     const int rc = encrypt_data_symmetric(ping->mem, shared_encryption_key,
                                           pk + 1 + CRYPTO_PUBLIC_KEY_SIZE,
                                           ping_plain, sizeof(ping_plain),
                                           pk + 1 + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_NONCE_SIZE);
 
-    if (rc != PING_PLAIN_SIZE + CRYPTO_MAC_SIZE) {
+    if (rc != (int)(PING_PLAIN_SIZE + CRYPTO_MAC_SIZE)) {
         return 1;
     }
 
-    return sendpacket(ping->net, ipp, pk, sizeof(pk));
+    return sendpacket(net, log, ipp, pk, sizeof(pk));
 }
 
-static int handle_ping_request(void *_Nonnull object, const IP_Port *_Nonnull source, const uint8_t *_Nonnull packet, uint16_t length, void *_Nonnull userdata)
+int ping_handle_request(Ping *ping, const Logger *log, const Mono_Time *mono_time,
+                        DHT *dht, Networking_Core *net,
+                        const IP_Port *source,
+                        const uint8_t *TOX_COUNTED_BY(length) packet, uint16_t length)
 {
-    DHT *dht = (DHT *)object;
-
     if (length != DHT_PING_SIZE) {
         return 1;
     }
 
-    Ping *ping = dht_get_ping(dht);
-
-    if (pk_equal(packet + 1, dht_get_self_public_key(ping->dht))) {
+    if (pk_equal(packet + 1, dht_get_self_public_key(dht))) {
         return 1;
     }
 
-    const uint8_t *shared_key = dht_get_shared_key_recv(dht, packet + 1);
+    const uint8_t *shared_key = dht_get_shared_key_recv(dht, log, mono_time, packet + 1);
 
     if (shared_key == nullptr) {
         return 1;
     }
 
-    uint8_t ping_plain[PING_PLAIN_SIZE];
+    uint8_t ping_plain[PING_PLAIN_SIZE] = {0};
 
-    // Decrypt ping_id
     const int rc = decrypt_data_symmetric(ping->mem, shared_key,
                                           packet + 1 + CRYPTO_PUBLIC_KEY_SIZE,
                                           packet + 1 + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_NONCE_SIZE,
                                           PING_PLAIN_SIZE + CRYPTO_MAC_SIZE,
                                           ping_plain);
 
-    if (rc != sizeof(ping_plain)) {
+    if (rc != (int)sizeof(ping_plain)) {
         return 1;
     }
 
@@ -169,46 +158,42 @@ static int handle_ping_request(void *_Nonnull object, const IP_Port *_Nonnull so
         return 1;
     }
 
-    uint64_t ping_id;
+    uint64_t ping_id = 0;
     memcpy(&ping_id, ping_plain + 1, sizeof(ping_id));
-    // Send response
-    ping_send_response(ping, source, packet + 1, ping_id, shared_key);
-    ping_add(ping, packet + 1, source);
+    ping_send_response(ping, log, dht, net, source, packet + 1, ping_id, shared_key);
+    ping_add(ping, log, mono_time, dht, net, packet + 1, source);
 
     return 0;
 }
 
-static int handle_ping_response(void *_Nonnull object, const IP_Port *_Nonnull source, const uint8_t *_Nonnull packet, uint16_t length, void *_Nonnull userdata)
+int ping_handle_response(Ping *ping, const Logger *log, const Mono_Time *mono_time,
+                         DHT *dht, Networking_Core *net,
+                         const IP_Port *source,
+                         const uint8_t *TOX_COUNTED_BY(length) packet, uint16_t length,
+                         DHT_Found_Ip_List *out_found)
 {
-    DHT      *dht = (DHT *)object;
-    int       rc;
-
-    if (length != DHT_PING_SIZE) {
+    if (ping->ping_array == nullptr || length != DHT_PING_SIZE) {
         return 1;
     }
 
-    Ping *ping = dht_get_ping(dht);
-
-    if (pk_equal(packet + 1, dht_get_self_public_key(ping->dht))) {
+    if (pk_equal(packet + 1, dht_get_self_public_key(dht))) {
         return 1;
     }
 
-    // generate key to encrypt ping_id with recipient privkey
-    const uint8_t *shared_key = dht_get_shared_key_sent(ping->dht, packet + 1);
+    const uint8_t *shared_key = dht_get_shared_key_sent(dht, log, mono_time, packet + 1);
 
     if (shared_key == nullptr) {
         return 1;
     }
 
-    uint8_t ping_plain[PING_PLAIN_SIZE];
-    // Decrypt ping_id
-    rc = decrypt_data_symmetric(ping->mem, shared_key,
-                                packet + 1 + CRYPTO_PUBLIC_KEY_SIZE,
-                                packet + 1 + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_NONCE_SIZE,
-                                PING_PLAIN_SIZE + CRYPTO_MAC_SIZE,
-                                ping_plain);
+    uint8_t ping_plain[PING_PLAIN_SIZE] = {0};
+    const int rc = decrypt_data_symmetric(ping->mem, shared_key,
+                                          packet + 1 + CRYPTO_PUBLIC_KEY_SIZE,
+                                          packet + 1 + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_NONCE_SIZE,
+                                          PING_PLAIN_SIZE + CRYPTO_MAC_SIZE,
+                                          ping_plain);
 
-    if (rc != sizeof(ping_plain)) {
+    if (rc != (int)sizeof(ping_plain)) {
         return 1;
     }
 
@@ -216,11 +201,11 @@ static int handle_ping_response(void *_Nonnull object, const IP_Port *_Nonnull s
         return 1;
     }
 
-    uint64_t   ping_id;
+    uint64_t ping_id = 0;
     memcpy(&ping_id, ping_plain + 1, sizeof(ping_id));
-    uint8_t data[PING_DATA_SIZE];
+    uint8_t data[PING_DATA_SIZE] = {0};
 
-    if (ping_array_check(ping->ping_array, ping->mono_time, data, sizeof(data), ping_id) != sizeof(data)) {
+    if (ping_array_check(ping->ping_array, mono_time, data, sizeof(data), ping_id) != (int32_t)sizeof(data)) {
         return 1;
     }
 
@@ -228,7 +213,7 @@ static int handle_ping_response(void *_Nonnull object, const IP_Port *_Nonnull s
         return 1;
     }
 
-    IP_Port ipp;
+    IP_Port ipp = {0};
 
     if (unpack_ip_port(&ipp, &data[CRYPTO_PUBLIC_KEY_SIZE], PING_DATA_SIZE - CRYPTO_PUBLIC_KEY_SIZE) == -1) {
         return 1;
@@ -238,26 +223,17 @@ static int handle_ping_response(void *_Nonnull object, const IP_Port *_Nonnull s
         return 1;
     }
 
-    addto_lists(dht, source, packet + 1);
+    addto_lists(dht, log, mono_time, net, source, packet + 1, out_found);
     return 0;
 }
 
-/** @brief Check if public_key with ip_port is in the list.
- *
- * return true if it is.
- * return false if it isn't.
- */
-static bool in_list(const Client_data *_Nonnull list, uint16_t length, const Mono_Time *_Nonnull mono_time, const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE], const IP_Port *_Nonnull ip_port)
+static bool in_list(const Client_data *_Nonnull TOX_COUNTED_BY(length) list, uint16_t length,
+                    const Mono_Time *_Nonnull mono_time,
+                    const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE], const IP_Port *_Nonnull ip_port)
 {
     for (unsigned int i = 0; i < length; ++i) {
         if (pk_equal(list[i].public_key, public_key)) {
-            const IPPTsPng *ipptp;
-
-            if (ip_port->ip.type == IP_TYPE_V4) {
-                ipptp = &list[i].assoc4;
-            } else {
-                ipptp = &list[i].assoc6;
-            }
+            const IPPTsPng *ipptp = ip_port->ip.type == IP_TYPE_V4 ? &list[i].assoc4 : &list[i].assoc6;
 
             if (!mono_time_is_timeout(mono_time, ipptp->timestamp, BAD_NODE_TIMEOUT)
                     && ipport_equal(&ipptp->ip_port, ip_port)) {
@@ -269,35 +245,26 @@ static bool in_list(const Client_data *_Nonnull list, uint16_t length, const Mon
     return false;
 }
 
-/** @brief Add nodes to the to_ping list.
- * All nodes in this list are pinged every TIME_TO_PING seconds
- * and are then removed from the list.
- * If the list is full the nodes farthest from our public_key are replaced.
- * The purpose of this list is to enable quick integration of new nodes into the
- * network while preventing amplification attacks.
- *
- * @retval 0 if node was added.
- * @retval -1 if node was not added.
- */
-int32_t ping_add(Ping *ping, const uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE], const IP_Port *ip_port)
+int32_t ping_add(Ping *ping, const Logger *log, const Mono_Time *mono_time,
+                 DHT *dht, Networking_Core *net,
+                 const uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE], const IP_Port *ip_port)
 {
     if (!ip_isset(&ip_port->ip)) {
         return -1;
     }
 
-    IP_Port temp;
+    IP_Port temp = {0};
 
-    // We're looking for this friend. It doesn't matter if they fit in our close list.
-    if (dht_getfriendip(ping->dht, public_key, &temp) == 0) {
-        ping_send_request(ping, ip_port, public_key);
+    if (dht_getfriendip(dht, public_key, &temp) == 0) {
+        ping_send_request(ping, log, mono_time, dht, net, ip_port, public_key);
         return -1;
     }
 
-    if (!node_addable_to_close_list(ping->dht, public_key, ip_port)) {
+    if (!node_addable_to_close_list(dht, public_key, ip_port)) {
         return -1;
     }
 
-    if (in_list(dht_get_close_clientlist(ping->dht), LCLIENT_LIST, ping->mono_time, public_key, ip_port)) {
+    if (in_list(dht_get_close_clientlist(dht), LCLIENT_LIST, mono_time, public_key, ip_port)) {
         return -1;
     }
 
@@ -313,19 +280,17 @@ int32_t ping_add(Ping *ping, const uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE], c
         }
     }
 
-    if (add_to_list(ping->to_ping, MAX_TO_PING, public_key, ip_port, dht_get_self_public_key(ping->dht))) {
+    if (add_to_list(ping->to_ping, MAX_TO_PING, public_key, ip_port, dht_get_self_public_key(dht))) {
         return 0;
     }
 
     return -1;
 }
 
-/** @brief Ping all the valid nodes in the to_ping list every TIME_TO_PING seconds.
- * This function must be run at least once every TIME_TO_PING seconds.
- */
-void ping_iterate(Ping *ping)
+void ping_iterate(Ping *ping, const Logger *log, const Mono_Time *mono_time,
+                  DHT *dht, Networking_Core *net)
 {
-    if (!mono_time_is_timeout(ping->mono_time, ping->last_to_ping, TIME_TO_PING)) {
+    if (!mono_time_is_timeout(mono_time, ping->last_to_ping, TIME_TO_PING)) {
         return;
     }
 
@@ -333,29 +298,30 @@ void ping_iterate(Ping *ping)
         return;
     }
 
-    unsigned int i;
+    unsigned int i = 0;
 
     for (i = 0; i < MAX_TO_PING; ++i) {
         if (!ip_isset(&ping->to_ping[i].ip_port.ip)) {
             break;
         }
 
-        if (!node_addable_to_close_list(ping->dht, ping->to_ping[i].public_key, &ping->to_ping[i].ip_port)) {
+        const Node_format node = ping->to_ping[i];
+        if (!node_addable_to_close_list(dht, node.public_key, &node.ip_port)) {
             continue;
         }
 
-        ping_send_request(ping, &ping->to_ping[i].ip_port, ping->to_ping[i].public_key);
+        ping_send_request(ping, log, mono_time, dht, net, &node.ip_port, node.public_key);
         ip_reset(&ping->to_ping[i].ip_port.ip);
     }
 
     if (i != 0) {
-        ping->last_to_ping = mono_time_get(ping->mono_time);
+        ping->last_to_ping = mono_time_get(mono_time);
     }
 }
 
-Ping *ping_new(const Memory *mem, const Mono_Time *mono_time, const Logger *log, const Random *rng, DHT *dht, Networking_Core *net)
+Ping *TOX_OWNED _Nullable ping_new(const Memory *TOX_STATIC mem, const Random *TOX_STATIC rng)
 {
-    Ping *ping = (Ping *)mem_alloc(mem, sizeof(Ping));
+    Ping *ping = (Ping *)calloc(1, sizeof(Ping));
 
     if (ping == nullptr) {
         return nullptr;
@@ -364,32 +330,23 @@ Ping *ping_new(const Memory *mem, const Mono_Time *mono_time, const Logger *log,
     Ping_Array *const ping_array = ping_array_new(mem, PING_NUM_MAX, PING_TIMEOUT);
 
     if (ping_array == nullptr) {
-        mem_delete(mem, ping);
+        free(ping);
         return nullptr;
     }
-    ping->ping_array = ping_array;
 
-    ping->mono_time = mono_time;
-    ping->log = log;
+    ping->ping_array = ping_array;
     ping->rng = rng;
     ping->mem = mem;
-    ping->dht = dht;
-    ping->net = net;
-    networking_registerhandler(ping->net, NET_PACKET_PING_REQUEST, &handle_ping_request, dht);
-    networking_registerhandler(ping->net, NET_PACKET_PING_RESPONSE, &handle_ping_response, dht);
-
     return ping;
 }
 
-void ping_kill(const Memory *mem, Ping *ping)
+void ping_kill(const Memory *mem, Ping *TOX_OWNED _Nullable ping)
 {
+    (void)mem;
     if (ping == nullptr) {
         return;
     }
 
-    networking_registerhandler(ping->net, NET_PACKET_PING_REQUEST, nullptr, nullptr);
-    networking_registerhandler(ping->net, NET_PACKET_PING_RESPONSE, nullptr, nullptr);
-    ping_array_kill(ping->ping_array);
-
-    mem_delete(mem, ping);
+    ping_array_kill(TOX_TAKE(ping->ping_array));
+    free(ping);
 }

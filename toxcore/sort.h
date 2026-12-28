@@ -7,6 +7,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdlib.h>
 
 #include "attributes.h"
 
@@ -14,98 +15,115 @@
 extern "C" {
 #endif
 
-/** @brief Compare elements with a less-than ordering: `a < b`. */
-typedef bool sort_less_cb(const void *_Nonnull object, const void *_Nonnull a, const void *_Nonnull b);
-/** @brief Get element from array at index. */
-typedef const void *_Nonnull sort_get_cb(const void *_Nonnull arr, uint32_t index);
-/** @brief Set element in array at index to new value (perform copy). */
-typedef void sort_set_cb(void *_Nonnull arr, uint32_t index, const void *_Nonnull val);
-/** @brief Get a sub-array at an index of a given size (mutable pointer).
- *
- * Used to index in the temporary array allocated by `sort_alloc_cb` and get
- * a sub-array for working memory.
- */
-typedef void *_Nonnull sort_subarr_cb(void *_Nonnull arr, uint32_t index, uint32_t count);
-/** @brief Allocate a new array of the element type.
- *
- * @param count The array size in elements of type T (not byte size). This value
- *   is always exactly the input array size as passed to `merge_sort`.
- */
-typedef void *sort_alloc_cb(const void *_Nonnull object, uint32_t count);
-/** @brief Free the element type array. */
-typedef void sort_delete_cb(const void *_Nonnull object, void *_Nonnull arr, uint32_t count);
-
-/** @brief Virtual function table for getting/setting elements in an array and
- * comparing them.
- *
- * Only the `less`, `alloc`, and `delete` functions get a `this`-pointer. We
- * assume that indexing in an array doesn't need any other information than the
- * array itself.
- *
- * For now, the `this`-pointer is const, because we assume sorting doesn't need
- * to mutate any state, but if necessary that can be changed in the future.
- */
-typedef struct Sort_Funcs {
-    sort_less_cb *_Nonnull less_callback;
-    sort_get_cb *_Nonnull get_callback;
-    sort_set_cb *_Nonnull set_callback;
-    sort_subarr_cb *_Nonnull subarr_callback;
-    sort_alloc_cb *_Nonnull alloc_callback;
-    sort_delete_cb *_Nonnull delete_callback;
-} Sort_Funcs;
-
-/** @brief Non-recursive merge sort function to sort `arr[0...arr_count-1]`.
- *
- * Avoids `memcpy` and avoids treating elements as byte arrays. Instead, uses
- * callbacks to index in arrays and copy elements. This makes it quite a bit
- * slower than `qsort`, but works with elements that require special care when
- * being copied (e.g. if they are part of a graph or other data structure that
- * with pointers or other invariants).
- *
- * This function actually uses insertion sort for small arrays (up to 16
- * elements), which is faster than merge sort for small arrays, especially
- * when mostly sorted (a common use case in toxcore).
- *
- * Allocates a single temporary array with the provided alloc callback, and
- * frees it at the end. This is significantly faster than an in-place
- * implementation.
- *
- * Complexity:
- * - Space: `O(n) where n = array_size`.
- * - Time: `O(n * log n) where n = array_size`.
- *
- * Compared to `qsort`, this is about 60-70% slower for large arrays. For small
- * arrays (up to 16 elements), it's about 50% faster than `qsort`.
- *
- * @param[in,out] arr An array of type T.
- * @param arr_count Number of elements in @p arr (count, not byte size).
- * @param[in] object Comparator object.
- * @param[in] funcs Callback struct for elements of type T.
- */
-bool merge_sort(void *_Nonnull arr, uint32_t arr_count, const void *_Nonnull object, const Sort_Funcs *_Nonnull funcs);
+#define TOX_INSERTION_SORT_MAX 24U
 
 /**
- * @brief Merge sort like above but with a pre-allocated buffer.
- *
- * This function is the same as `merge_sort` but uses a pre-allocated buffer
- * for temporary storage. This can be useful if the caller wants to avoid
- * dynamic memory allocation.
- *
- * This function is 1-2% faster than `merge_sort` for small arrays up to 1000
- * elements, and about 5-10% faster for large arrays (2000+ elements).
- *
- * The main upside is that `alloc` and `delete` callbacks don't need to be
- * implemented, and the caller can use a stack-allocated buffer.
- *
- * @param[in,out] arr An array of type T.
- * @param arr_count Number of elements in @p arr (count, not byte size).
- * @param[in,out] tmp A buffer of `tmp_count` elements for temporary storage.
- * @param tmp_count Number of elements in @p tmp (count, not byte size). Must be
- *   at least as large as `arr_count`.
- * @param[in] object Comparator object.
- * @param[in] funcs Callback struct for elements of type T.
+ * Defines a type-safe, zero-unsafe bottom-up merge sort for element type `T`
+ * with context type `CTX_T` and comparator `LESS_FN(ctx, &a, &b)`.
  */
-void merge_sort_with_buf(void *_Nonnull arr, uint32_t arr_count, void *_Nonnull tmp, uint32_t tmp_count, const void *_Nonnull object, const Sort_Funcs *_Nonnull funcs);
+#define TOX_DEFINE_MERGE_SORT(PREFIX, T, CTX_T, LESS_FN)                                              \
+    static void PREFIX##_merge_back(T *_Nonnull TOX_COUNTED_BY(arr_count) arr, uint32_t arr_count,    \
+                                    const T *_Nonnull TOX_COUNTED_BY(l_count) l_arr, uint32_t l_count,\
+                                    const T *_Nonnull TOX_COUNTED_BY(r_count) r_arr, uint32_t r_count,\
+                                    uint32_t left_start, const CTX_T *_Nonnull ctx)                   \
+    {                                                                                                 \
+        (void)arr_count;                                                                              \
+        uint32_t li = 0;                                                                              \
+        uint32_t ri = 0;                                                                              \
+        uint32_t k = left_start;                                                                      \
+        while (li < l_count && ri < r_count) {                                                        \
+            if (LESS_FN(ctx, &r_arr[ri], &l_arr[li])) {                                               \
+                arr[k] = r_arr[ri];                                                                   \
+                ++ri;                                                                                 \
+            } else {                                                                                  \
+                arr[k] = l_arr[li];                                                                   \
+                ++li;                                                                                 \
+            }                                                                                         \
+            ++k;                                                                                      \
+        }                                                                                             \
+        while (li < l_count) {                                                                        \
+            arr[k] = l_arr[li];                                                                       \
+            ++li;                                                                                     \
+            ++k;                                                                                      \
+        }                                                                                             \
+        while (ri < r_count) {                                                                        \
+            arr[k] = r_arr[ri];                                                                       \
+            ++ri;                                                                                     \
+            ++k;                                                                                      \
+        }                                                                                             \
+    }                                                                                                 \
+    static void PREFIX##_merge(T *_Nonnull TOX_COUNTED_BY(arr_count) arr, uint32_t arr_count,         \
+                               uint32_t left_start, uint32_t mid, uint32_t right_end,                 \
+                               T *_Nonnull TOX_COUNTED_BY(tmp_count) tmp, uint32_t tmp_count,         \
+                               const CTX_T *_Nonnull ctx)                                             \
+    {                                                                                                 \
+        (void)tmp_count;                                                                              \
+        const uint32_t l_count = mid - left_start;                                                    \
+        const uint32_t r_count = right_end - mid;                                                     \
+        for (uint32_t i = 0; i < l_count; ++i) {                                                      \
+            tmp[i] = arr[left_start + i];                                                             \
+        }                                                                                             \
+        for (uint32_t j = 0; j < r_count; ++j) {                                                      \
+            tmp[l_count + j] = arr[mid + j];                                                          \
+        }                                                                                             \
+        PREFIX##_merge_back(arr, arr_count, tmp, l_count, tmp + l_count, r_count, left_start, ctx);   \
+    }                                                                                                 \
+    static void PREFIX##_insertion_sort(T *_Nonnull TOX_COUNTED_BY(arr_count) arr, uint32_t arr_count,\
+                                        const CTX_T *_Nonnull ctx)                                    \
+    {                                                                                                 \
+        for (uint32_t i = 1; i < arr_count; ++i) {                                                    \
+            const T key = arr[i];                                                                     \
+            uint32_t j = i;                                                                           \
+            while (j > 0 && LESS_FN(ctx, &key, &arr[j - 1])) {                                        \
+                arr[j] = arr[j - 1];                                                                  \
+                --j;                                                                                  \
+            }                                                                                         \
+            arr[j] = key;                                                                             \
+        }                                                                                             \
+    }                                                                                                 \
+    static void PREFIX##_merge_sort_with_buf(T *_Nonnull TOX_COUNTED_BY(arr_count) arr,               \
+                                             uint32_t arr_count,                                      \
+                                             T *_Nonnull TOX_COUNTED_BY(tmp_count) tmp,               \
+                                             uint32_t tmp_count,                                      \
+                                             const CTX_T *_Nonnull ctx)                               \
+    {                                                                                                 \
+        if (arr_count < 2) {                                                                          \
+            return;                                                                                   \
+        }                                                                                             \
+        if (arr_count <= TOX_INSERTION_SORT_MAX) {                                                    \
+            PREFIX##_insertion_sort(arr, arr_count, ctx);                                             \
+            return;                                                                                   \
+        }                                                                                             \
+        for (uint32_t curr_size = 1; curr_size < arr_count; curr_size *= 2) {                         \
+            for (uint32_t left_start = 0; left_start + curr_size < arr_count;                         \
+                 left_start += 2 * curr_size) {                                                       \
+                const uint32_t mid = left_start + curr_size;                                          \
+                const uint32_t right_end =                                                            \
+                    left_start + 2 * curr_size < arr_count ? left_start + 2 * curr_size : arr_count;  \
+                PREFIX##_merge(arr, arr_count, left_start, mid, right_end, tmp, tmp_count, ctx);      \
+            }                                                                                         \
+        }                                                                                             \
+    }                                                                                                 \
+    static bool PREFIX##_merge_sort(T *_Nonnull TOX_COUNTED_BY(arr_count) arr, uint32_t arr_count,    \
+                                    const CTX_T *_Nonnull ctx)                                        \
+    {                                                                                                 \
+        if (arr_count < 2) {                                                                          \
+            return true;                                                                              \
+        }                                                                                             \
+        if (arr_count <= TOX_INSERTION_SORT_MAX) {                                                    \
+            PREFIX##_insertion_sort(arr, arr_count, ctx);                                             \
+            return true;                                                                              \
+        }                                                                                             \
+        T *_Nullable tmp = (T *)calloc(arr_count, sizeof(T));                                         \
+        if (tmp == nullptr) {                                                                         \
+            return false;                                                                             \
+        }                                                                                             \
+        PREFIX##_merge_sort_with_buf(arr, arr_count, tmp, arr_count, ctx);                            \
+        free(tmp);                                                                                    \
+        return true;                                                                                  \
+    }
+
+bool merge_sort_u32(uint32_t *_Nonnull TOX_COUNTED_BY(arr_count) arr, uint32_t arr_count);
 
 #ifdef __cplusplus
 } /* extern "C" */

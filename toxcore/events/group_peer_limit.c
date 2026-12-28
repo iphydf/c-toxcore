@@ -5,6 +5,7 @@
 #include "events_alloc.h"
 
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../attributes.h"
@@ -12,6 +13,7 @@
 #include "../bin_unpack.h"
 #include "../ccompat.h"
 #include "../mem.h"
+#include "../os_memory.h"
 #include "../tox.h"
 #include "../tox_event.h"
 #include "../tox_event_struct.h"
@@ -66,11 +68,9 @@ uint32_t tox_event_group_peer_limit_get_peer_limit(const Tox_Event_Group_Peer_Li
 
 static void tox_event_group_peer_limit_construct(Tox_Event_Group_Peer_Limit *_Nonnull group_peer_limit)
 {
-    *group_peer_limit = (Tox_Event_Group_Peer_Limit) {
-        0
-    };
+    (void)group_peer_limit;
 }
-static void tox_event_group_peer_limit_destruct(Tox_Event_Group_Peer_Limit *_Nonnull group_peer_limit, const Memory *_Nonnull mem)
+static void tox_event_group_peer_limit_destruct(Tox_Event_Group_Peer_Limit *TOX_EMPTIES _Nonnull group_peer_limit, const Memory *_Nonnull mem)
 {
     return;
 }
@@ -107,10 +107,10 @@ const Tox_Event_Group_Peer_Limit *tox_event_get_group_peer_limit(const Tox_Event
     return event->type == TOX_EVENT_TYPE_GROUP_PEER_LIMIT ? event->data.group_peer_limit : nullptr;
 }
 
-Tox_Event_Group_Peer_Limit *tox_event_group_peer_limit_new(const Memory *mem)
+Tox_Event_Group_Peer_Limit *TOX_OWNED _Nullable tox_event_group_peer_limit_new(const Memory *mem)
 {
     Tox_Event_Group_Peer_Limit *const group_peer_limit =
-        (Tox_Event_Group_Peer_Limit *)mem_alloc(mem, sizeof(Tox_Event_Group_Peer_Limit));
+        (Tox_Event_Group_Peer_Limit *)calloc(1, sizeof(Tox_Event_Group_Peer_Limit));
 
     if (group_peer_limit == nullptr) {
         return nullptr;
@@ -120,48 +120,46 @@ Tox_Event_Group_Peer_Limit *tox_event_group_peer_limit_new(const Memory *mem)
     return group_peer_limit;
 }
 
-void tox_event_group_peer_limit_free(Tox_Event_Group_Peer_Limit *group_peer_limit, const Memory *mem)
+void tox_event_group_peer_limit_free(Tox_Event_Group_Peer_Limit *TOX_OWNED _Nullable group_peer_limit, const Memory *mem)
 {
+    (void)mem;
     if (group_peer_limit != nullptr) {
         tox_event_group_peer_limit_destruct(group_peer_limit, mem);
+        free(group_peer_limit);
     }
-    mem_delete(mem, group_peer_limit);
 }
 
-static void tox_events_add_group_peer_limit(Tox_Events_State *_Nonnull state, Tox_Event_Group_Peer_Limit *_Nonnull group_peer_limit)
+static void tox_events_add_group_peer_limit(Tox_Events_State *_Nonnull state, Tox_Event_Group_Peer_Limit *TOX_OWNED _Nonnull group_peer_limit)
 {
+    const Memory *mem = os_memory();
     if (state->events == nullptr) {
-        tox_event_group_peer_limit_free(group_peer_limit, state->mem);
+        tox_event_group_peer_limit_free(group_peer_limit, mem);
         return;
     }
 
-    Tox_Event event;
+    Tox_Event event = {0};
     event.type = TOX_EVENT_TYPE_GROUP_PEER_LIMIT;
     event.data.group_peer_limit = group_peer_limit;
 
     if (!tox_events_add(state->events, &event)) {
-        tox_event_group_peer_limit_free(group_peer_limit, state->mem);
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;
     }
 }
 
-bool tox_event_group_peer_limit_unpack(
-    Tox_Event_Group_Peer_Limit **event, Bin_Unpack *bu, const Memory *mem)
+Tox_Event_Group_Peer_Limit *TOX_OWNED _Nullable tox_event_group_peer_limit_unpack(Bin_Unpack *bu, const Memory *mem)
 {
-    assert(event != nullptr);
-    Tox_Event_Group_Peer_Limit *const unpacked = tox_event_group_peer_limit_new(mem);
+    Tox_Event_Group_Peer_Limit *TOX_SINGLE const unpacked = tox_event_group_peer_limit_new(mem);
 
     if (unpacked == nullptr) {
-        return false;
+        return nullptr;
     }
 
     if (!tox_event_group_peer_limit_unpack_into(unpacked, bu)) {
         tox_event_group_peer_limit_free(unpacked, mem);
-        return false;
+        return nullptr;
     }
 
-    *event = unpacked;
-    return true;
+    return unpacked;
 }
 
 /*****************************************************
@@ -176,7 +174,7 @@ void tox_events_handle_group_peer_limit(
     uint32_t peer_limit,
     Tox_Events_State *state)
 {
-    Tox_Event_Group_Peer_Limit *group_peer_limit = tox_event_group_peer_limit_new(state->mem);
+    Tox_Event_Group_Peer_Limit *TOX_SINGLE group_peer_limit = tox_event_group_peer_limit_new(os_memory());
 
     if (group_peer_limit == nullptr) {
         state->error = TOX_ERR_EVENTS_ITERATE_MALLOC;

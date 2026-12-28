@@ -52,15 +52,15 @@ uint64_t netprof_get_bytes_id(const Net_Profile *_Nullable profile, uint8_t id, 
  */
 uint64_t netprof_get_bytes_total(const Net_Profile *_Nullable profile, Packet_Direction dir);
 /**
+ * Kills a net_profile object and frees all associated memory.
+ */
+void netprof_kill(const Memory *_Nonnull mem, Net_Profile *TOX_OWNED _Nullable net_profile);
+
+/**
  * Returns a new net_profile object. The caller is responsible for freeing the
  * returned memory via `netprof_kill`.
  */
-Net_Profile *_Nullable netprof_new(const Logger *_Nonnull log, const Memory *_Nonnull mem);
-
-/**
- * Kills a net_profile object and frees all associated memory.
- */
-void netprof_kill(const Memory *_Nonnull mem, Net_Profile *_Nullable net_profile);
+Net_Profile *TOX_OWNED _Nullable netprof_new(const Logger *_Nonnull log, const Memory *_Nonnull mem);
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

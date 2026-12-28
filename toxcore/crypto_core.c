@@ -86,22 +86,22 @@ void extended_secret_key_seed(const Extended_Secret_Key *sk, uint8_t seed[EXT_KE
     crypto_sign_ed25519_sk_to_seed(seed, sk->sig);
 }
 
-const uint8_t *get_enc_key(const Extended_Public_Key *key)
+const uint8_t *TOX_COUNTED_BY(ENC_PUBLIC_KEY_SIZE) get_enc_key(const Extended_Public_Key *key)
 {
     return key->enc;
 }
 
-const uint8_t *get_sig_pk(const Extended_Public_Key *key)
+const uint8_t *TOX_COUNTED_BY(SIG_PUBLIC_KEY_SIZE) get_sig_pk(const Extended_Public_Key *key)
 {
     return key->sig;
 }
 
-void set_sig_pk(Extended_Public_Key *key, const uint8_t *sig_pk)
+void set_sig_pk(Extended_Public_Key *key, const uint8_t sig_pk[SIG_PUBLIC_KEY_SIZE])
 {
     memcpy(key->sig, sig_pk, SIG_PUBLIC_KEY_SIZE);
 }
 
-bool validate_sig_pk(const uint8_t *enc_pk, const uint8_t *sig_pk)
+bool validate_sig_pk(const uint8_t enc_pk[ENC_PUBLIC_KEY_SIZE], const uint8_t sig_pk[SIG_PUBLIC_KEY_SIZE])
 {
     uint8_t expected_enc_pk[ENC_PUBLIC_KEY_SIZE];
 
@@ -112,17 +112,17 @@ bool validate_sig_pk(const uint8_t *enc_pk, const uint8_t *sig_pk)
     return memcmp(expected_enc_pk, enc_pk, ENC_PUBLIC_KEY_SIZE) == 0;
 }
 
-const uint8_t *get_sig_sk(const Extended_Secret_Key *key)
+const uint8_t *TOX_COUNTED_BY(SIG_SECRET_KEY_SIZE) get_sig_sk(const Extended_Secret_Key *key)
 {
     return key->sig;
 }
 
-const uint8_t *get_chat_id(const Extended_Public_Key *key)
+const uint8_t *TOX_COUNTED_BY(CHAT_ID_SIZE) get_chat_id(const Extended_Public_Key *key)
 {
     return key->sig;
 }
 
-void crypto_memzero(void *data, size_t length)
+void crypto_memzero(void *TOX_SIZED_BY(length) data, size_t length)
 {
 #if defined(FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION)
     memset(data, 0, length);
@@ -190,14 +190,14 @@ uint32_t random_range_u32(const Random *rng, uint32_t upper_bound)
 }
 
 bool crypto_signature_create(uint8_t signature[CRYPTO_SIGNATURE_SIZE],
-                             const uint8_t *message, uint64_t message_length,
+                             const uint8_t *TOX_COUNTED_BY(message_length) message, uint64_t message_length,
                              const uint8_t secret_key[SIG_SECRET_KEY_SIZE])
 {
     return crypto_sign_detached(signature, nullptr, message, message_length, secret_key) == 0;
 }
 
 bool crypto_signature_verify(const uint8_t signature[CRYPTO_SIGNATURE_SIZE],
-                             const uint8_t *message, uint64_t message_length,
+                             const uint8_t *TOX_COUNTED_BY(message_length) message, uint64_t message_length,
                              const uint8_t public_key[SIG_PUBLIC_KEY_SIZE])
 {
     return crypto_sign_verify_detached(signature, message, message_length, public_key) == 0;
@@ -224,7 +224,7 @@ int32_t encrypt_precompute(const uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE],
 int32_t encrypt_data_symmetric(const Memory *mem,
                                const uint8_t shared_key[CRYPTO_SHARED_KEY_SIZE],
                                const uint8_t nonce[CRYPTO_NONCE_SIZE],
-                               const uint8_t *plain, size_t length, uint8_t *encrypted)
+                               const uint8_t *TOX_COUNTED_BY(length) plain, size_t length, uint8_t *TOX_COUNTED_BY(length + CRYPTO_MAC_SIZE) encrypted)
 {
     if (length == 0 || length >= INT32_MAX - CRYPTO_MAC_SIZE || shared_key == nullptr || nonce == nullptr || plain == nullptr || encrypted == nullptr) {
         return -1;
@@ -246,7 +246,7 @@ int32_t encrypt_data_symmetric(const Memory *mem,
 int32_t decrypt_data_symmetric(const Memory *mem,
                                const uint8_t shared_key[CRYPTO_SHARED_KEY_SIZE],
                                const uint8_t nonce[CRYPTO_NONCE_SIZE],
-                               const uint8_t *encrypted, size_t length, uint8_t *plain)
+                               const uint8_t *TOX_COUNTED_BY(length) encrypted, size_t length, uint8_t *TOX_COUNTED_BY(length - CRYPTO_MAC_SIZE) plain)
 {
     if (length <= CRYPTO_MAC_SIZE || length >= INT32_MAX || shared_key == nullptr || nonce == nullptr || encrypted == nullptr
             || plain == nullptr) {
@@ -267,7 +267,7 @@ int32_t encrypt_data(const Memory *mem,
                      const uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE],
                      const uint8_t secret_key[CRYPTO_SECRET_KEY_SIZE],
                      const uint8_t nonce[CRYPTO_NONCE_SIZE],
-                     const uint8_t *plain, size_t length, uint8_t *encrypted)
+                     const uint8_t *TOX_COUNTED_BY(length) plain, size_t length, uint8_t *TOX_COUNTED_BY(length + CRYPTO_MAC_SIZE) encrypted)
 {
     if (public_key == nullptr || secret_key == nullptr) {
         return -1;
@@ -286,7 +286,7 @@ int32_t decrypt_data(const Memory *mem,
                      const uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE],
                      const uint8_t secret_key[CRYPTO_SECRET_KEY_SIZE],
                      const uint8_t nonce[CRYPTO_NONCE_SIZE],
-                     const uint8_t *encrypted, size_t length, uint8_t *plain)
+                     const uint8_t *TOX_COUNTED_BY(length) encrypted, size_t length, uint8_t *TOX_COUNTED_BY(length - CRYPTO_MAC_SIZE) plain)
 {
     if (public_key == nullptr || secret_key == nullptr) {
         return -1;
@@ -360,7 +360,7 @@ void new_hmac_key(const Random *rng, uint8_t key[CRYPTO_HMAC_KEY_SIZE])
 }
 
 void crypto_hmac(uint8_t auth[CRYPTO_HMAC_SIZE], const uint8_t key[CRYPTO_HMAC_KEY_SIZE],
-                 const uint8_t *data, size_t length)
+                 const uint8_t *TOX_COUNTED_BY(length) data, size_t length)
 {
 #ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
     memcpy(auth, key, 16);
@@ -371,7 +371,7 @@ void crypto_hmac(uint8_t auth[CRYPTO_HMAC_SIZE], const uint8_t key[CRYPTO_HMAC_K
 }
 
 bool crypto_hmac_verify(const uint8_t auth[CRYPTO_HMAC_SIZE], const uint8_t key[CRYPTO_HMAC_KEY_SIZE],
-                        const uint8_t *data, size_t length)
+                        const uint8_t *TOX_COUNTED_BY(length) data, size_t length)
 {
 #ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
     return memcmp(auth, key, 16) == 0 && memcmp(auth + 16, data, length < 16 ? length : 16) == 0;
@@ -380,7 +380,7 @@ bool crypto_hmac_verify(const uint8_t auth[CRYPTO_HMAC_SIZE], const uint8_t key[
 #endif /* FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION */
 }
 
-void crypto_sha256(uint8_t hash[CRYPTO_SHA256_SIZE], const uint8_t *data, size_t length)
+void crypto_sha256(uint8_t hash[CRYPTO_SHA256_SIZE], const uint8_t *TOX_COUNTED_BY_OR_NULL(length) data, size_t length)
 {
 #ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
     memzero(hash, CRYPTO_SHA256_SIZE);
@@ -393,7 +393,7 @@ void crypto_sha256(uint8_t hash[CRYPTO_SHA256_SIZE], const uint8_t *data, size_t
 #endif /* FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION */
 }
 
-void crypto_sha512(uint8_t hash[CRYPTO_SHA512_SIZE], const uint8_t *data, size_t length)
+void crypto_sha512(uint8_t hash[CRYPTO_SHA512_SIZE], const uint8_t *TOX_COUNTED_BY(length) data, size_t length)
 {
 #ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
     memzero(hash, CRYPTO_SHA512_SIZE);
@@ -403,16 +403,16 @@ void crypto_sha512(uint8_t hash[CRYPTO_SHA512_SIZE], const uint8_t *data, size_t
 #endif /* FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION */
 }
 
-void random_bytes(const Random *rng, uint8_t *bytes, size_t length)
+void random_bytes(const Random *rng, uint8_t *TOX_COUNTED_BY(length) bytes, size_t length)
 {
-    rng_bytes(rng, bytes, length);
+    rng_bytes(rng, bytes, (uint32_t)length);
 }
 
 // Necessary functions for Noise, cf. https://noiseprotocol.org/noise.html (Revision 34)
 
 int32_t encrypt_data_symmetric_aead(const uint8_t shared_key[CRYPTO_SHARED_KEY_SIZE], const uint8_t nonce[CRYPTO_NOISE_NONCE_SIZE],
-                                    const uint8_t *plain, size_t plain_length, uint8_t *encrypted,
-                                    const uint8_t *ad, size_t ad_length)
+                                    const uint8_t *TOX_COUNTED_BY(plain_length) plain, size_t plain_length, uint8_t encrypted[TOX_COUNTED_BY(plain_length + CRYPTO_MAC_SIZE)],
+                                    const uint8_t *TOX_COUNTED_BY_OR_NULL(ad_length) ad, size_t ad_length)
 {
     if (plain_length == 0 || plain_length >= INT32_MAX - CRYPTO_MAC_SIZE
             || shared_key == nullptr || nonce == nullptr || plain == nullptr || encrypted == nullptr) {
@@ -433,8 +433,8 @@ int32_t encrypt_data_symmetric_aead(const uint8_t shared_key[CRYPTO_SHARED_KEY_S
 }
 
 int32_t decrypt_data_symmetric_aead(const uint8_t shared_key[CRYPTO_SHARED_KEY_SIZE], const uint8_t nonce[CRYPTO_NOISE_NONCE_SIZE],
-                                    const uint8_t *encrypted, size_t encrypted_length, uint8_t *plain,
-                                    const uint8_t *ad, size_t ad_length)
+                                    const uint8_t *TOX_COUNTED_BY(encrypted_length) encrypted, size_t encrypted_length, uint8_t *TOX_COUNTED_BY(encrypted_length - CRYPTO_MAC_SIZE) plain,
+                                    const uint8_t *TOX_COUNTED_BY_OR_NULL(ad_length) ad, size_t ad_length)
 {
     if (encrypted_length <= CRYPTO_MAC_SIZE || encrypted_length >= INT32_MAX
             || shared_key == nullptr || nonce == nullptr || encrypted == nullptr || plain == nullptr) {
@@ -454,8 +454,8 @@ int32_t decrypt_data_symmetric_aead(const uint8_t shared_key[CRYPTO_SHARED_KEY_S
 }
 
 int32_t encrypt_data_symmetric_xaead(const uint8_t shared_key[CRYPTO_SHARED_KEY_SIZE], const uint8_t nonce[CRYPTO_NONCE_SIZE],
-                                     const uint8_t *plain, size_t plain_length, uint8_t *encrypted,
-                                     const uint8_t *ad, size_t ad_length)
+                                     const uint8_t *TOX_COUNTED_BY(plain_length) plain, size_t plain_length, uint8_t *TOX_COUNTED_BY(plain_length + CRYPTO_MAC_SIZE) encrypted,
+                                     const uint8_t *TOX_COUNTED_BY_OR_NULL(ad_length) ad, size_t ad_length)
 {
     if (plain_length == 0 || plain_length >= INT32_MAX - CRYPTO_MAC_SIZE
             || shared_key == nullptr || nonce == nullptr || plain == nullptr || encrypted == nullptr) {
@@ -476,8 +476,8 @@ int32_t encrypt_data_symmetric_xaead(const uint8_t shared_key[CRYPTO_SHARED_KEY_
 }
 
 int32_t decrypt_data_symmetric_xaead(const uint8_t shared_key[CRYPTO_SHARED_KEY_SIZE], const uint8_t nonce[CRYPTO_NONCE_SIZE],
-                                     const uint8_t *encrypted, size_t encrypted_length, uint8_t *plain,
-                                     const uint8_t *ad, size_t ad_length)
+                                     const uint8_t *TOX_COUNTED_BY(encrypted_length) encrypted, size_t encrypted_length, uint8_t *TOX_COUNTED_BY(encrypted_length - CRYPTO_MAC_SIZE) plain,
+                                     const uint8_t *TOX_COUNTED_BY_OR_NULL(ad_length) ad, size_t ad_length)
 {
     if (encrypted_length <= CRYPTO_MAC_SIZE || encrypted_length >= INT32_MAX
             || shared_key == nullptr || nonce == nullptr || encrypted == nullptr || plain == nullptr) {
