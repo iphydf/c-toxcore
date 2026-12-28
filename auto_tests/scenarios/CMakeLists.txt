@@ -97,6 +97,7 @@ if(BUILD_TOXAV)
   scenario_test(scenario_toxav_many)
   scenario_test(scenario_toxav_ringing_offline)
   scenario_test(scenario_conference_av)
+  scenario_test(scenario_conference_sound_numbers)
 
   if(TARGET libvpx::libvpx)
     target_link_libraries(auto_scenario_toxav_basic_test PRIVATE libvpx::libvpx)
