@@ -535,6 +535,10 @@ bool sanctions_list_make_creds(Moderation *moderation)
         return false;
     }
 
+    if (moderation->num_sanctions > 1 && moderation->sanctions != nullptr) {
+        qsort(moderation->sanctions, moderation->num_sanctions, sizeof(Mod_Sanction), compare_sanctions);
+    }
+
     return true;
 }
 

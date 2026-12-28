@@ -2601,7 +2601,9 @@ static bool own_topic_counts(const GC_Chat *_Nonnull chat)
         return mod_list_verify_sig_pk(&chat->moderation, chat->topic_info.public_sig_key);
     }
 
-    return chat->topic_info.version == chat->shared_state.topic_lock && !topic_is_by_observer(chat);
+    return chat->topic_info.version == chat->shared_state.topic_lock
+           && (mod_list_verify_sig_pk(&chat->moderation, chat->topic_info.public_sig_key)
+               || !topic_is_by_observer(chat));
 }
 
 uint16_t gc_make_sync_flags(const GC_Chat *chat, const GC_Connection *gconn, uint16_t peers_checksum, uint16_t peer_count, uint32_t sstate_version, uint32_t screds_version,
@@ -3616,11 +3618,48 @@ static bool broadcast_gc_sanctions_list(const GC_Chat *_Nonnull chat)
     return ret;
 }
 
+static bool founder_remove_self_sanctions(GC_Chat *_Nonnull chat)
+{
+    const uint8_t *const self_enc_pk = get_enc_key(&chat->self_public_key);
+
+    while (sanctions_list_is_observer(&chat->moderation, self_enc_pk)) {
+        if (!sanctions_list_remove_observer(&chat->moderation, self_enc_pk, nullptr)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+/** @brief Removes the founder from the sanctions list and broadcasts the full list.
+ *
+ * The founder is never an observer. Sends the full sanctions list because older
+ * releases ignore a single-observer removal packet targeting its own sender.
+ *
+ * Returns true if the founder was not on the list or was removed and broadcast.
+ */
+static bool founder_clear_self_sanction(GC_Chat *_Nonnull chat)
+{
+    if (!self_gc_is_founder(chat)) {
+        return true;
+    }
+
+    if (!sanctions_list_is_observer(&chat->moderation, get_enc_key(&chat->self_public_key))) {
+        return true;
+    }
+
+    if (!founder_remove_self_sanctions(chat)) {
+        return false;
+    }
+
+    return broadcast_gc_sanctions_list(chat);
+}
+
 /** @brief Re-signs all sanctions list entries signed by public_sig_key and broadcasts
  * the updated sanctions list to all group peers.
  *
  * Also does this if public_sig_key only signed the list as a whole. New peers couldn't
- * verify it anymore.
+ * verify it anymore. Removes any entries targeting the founder at the same time.
  *
  * Returns true on success.
  */
@@ -3637,6 +3676,10 @@ static bool update_gc_sanctions_list(GC_Chat *chat, const uint8_t *public_sig_ke
         if (!sanctions_list_make_creds(&chat->moderation)) {
             return false;
         }
+    }
+
+    if (self_gc_is_founder(chat) && !founder_remove_self_sanctions(chat)) {
+        return false;
     }
 
     return broadcast_gc_sanctions_list(chat);
@@ -4081,6 +4124,11 @@ int gc_set_topic(GC_Chat *chat, const uint8_t *topic, uint16_t length)
         goto ON_ERROR;
     }
 
+    if (!founder_clear_self_sanction(chat)) {
+        err = -4;
+        goto ON_ERROR;
+    }
+
     if (!broadcast_gc_topic(chat)) {
         err = -4;
         goto ON_ERROR;
@@ -4163,7 +4211,8 @@ static bool handle_gc_topic_validate(const GC_Chat *_Nonnull chat, const GC_Peer
         uint8_t public_enc_key[ENC_PUBLIC_KEY_SIZE];
 
         if (gc_get_enc_pk_from_sig_pk(chat, public_enc_key, topic_info->public_sig_key)) {
-            if (sanctions_list_is_observer(&chat->moderation, public_enc_key)) {
+            if (!mod_list_verify_sig_pk(&chat->moderation, topic_info->public_sig_key)
+                    && sanctions_list_is_observer(&chat->moderation, public_enc_key)) {
                 LOGGER_DEBUG(chat->log, "Invalid topic signature (sanctioned peer attempted to change topic)");
                 return false;
             }
@@ -4975,6 +5024,10 @@ int gc_founder_set_topic_lock(const Messenger *m, int group_number, Group_Topic_
             return -6;
         }
     } else {
+        if (!founder_clear_self_sanction(chat)) {
+            return -6;
+        }
+
         chat->shared_state.topic_lock = chat->topic_info.version;
     }
 
