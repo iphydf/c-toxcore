@@ -1933,6 +1933,8 @@ protected:
             nodes_.push_back(sim_.create_node());
             toxes_.push_back(nodes_.back()->create_tox(opts.get()));
             ASSERT_NE(toxes_.back(), nullptr);
+            // Tests calling handle_gc_lossless_helper pass null userdata.
+            gc_callback_moderation(toxes_.back()->m, nullptr);
         }
         uint8_t dht_id[TOX_PUBLIC_KEY_SIZE];
         tox_self_get_dht_id(toxes_[0].get(), dht_id);
@@ -2019,6 +2021,119 @@ protected:
         ASSERT_EQ(
             gc_set_peer_role(toxes_[0]->m, 0, chat(0).group[peer_number].peer_id, GR_OBSERVER), 0);
         run_until([]() { return false; }, 3000);
+    }
+
+    void set_peer_role(uint32_t i, Group_Role role)
+    {
+        const int peer_number
+            = get_peer_number_of_enc_pk(&chat(0), chat(i).self_public_key.enc, true);
+        ASSERT_GT(peer_number, 0);
+        ASSERT_EQ(gc_set_peer_role(toxes_[0]->m, 0, chat(0).group[peer_number].peer_id, role), 0);
+        run_until([]() { return false; }, 3000);
+    }
+
+    bool is_observer_on(uint32_t viewer, uint32_t target)
+    {
+        return sanctions_list_is_observer(
+            &chat(viewer).moderation, chat(target).self_public_key.enc);
+    }
+
+    bool is_sanctions_sorted(uint32_t viewer)
+    {
+        const Moderation &mod = chat(viewer).moderation;
+        for (uint16_t i = 1; i < mod.num_sanctions; ++i) {
+            if (std::memcmp(
+                    mod.sanctions[i - 1].signature, mod.sanctions[i].signature, SIGNATURE_SIZE)
+                > 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    std::vector<uint8_t> make_sanctions_list_as(
+        uint32_t mod_idx, const std::vector<uint32_t> &targets)
+    {
+        std::vector<std::pair<const uint8_t *, uint64_t>> entries;
+        entries.reserve(targets.size());
+        for (const uint32_t target : targets) {
+            entries.emplace_back(chat(target).self_public_key.enc, 1);
+        }
+        return make_raw_sanctions_list_as(mod_idx, entries);
+    }
+
+    // Build and sign a sanctions list containing explicit (enc_pk, time_set) entries,
+    // allowing duplicate target keys with distinct timestamps.
+    std::vector<uint8_t> make_raw_sanctions_list_as(
+        uint32_t mod_idx, const std::vector<std::pair<const uint8_t *, uint64_t>> &entries)
+    {
+        Moderation &mod = chat(mod_idx).moderation;
+        const uint16_t num = static_cast<uint16_t>(entries.size());
+        sanctions_list_cleanup(&mod);
+        if (num > 0) {
+            mod.sanctions
+                = static_cast<Mod_Sanction *>(mem_valloc(mod.mem, num, sizeof(Mod_Sanction)));
+            EXPECT_NE(mod.sanctions, nullptr);
+            mod.num_sanctions = num;
+            for (uint16_t i = 0; i < num; ++i) {
+                Mod_Sanction &s = mod.sanctions[i];
+                s = {};
+                std::memcpy(s.setter_public_sig_key, mod.self_public_sig_key, SIG_PUBLIC_KEY_SIZE);
+                s.time_set = entries[i].second;
+                s.type = SA_OBSERVER;
+                std::memcpy(s.target_public_enc_key, entries[i].first, ENC_PUBLIC_KEY_SIZE);
+                uint8_t packed[MOD_SANCTION_PACKED_SIZE];
+                const int packed_len = sanctions_list_pack(packed, sizeof(packed), &s, 1, nullptr);
+                EXPECT_GT(packed_len, SIGNATURE_SIZE);
+                EXPECT_TRUE(crypto_signature_create(
+                    s.signature, packed, packed_len - SIGNATURE_SIZE, mod.self_secret_sig_key));
+            }
+        }
+        EXPECT_TRUE(sanctions_list_make_creds(&mod));
+        std::vector<uint8_t> data(
+            sizeof(uint16_t) + num * MOD_SANCTION_PACKED_SIZE + MOD_SANCTIONS_CREDS_SIZE);
+        net_pack_u16(data.data(), num);
+        EXPECT_GT(sanctions_list_pack(data.data() + sizeof(uint16_t),
+                      data.size() - sizeof(uint16_t), mod.sanctions, num, &mod.sanctions_creds),
+            0);
+        return data;
+    }
+
+    void deliver_sanctions_list(
+        uint32_t sender, const std::vector<uint8_t> &packet, const std::vector<uint32_t> &to)
+    {
+        for (const uint32_t receiver : to) {
+            if (receiver == sender) {
+                continue;
+            }
+            const int peer_number = get_peer_number_of_enc_pk(
+                &chat(receiver), chat(sender).self_public_key.enc, true);
+            ASSERT_GT(peer_number, 0);
+            EXPECT_TRUE(
+                handle_gc_lossless_helper(toxes_[receiver]->m->group_handler, &chat(receiver),
+                    peer_number, packet.data(), packet.size(), GP_SANCTIONS_LIST, nullptr));
+        }
+    }
+
+    std::vector<uint8_t> queued_packets_since(uint32_t from, uint32_t to, uint64_t since_id)
+    {
+        const GC_Connection &gconn = connection_to(from, to);
+        std::vector<std::pair<uint64_t, uint8_t>> entries;
+        if (gconn.send_array != nullptr) {
+            for (uint16_t i = 0; i < GCC_BUFFER_SIZE; ++i) {
+                const GC_Message_Array_Entry &entry = gconn.send_array[i];
+                if (entry.data != nullptr && entry.message_id >= since_id) {
+                    entries.emplace_back(entry.message_id, entry.packet_type);
+                }
+            }
+        }
+        std::sort(entries.begin(), entries.end());
+        std::vector<uint8_t> types;
+        types.reserve(entries.size());
+        for (const auto &entry : entries) {
+            types.push_back(entry.second);
+        }
+        return types;
     }
 
     void lock_topic(Tox_Group_Topic_Lock lock)
@@ -2176,6 +2291,228 @@ TEST_F(GroupTopic, IsSignedByTheFounderIfAnObserverSetIt)
         EXPECT_EQ(0,
             std::memcmp(chat(i).topic_info.public_sig_key, chat(0).self_public_key.sig,
                 SIG_PUBLIC_KEY_SIZE));
+    }
+}
+
+TEST_F(GroupTopic, FounderTopicIsAcceptedWhileOnSanctionsList)
+{
+    set_peer_role(1, GR_MODERATOR);
+    set_topic(1, "initial");
+    run_until([]() { return false; }, 3000);
+
+    // Put the founder on the sanctions list twice alongside two other observers.
+    const std::vector<uint8_t> list = make_raw_sanctions_list_as(1,
+        {
+            {chat(0).self_public_key.enc, 1},
+            {chat(0).self_public_key.enc, 2},
+            {chat(2).self_public_key.enc, 1},
+            {chat(3).self_public_key.enc, 1},
+        });
+    deliver_sanctions_list(1, list, {0, 2, 3});
+    for (uint32_t i = 0; i < kPeers; ++i) {
+        ASSERT_EQ(chat(i).moderation.num_sanctions, 4u) << "member " << i;
+        ASSERT_TRUE(is_observer_on(i, 0)) << "member " << i;
+        ASSERT_TRUE(is_observer_on(i, 2)) << "member " << i;
+        ASSERT_TRUE(is_observer_on(i, 3)) << "member " << i;
+    }
+
+    const uint64_t since = connection_to(0, 1).send_message_id;
+    set_topic(0, "cats");
+    const std::vector<uint8_t> sent = queued_packets_since(0, 1, since);
+    ASSERT_EQ(sent.size(), 2u);
+    EXPECT_EQ(sent[0], GP_SANCTIONS_LIST);
+    EXPECT_EQ(sent[1], GP_TOPIC);
+
+    run_until([]() { return false; }, 3000);
+    for (uint32_t i = 0; i < kPeers; ++i) {
+        EXPECT_EQ(topic(i), "cats") << "member " << i;
+        EXPECT_EQ(chat(i).moderation.num_sanctions, 2u) << "member " << i;
+        EXPECT_FALSE(is_observer_on(i, 0)) << "member " << i;
+        EXPECT_TRUE(is_observer_on(i, 2)) << "member " << i;
+        EXPECT_TRUE(is_observer_on(i, 3)) << "member " << i;
+        EXPECT_TRUE(is_sanctions_sorted(i)) << "member " << i;
+    }
+}
+
+TEST_F(GroupTopic, FounderTopicIsAcceptedBeforeFounderSeesSanctionsList)
+{
+    set_peer_role(1, GR_MODERATOR);
+    set_topic(1, "initial");
+    run_until([]() { return false; }, 3000);
+
+    // Members 1, 2, and 3 have the founder on the sanctions list; the founder does not yet.
+    const std::vector<uint8_t> list = make_sanctions_list_as(1, {0, 2, 3});
+    deliver_sanctions_list(1, list, {2, 3});
+    ASSERT_FALSE(is_observer_on(0, 0));
+    for (uint32_t i = 1; i < kPeers; ++i) {
+        ASSERT_TRUE(is_observer_on(i, 0)) << "member " << i;
+    }
+
+    set_topic(0, "cats");
+    ASSERT_TRUE(run_until(
+        [&]() { return topic(1) == "cats" && topic(2) == "cats" && topic(3) == "cats"; }, 2000));
+    for (uint32_t i = 0; i < kPeers; ++i) {
+        EXPECT_EQ(topic(i), "cats") << "member " << i;
+    }
+
+    // The founder's topic counts on members that still have the founder on the sanctions list:
+    // sync checks do not request a lower-checksum topic, and a recent reversion is rejected.
+    const GC_Chat &peer2 = chat(2);
+    ASSERT_FALSE(is_observer_on(0, 0));
+    ASSERT_TRUE(is_observer_on(2, 0));
+    ASSERT_TRUE(is_observer_on(3, 0));
+    const uint16_t flags = gc_make_sync_flags(&peer2, &connection_to(2, 3), peer2.peers_checksum, 0,
+        peer2.shared_state.version, peer2.moderation.sanctions_creds.version, peer2.roles_checksum,
+        peer2.topic_info.version, static_cast<uint16_t>(peer2.topic_info.checksum - 1));
+    EXPECT_EQ(flags & kGfTopic, 0u);
+
+    set_topic(1, "initial");
+    run_until([]() { return false; }, 1000);
+    EXPECT_EQ(topic(2), "cats");
+    EXPECT_EQ(topic(3), "cats");
+
+    // A moderator who is also on the sanctions list can still set the topic.
+    const std::vector<uint8_t> mod_list = make_sanctions_list_as(1, {0, 1, 2, 3});
+    deliver_sanctions_list(1, mod_list, {0, 2, 3});
+    set_topic(1, "dogs");
+    run_until([]() { return false; }, 3000);
+    for (uint32_t i = 0; i < kPeers; ++i) {
+        EXPECT_EQ(topic(i), "dogs") << "member " << i;
+    }
+}
+
+TEST_F(GroupTopic, FounderRemovesSelfFromSanctionsOnLockUnlockAndDemote)
+{
+    set_peer_role(1, GR_MODERATOR);
+
+    // 1. Locking the topic removes the founder while keeping both other observers.
+    set_topic(1, "before_lock");
+    run_until([]() { return false; }, 3000);
+    const std::vector<uint8_t> list1 = make_sanctions_list_as(1, {0, 2, 3});
+    deliver_sanctions_list(1, list1, {0, 2, 3});
+    lock_topic(TOX_GROUP_TOPIC_LOCK_ENABLED);
+    run_until([]() { return false; }, 3000);
+    for (uint32_t i = 0; i < kPeers; ++i) {
+        EXPECT_FALSE(is_observer_on(i, 0)) << "lock, member " << i;
+        EXPECT_TRUE(is_observer_on(i, 2)) << "lock, member " << i;
+        EXPECT_TRUE(is_observer_on(i, 3)) << "lock, member " << i;
+        EXPECT_TRUE(is_sanctions_sorted(i)) << "lock, member " << i;
+    }
+
+    // 2. Unlocking the topic removes the founder while keeping both other observers.
+    set_topic(1, "while_locked");
+    run_until([]() { return false; }, 3000);
+    const std::vector<uint8_t> list2 = make_sanctions_list_as(1, {0, 2, 3});
+    deliver_sanctions_list(1, list2, {0, 2, 3});
+    lock_topic(TOX_GROUP_TOPIC_LOCK_DISABLED);
+    run_until([]() { return false; }, 3000);
+    for (uint32_t i = 0; i < kPeers; ++i) {
+        EXPECT_FALSE(is_observer_on(i, 0)) << "unlock, member " << i;
+        EXPECT_TRUE(is_observer_on(i, 2)) << "unlock, member " << i;
+        EXPECT_TRUE(is_observer_on(i, 3)) << "unlock, member " << i;
+        EXPECT_TRUE(is_sanctions_sorted(i)) << "unlock, member " << i;
+    }
+
+    // 3. Demoting the moderator who signed the list removes all founder entries and re-signs
+    // both other observers. Member 3 is restored to user and sets the topic so update_gc_topic
+    // does not run on demotion.
+    set_peer_role(3, GR_USER);
+    set_topic(3, "before_demote");
+    run_until([]() { return false; }, 3000);
+    const std::array<uint8_t, ENC_PUBLIC_KEY_SIZE> extra_obs = {0x42, 0x24};
+    const std::vector<uint8_t> list3 = make_raw_sanctions_list_as(1,
+        {
+            {chat(0).self_public_key.enc, 1},
+            {chat(0).self_public_key.enc, 2},
+            {chat(2).self_public_key.enc, 1},
+            {extra_obs.data(), 1},
+        });
+    deliver_sanctions_list(1, list3, {0, 2, 3});
+    for (uint32_t i = 0; i < kPeers; ++i) {
+        ASSERT_EQ(chat(i).moderation.num_sanctions, 4u) << "pre-demote, member " << i;
+        ASSERT_TRUE(is_observer_on(i, 0)) << "pre-demote, member " << i;
+        ASSERT_TRUE(is_observer_on(i, 2)) << "pre-demote, member " << i;
+        ASSERT_TRUE(sanctions_list_is_observer(&chat(i).moderation, extra_obs.data()))
+            << "pre-demote, member " << i;
+        ASSERT_FALSE(is_observer_on(i, 3)) << "pre-demote, member " << i;
+    }
+    set_peer_role(1, GR_USER);
+    for (uint32_t i = 0; i < kPeers; ++i) {
+        EXPECT_EQ(topic(i), "before_demote") << "demote, member " << i;
+        EXPECT_EQ(chat(i).moderation.num_sanctions, 2u) << "demote, member " << i;
+        EXPECT_FALSE(is_observer_on(i, 0)) << "demote, member " << i;
+        EXPECT_TRUE(is_observer_on(i, 2)) << "demote, member " << i;
+        EXPECT_TRUE(sanctions_list_is_observer(&chat(i).moderation, extra_obs.data()))
+            << "demote, member " << i;
+        EXPECT_TRUE(is_sanctions_sorted(i)) << "demote, member " << i;
+    }
+}
+
+TEST_F(GroupTopic, FounderRemovesSelfWhenReceivingListWithOwnTopic)
+{
+    set_peer_role(1, GR_MODERATOR);
+    set_topic(0, "founder_topic");
+    run_until([]() { return false; }, 3000);
+
+    const std::vector<uint8_t> list = make_sanctions_list_as(1, {0, 2, 3});
+    deliver_sanctions_list(1, list, {2, 3});
+    const uint64_t since = connection_to(0, 1).send_message_id;
+    deliver_sanctions_list(1, list, {0});
+
+    // Receiving the list sends at most one sanctions list and one topic.
+    const std::vector<uint8_t> sent = queued_packets_since(0, 1, since);
+    ASSERT_EQ(sent.size(), 2u);
+    EXPECT_EQ(sent[0], GP_SANCTIONS_LIST);
+    EXPECT_EQ(sent[1], GP_TOPIC);
+
+    run_until([]() { return false; }, 3000);
+    for (uint32_t i = 0; i < kPeers; ++i) {
+        EXPECT_EQ(topic(i), "founder_topic") << "member " << i;
+        EXPECT_FALSE(is_observer_on(i, 0)) << "member " << i;
+        EXPECT_TRUE(is_observer_on(i, 2)) << "member " << i;
+        EXPECT_TRUE(is_observer_on(i, 3)) << "member " << i;
+        EXPECT_TRUE(is_sanctions_sorted(i)) << "member " << i;
+    }
+}
+
+TEST_F(GroupTopic, ObserverTopicIsIgnored)
+{
+    set_topic(1, "ours");
+    run_until([]() { return false; }, 3000);
+    make_observer(2);
+    make_observer(3);
+
+    chat(3).group[0].role = GR_USER;
+    set_topic(3, "theirs");
+    run_until([]() { return false; }, 3000);
+    for (uint32_t i = 0; i < 3; ++i) {
+        EXPECT_EQ(topic(i), "ours") << "member " << i;
+    }
+}
+
+TEST_F(GroupTopic, FounderNotOnSanctionsListSendsOnlyTopic)
+{
+    make_observer(2);
+    make_observer(3);
+    ASSERT_FALSE(is_observer_on(0, 0));
+
+    const uint32_t version = chat(0).moderation.sanctions_creds.version;
+    std::array<uint64_t, kPeers> since{};
+    for (uint32_t i = 1; i < kPeers; ++i) {
+        since[i] = connection_to(0, i).send_message_id;
+    }
+
+    set_topic(0, "plain");
+    EXPECT_EQ(chat(0).moderation.sanctions_creds.version, version);
+    for (uint32_t i = 1; i < kPeers; ++i) {
+        const std::vector<uint8_t> sent = queued_packets_since(0, i, since[i]);
+        ASSERT_EQ(sent.size(), 1u) << "peer " << i;
+        EXPECT_EQ(sent[0], GP_TOPIC) << "peer " << i;
+    }
+
+    run_until([]() { return false; }, 3000);
+    for (uint32_t i = 0; i < kPeers; ++i) {
+        EXPECT_EQ(topic(i), "plain") << "member " << i;
     }
 }
 

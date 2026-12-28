@@ -333,4 +333,44 @@ TEST_F(SanctionsListMod, ReplaceSanctionSignatures)
         sanctions_list_check_integrity(&mod, &mod.sanctions_creds, sanctions, mod.num_sanctions));
 }
 
+TEST_F(SanctionsListMod, ReplaceSanctionSignaturesKeepsEntriesSorted)
+{
+    Extended_Public_Key founder_pk;
+    Extended_Secret_Key founder_sk;
+    ASSERT_TRUE(create_extended_keypair(&founder_pk, &founder_sk, &c_rng_));
+    std::memcpy(mod.founder_public_sig_key, get_sig_pk(&founder_pk), SIG_PUBLIC_KEY_SIZE);
+
+    // Add enough sanctions under the moderator key that re-signing changes their signature order.
+    for (std::uint8_t k = 3; k <= 10; ++k) {
+        std::uint8_t extra_pk[ENC_PUBLIC_KEY_SIZE] = {k};
+        Mod_Sanction extra{};
+        ASSERT_TRUE(sanctions_list_make_entry(&mod, extra_pk, &extra, SA_OBSERVER));
+    }
+
+    // Re-sign all entries as the founder.
+    std::uint8_t former_mod_sig[SIG_PUBLIC_KEY_SIZE];
+    std::memcpy(former_mod_sig, mod.self_public_sig_key, SIG_PUBLIC_KEY_SIZE);
+    std::memcpy(mod.self_public_sig_key, get_sig_pk(&founder_pk), SIG_PUBLIC_KEY_SIZE);
+    mod.self_secret_sig_key = get_sig_sk(&founder_sk);
+
+    EXPECT_EQ(sanctions_list_replace_sig(&mod, former_mod_sig), mod.num_sanctions);
+    EXPECT_TRUE(sanctions_list_check_integrity(
+        &mod, &mod.sanctions_creds, mod.sanctions, mod.num_sanctions));
+
+    for (std::uint16_t i = 1; i < mod.num_sanctions; ++i) {
+        EXPECT_LE(
+            std::memcmp(mod.sanctions[i - 1].signature, mod.sanctions[i].signature, SIGNATURE_SIZE),
+            0)
+            << "unsorted at index " << i;
+    }
+
+    // Restore moderator key for fixture teardown.
+    std::memcpy(mod.self_public_sig_key, former_mod_sig, SIG_PUBLIC_KEY_SIZE);
+    mod.self_secret_sig_key = get_sig_sk(&sk);
+    for (std::uint8_t k = 3; k <= 10; ++k) {
+        std::uint8_t extra_pk[ENC_PUBLIC_KEY_SIZE] = {k};
+        EXPECT_TRUE(sanctions_list_remove_observer(&mod, extra_pk, nullptr));
+    }
+}
+
 }  // namespace
