@@ -56,6 +56,7 @@ typedef enum Groupchat_Status {
 #define MAX_GROUP_CONNECTIONS 16
 #define MAX_LAST_MESSAGE_INFOS 8
 #define MAX_LOSSY_COUNT 256
+#define MAX_LOSSY_ADVANCE 32768
 
 /** Maximum number of frozen peers to store; `group_set_max_frozen()` overrides. */
 #define MAX_FROZEN_DEFAULT 128
@@ -89,6 +90,8 @@ typedef struct Group_Peer {
     uint8_t  recv_lossy[MAX_LOSSY_COUNT];
     uint16_t bottom_lossy_number;
     uint16_t top_lossy_number;
+    uint16_t lossy_window_spent;
+    uint64_t lossy_window_time_ms;
 
     void *_Nullable object;
 } Group_Peer;
@@ -3013,56 +3016,84 @@ static int g_handle_packet(void *object, int friendcon_id, const uint8_t *data, 
 
 /** @brief Did we already receive the lossy packet or not.
  *
+ * Within the last MAX_LOSSY_COUNT numbers, each number is accepted once at no
+ * cost. Advancing the window costs 1 per sequence number from a per-peer budget
+ * that refills by 1 per millisecond up to MAX_LOSSY_ADVANCE.
+ *
  * @retval -1 on failure.
  * @retval 0 if packet was not received.
  * @retval 1 if packet was received.
- *
- * TODO(irungentoo): test this
  */
-static int lossy_packet_not_received(const Group_c *_Nonnull g, int peer_index, uint16_t message_number)
+static int lossy_packet_not_received(const Mono_Time *_Nonnull mono_time, const Group_c *_Nonnull g,
+                                     int peer_index, uint16_t message_number)
 {
     if (peer_index == -1) {
         return -1;
     }
 
-    if (g->group[peer_index].bottom_lossy_number == g->group[peer_index].top_lossy_number) {
-        g->group[peer_index].top_lossy_number = message_number;
-        g->group[peer_index].bottom_lossy_number = (message_number - MAX_LOSSY_COUNT) + 1;
-        g->group[peer_index].recv_lossy[message_number % MAX_LOSSY_COUNT] = 1;
+    Group_Peer *const peer = &g->group[peer_index];
+    const uint64_t now_ms = mono_time_get_ms(mono_time);
+
+    if (peer->bottom_lossy_number == peer->top_lossy_number) {
+        peer->top_lossy_number = message_number;
+        peer->bottom_lossy_number = (uint16_t)((message_number - MAX_LOSSY_COUNT) + 1);
+        peer->recv_lossy[message_number % MAX_LOSSY_COUNT] = 1;
+        peer->lossy_window_spent = 0;
+        peer->lossy_window_time_ms = now_ms;
         return 0;
     }
 
-    if ((uint16_t)(message_number - g->group[peer_index].bottom_lossy_number) < MAX_LOSSY_COUNT) {
-        if (g->group[peer_index].recv_lossy[message_number % MAX_LOSSY_COUNT] != 0) {
+    if ((uint16_t)(message_number - peer->bottom_lossy_number) < MAX_LOSSY_COUNT) {
+        if (peer->recv_lossy[message_number % MAX_LOSSY_COUNT] != 0) {
             return 1;
         }
 
-        g->group[peer_index].recv_lossy[message_number % MAX_LOSSY_COUNT] = 1;
+        peer->recv_lossy[message_number % MAX_LOSSY_COUNT] = 1;
         return 0;
     }
 
-    if ((uint16_t)(message_number - g->group[peer_index].bottom_lossy_number) > (1 << 15)) {
+    if ((uint16_t)(message_number - peer->bottom_lossy_number) > MAX_LOSSY_ADVANCE) {
         return -1;
     }
 
-    const uint16_t top_distance = message_number - g->group[peer_index].top_lossy_number;
+    const uint16_t top_distance = (uint16_t)(message_number - peer->top_lossy_number);
+    uint16_t spent = peer->lossy_window_spent;
 
-    if (top_distance >= MAX_LOSSY_COUNT) {
-        crypto_memzero(g->group[peer_index].recv_lossy, sizeof(g->group[peer_index].recv_lossy));
-    } else {  // top_distance < MAX_LOSSY_COUNT
-        for (unsigned int i = g->group[peer_index].bottom_lossy_number;
-                i != g->group[peer_index].bottom_lossy_number + top_distance;
-                ++i) {
-            g->group[peer_index].recv_lossy[i % MAX_LOSSY_COUNT] = 0;
+    if (now_ms > peer->lossy_window_time_ms) {
+        const uint64_t elapsed = now_ms - peer->lossy_window_time_ms;
+
+        if (elapsed >= (uint64_t)spent) {
+            spent = 0;
+        } else {
+            spent = (uint16_t)(spent - (uint16_t)elapsed);
         }
     }
 
-    g->group[peer_index].top_lossy_number = message_number;
-    g->group[peer_index].bottom_lossy_number = (message_number - MAX_LOSSY_COUNT) + 1;
-    g->group[peer_index].recv_lossy[message_number % MAX_LOSSY_COUNT] = 1;
+    if ((uint32_t)spent + top_distance > MAX_LOSSY_ADVANCE) {
+        return -1;
+    }
+
+    peer->lossy_window_spent = (uint16_t)(spent + top_distance);
+
+    if (now_ms > peer->lossy_window_time_ms) {
+        peer->lossy_window_time_ms = now_ms;
+    }
+
+    if (top_distance >= MAX_LOSSY_COUNT) {
+        crypto_memzero(peer->recv_lossy, sizeof(peer->recv_lossy));
+    } else {  // top_distance < MAX_LOSSY_COUNT
+        for (unsigned int i = peer->bottom_lossy_number;
+                i != (unsigned int)peer->bottom_lossy_number + top_distance;
+                ++i) {
+            peer->recv_lossy[i % MAX_LOSSY_COUNT] = 0;
+        }
+    }
+
+    peer->top_lossy_number = message_number;
+    peer->bottom_lossy_number = (uint16_t)((message_number - MAX_LOSSY_COUNT) + 1);
+    peer->recv_lossy[message_number % MAX_LOSSY_COUNT] = 1;
 
     return 0;
-
 }
 
 /** Does this group type make use of lossy packets? */
@@ -3119,7 +3150,7 @@ static int handle_lossy(void *object, int friendcon_id, const uint8_t *data, uin
         return -1;
     }
 
-    if (lossy_packet_not_received(g, peer_index, message_number) != 0) {
+    if (lossy_packet_not_received(g_c->mono_time, g, peer_index, message_number) != 0) {
         return -1;
     }
 
