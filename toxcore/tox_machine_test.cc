@@ -24,7 +24,10 @@ constexpr uint16_t kTcpPort = 3389;
 using Options_Ptr = std::unique_ptr<Tox_Options, decltype(&tox_options_free)>;
 using Ip = std::array<uint8_t, TOX_MACHINE_IP_SIZE>;
 
-Ip ip_of(uint8_t node) { return {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 1, 2, 3, node}; }
+Ip ip_of(uint8_t node, uint8_t network = 1)
+{
+    return {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, network, 2, 3, node};
+}
 
 // Machines on a network in memory. Everything arrives in the next step.
 class World {
@@ -35,6 +38,7 @@ public:
         std::unique_ptr<Tox_Machine, decltype(&tox_machine_kill)> machine{
             nullptr, tox_machine_kill};
         std::string received;
+        bool friend_typing = false;
 
         Tox *tox() const { return tox_machine_get_tox(machine.get()); }
         bool online() const { return tox_self_get_connection_status(tox()) != TOX_CONNECTION_NONE; }
@@ -269,6 +273,47 @@ struct Scenario {
     }
 };
 
+TEST(ToxMachine, ReportsUdpWithOnlyLanNodes)
+{
+    World world{12345};
+    const Options_Ptr options(tox_options_new(nullptr), tox_options_free);
+    ASSERT_NE(options, nullptr);
+    tox_options_set_start_port(options.get(), kUdpPort);
+    tox_options_set_tcp_port(options.get(), 0);
+    tox_options_set_local_discovery_enabled(options.get(), false);
+    const auto &alice = world.spawn(options.get(), ip_of(1, 10));
+    const auto &bob = world.spawn(options.get(), ip_of(2, 10));
+
+    Tox_Dht_Id dht_id;
+    tox_self_get_dht_id(alice.tox(), dht_id);
+    ASSERT_TRUE(tox_bootstrap(bob.tox(), "10.2.3.1", kUdpPort, dht_id, nullptr));
+    ASSERT_TRUE(world.run_until([&] { return bob.online(); }));
+    ASSERT_EQ(world.streams(), 0);
+    EXPECT_EQ(tox_self_get_connection_status(bob.tox()), TOX_CONNECTION_UDP);
+}
+
+TEST(ToxMachine, TypingStopsWhenFriendGoesOffline)
+{
+    Scenario scenario{true};
+    ASSERT_TRUE(
+        scenario.world.run_until([&] { return scenario.connection() != TOX_CONNECTION_NONE; }));
+    Tox *alice = scenario.alice->tox();
+    tox_callback_friend_typing(alice, [](Tox *, Tox_Friend_Number, bool typing, void *self) {
+        static_cast<World::Node *>(self)->friend_typing = typing;
+    });
+    ASSERT_TRUE(tox_self_set_typing(scenario.bob->tox(), 0, true, nullptr));
+    ASSERT_TRUE(scenario.world.run_until([&] { return scenario.alice->friend_typing; }));
+    EXPECT_TRUE(tox_friend_get_typing(alice, 0, nullptr));
+
+    scenario.bob->machine.reset();
+    ASSERT_TRUE(
+        scenario.world.run_until([&] { return scenario.connection() == TOX_CONNECTION_NONE; }));
+    Tox_Err_Friend_Query error;
+    EXPECT_FALSE(tox_friend_get_typing(alice, 0, &error));
+    EXPECT_EQ(error, TOX_ERR_FRIEND_QUERY_OK);
+    EXPECT_FALSE(scenario.alice->friend_typing);
+}
+
 TEST(ToxMachine, FriendsTalkOverUdp)
 {
     Scenario scenario{true};
@@ -282,6 +327,8 @@ TEST(ToxMachine, FriendsTalkThroughRelayWithoutUdp)
     Scenario scenario{false};
     ASSERT_TRUE(scenario.talk());
     EXPECT_EQ(scenario.connection(), TOX_CONNECTION_TCP);
+    ASSERT_TRUE(scenario.world.run_until([&] { return scenario.alice->online(); }));
+    EXPECT_EQ(tox_self_get_connection_status(scenario.alice->tox()), TOX_CONNECTION_TCP);
 }
 
 TEST(ToxMachine, ReconnectsWhenStreamsAreClosed)
@@ -394,6 +441,28 @@ TEST(ToxMachine, TcpOnlyFriendsTalkAgainAfterAnOutage)
     world.set_online(true);
     bootstrap();
     EXPECT_TRUE(world.run_until(connected));
+}
+
+TEST(ToxMachine, ComesOnlineThroughLiveNodeWhenBootstrapNodeIsDead)
+{
+    World world{12345};
+    const Options_Ptr options(tox_options_new(nullptr), tox_options_free);
+    ASSERT_NE(options, nullptr);
+    tox_options_set_start_port(options.get(), kUdpPort);
+    auto &dead = world.spawn(options.get(), ip_of(1));
+    const auto &alice = world.spawn(options.get(), ip_of(2));
+    const auto &bob = world.spawn(options.get(), ip_of(3));
+
+    Tox_Dht_Id id;
+    tox_self_get_dht_id(dead.tox(), id);
+    dead.machine.reset();
+    ASSERT_TRUE(tox_bootstrap(alice.tox(), "1.2.3.1", kUdpPort, id, nullptr));
+
+    // Alice only learns about Bob because he bootstraps from her.
+    tox_self_get_dht_id(alice.tox(), id);
+    ASSERT_TRUE(tox_bootstrap(bob.tox(), "1.2.3.2", kUdpPort, id, nullptr));
+    ASSERT_TRUE(world.run_until([&] { return bob.online(); }));
+    EXPECT_TRUE(world.run_until([&] { return alice.online(); }));
 }
 
 TEST(ToxMachine, SameSeedGivesSameRun)

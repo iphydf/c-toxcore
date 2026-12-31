@@ -45,6 +45,8 @@ static void alice_script(ToxNode *self, void *ctx)
     WAIT_UNTIL(state->bob_joined);
     tox_node_log(self, "Bob joined. Reloading Alice...");
 
+    Tox_Public_Key bob;
+    ck_assert(tox_friend_get_public_key(tox, 0, bob, nullptr));
     tox_node_reload(self);
     tox_node_log(self, "Alice reloaded.");
 
@@ -64,7 +66,11 @@ static void alice_script(ToxNode *self, void *ctx)
     tox_node_log(self, "Offline peer count: %u", offline_count);
 
     // Bob should be offline now because we just started and haven't connected to him in the conference yet.
-    ck_assert(offline_count >= 1);
+    ck_assert(offline_count == 1);
+    Tox_Public_Key restored;
+    ck_assert(tox_conference_offline_peer_get_public_key(tox_node_get_tox(self), state->conf_num, 0, restored, &q_err));
+    ck_assert(q_err == TOX_ERR_CONFERENCE_PEER_QUERY_OK);
+    ck_assert(memcmp(bob, restored, sizeof(bob)) == 0);
 
     tox_node_log(self, "Conference offline peer tests passed!");
 }

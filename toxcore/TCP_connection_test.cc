@@ -575,4 +575,84 @@ TEST_F(TcpRelayTest, FullAltAddrListDoesNotDiscardOldAddress)
     EXPECT_EQ(tcp_connected_relays_count(tcp_c_), 1u);
 }
 
+TEST(TCP_connection, HasNonLanConnectedRelayScansAllRelaysDeterministically)
+{
+    tox::test::Simulation sim{12345};
+    constexpr uint16_t kTestRelayPort = 443;
+
+    std::vector<std::unique_ptr<tox::test::SimulatedNode>> nodes;
+    std::vector<tox::test::SimulatedNode::ToxPtr> toxes;
+    auto create_tox = [&](bool udp_enabled, uint16_t tcp_port, const IP *custom_ip = nullptr) {
+        std::unique_ptr<Tox_Options, decltype(&tox_options_free)> opts(
+            tox_options_new(nullptr), tox_options_free);
+        tox_options_set_ipv6_enabled(opts.get(), false);
+        tox_options_set_udp_enabled(opts.get(), udp_enabled);
+        tox_options_set_local_discovery_enabled(opts.get(), false);
+        tox_options_set_tcp_port(opts.get(), tcp_port);
+        nodes.push_back(custom_ip != nullptr ? sim.create_node(*custom_ip) : sim.create_node());
+        toxes.push_back(nodes.back()->create_tox(opts.get()));
+        return toxes.back().get();
+    };
+
+    // 5 LAN relays + 1 WAN relay (> NUM_ONION_TCP_CONNECTIONS = 3).
+    constexpr uint32_t kNumLanRelays = 5;
+    for (uint32_t i = 0; i < kNumLanRelays; ++i) {
+        const IP lan_ip = tox::test::make_ip(0xC0A80010 + i);
+        ASSERT_NE(create_tox(false, kTestRelayPort, &lan_ip), nullptr);
+    }
+    ASSERT_NE(create_tox(false, kTestRelayPort), nullptr);  // WAN relay at index kNumLanRelays.
+
+    const IP client_ip = tox::test::make_ip(0xC0A80002);
+    Tox *client = create_tox(false, 0, &client_ip);
+    ASSERT_NE(client, nullptr);
+    TCP_Connections *tcp_c = nc_get_tcp_c(client->m->net_crypto);
+
+    // Bind all relays to a peer connection so they don't get culled on the first tick before
+    // tcp_keep_relay() marks them as kept.
+    uint8_t dummy_peer_pk[CRYPTO_PUBLIC_KEY_SIZE];
+    random_bytes(&nodes.back()->c_random, dummy_peer_pk, sizeof(dummy_peer_pk));
+    const int peer_conn = new_tcp_connection_to(tcp_c, dummy_peer_pk, 0);
+    ASSERT_NE(peer_conn, -1);
+
+    // Connect only the 5 LAN relays first (keeping all 5 alive via tcp_keep_relay).
+    std::vector<std::array<uint8_t, TOX_PUBLIC_KEY_SIZE>> relay_pks(kNumLanRelays + 1);
+    for (uint32_t i = 0; i <= kNumLanRelays; ++i) {
+        tox_self_get_dht_id(toxes[i].get(), relay_pks[i].data());
+    }
+    for (uint32_t i = 0; i < kNumLanRelays; ++i) {
+        const IP_Port ipp = {nodes[i]->ip, net_htons(kTestRelayPort)};
+        ASSERT_EQ(add_tcp_relay_global(tcp_c, &ipp, relay_pks[i].data()), 0);
+        ASSERT_EQ(add_tcp_relay_connection(tcp_c, peer_conn, &ipp, relay_pks[i].data()), 0);
+    }
+
+    auto run_keeping_relays = [&](uint64_t ms, uint32_t keep_count) {
+        sim.run_until(
+            [&]() {
+                for (const auto &t : toxes) {
+                    tox_iterate(t.get(), nullptr);
+                }
+                for (uint32_t i = 0; i < keep_count; ++i) {
+                    tcp_keep_relay(tcp_c, relay_pks[i].data());
+                }
+                return false;
+            },
+            ms);
+    };
+
+    run_keeping_relays(2000, kNumLanRelays);
+    ASSERT_EQ(tcp_connected_relays_count(tcp_c), kNumLanRelays);
+    EXPECT_FALSE(tcp_has_non_lan_connected_relay(tcp_c));
+
+    // Add the single WAN relay: deterministic scan must always return true.
+    const IP_Port wan_ipp = {nodes[kNumLanRelays]->ip, net_htons(kTestRelayPort)};
+    ASSERT_EQ(add_tcp_relay_global(tcp_c, &wan_ipp, relay_pks[kNumLanRelays].data()), 0);
+    ASSERT_EQ(
+        add_tcp_relay_connection(tcp_c, peer_conn, &wan_ipp, relay_pks[kNumLanRelays].data()), 0);
+    run_keeping_relays(2000, kNumLanRelays + 1);
+    ASSERT_EQ(tcp_connected_relays_count(tcp_c), kNumLanRelays + 1);
+    for (int i = 0; i < 20; ++i) {
+        EXPECT_TRUE(tcp_has_non_lan_connected_relay(tcp_c));
+    }
+}
+
 }  // namespace
