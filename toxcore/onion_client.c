@@ -374,13 +374,15 @@ static int onion_add_path_node(Onion_Client *_Nonnull onion_c, const IP_Port *_N
         onion_c->used_lan_only = true;
     }
 
-    for (unsigned int i = 0; i < MAX_PATH_NODES; ++i) {
+    const uint16_t num_nodes = min_u16(onion_c->path_nodes_index, MAX_PATH_NODES);
+
+    for (uint16_t i = 0; i < num_nodes; ++i) {
         if (pk_equal(public_key, onion_c->path_nodes[i].public_key)) {
             return -1;
         }
     }
 
-    for (unsigned int i = 0; i < MAX_PATH_NODES; ++i) {
+    for (uint16_t i = 0; i < num_nodes; ++i) {
         // Nodes have a new key after a restart.
         if (ipport_equal(ip_port, &onion_c->path_nodes[i].ip_port)) {
             memcpy(onion_c->path_nodes[i].public_key, public_key, CRYPTO_PUBLIC_KEY_SIZE);
@@ -740,6 +742,29 @@ static void choose_nodes(const Onion_Client *_Nonnull onion_c, const Node_format
     }
 }
 
+/** @brief Choose between the known path nodes and the bootstrap nodes.
+ *
+ * Use the bootstrap nodes if there are fewer than min_known path nodes. If the
+ * paths don't work, all nodes in either list could be dead, so pick one of the
+ * lists at random and try again with the next call.
+ */
+static const Node_format *_Nonnull choose_path_nodes(const Onion_Client *_Nonnull onion_c, uint16_t min_known, uint16_t *_Nonnull num_nodes)
+{
+    const uint16_t num_known = min_u16(onion_c->path_nodes_index, MAX_PATH_NODES);
+    const uint16_t num_bs = min_u16(onion_c->path_nodes_index_bs, MAX_PATH_NODES);
+    const bool prefer_bs = onion_paths_work(onion_c)
+                           ? num_known < min_known
+                           : random_range_u32(onion_c->rng, 2) == 0;
+
+    if (num_known == 0 || (prefer_bs && num_bs != 0)) {
+        *num_nodes = num_bs;
+        return onion_c->path_nodes_bs;
+    }
+
+    *num_nodes = num_known;
+    return onion_c->path_nodes;
+}
+
 /** @brief Put up to max_num random nodes in nodes, and how to reach the first one in first_hop.
  *
  * If the first and the last one were the same, it would know our IP address and our public key.
@@ -785,9 +810,9 @@ static uint16_t random_nodes_path_onion(const Onion_Client *_Nonnull onion_c, No
 
         const bool enforce_privacy = onion_enforce_path_privacy(onion_c);
         const bool avoid_relay_exit = onion_avoid_relay_exit(onion_c);
-        const uint16_t min_known = (enforce_privacy || !onion_paths_work(onion_c)) ? 2 : 1;
-        const Node_format *path_nodes = num_nodes >= min_known ? onion_c->path_nodes : onion_c->path_nodes_bs;
-        const uint16_t num_path_nodes = num_nodes >= min_known ? num_nodes : min_u16(onion_c->path_nodes_index_bs, MAX_PATH_NODES);
+        const uint16_t min_known = enforce_privacy ? 2 : 1;
+        uint16_t num_path_nodes;
+        const Node_format *path_nodes = choose_path_nodes(onion_c, min_known, &num_path_nodes);
 
         if (num_path_nodes == 0) {
             return 0;
@@ -1031,6 +1056,13 @@ static uint32_t set_path_timeouts(Onion_Client *_Nonnull onion_c, uint32_t num, 
     if (onion_paths->paths[path_num % NUMBER_ONION_PATHS].path_num == path_num) {
         onion_paths->last_path_success[path_num % NUMBER_ONION_PATHS] = mono_time_get(onion_c->mono_time);
         onion_paths->last_path_used_times[path_num % NUMBER_ONION_PATHS] = 0;
+
+        if (!onion_paths_work(onion_c) && !onion_uses_udp(onion_c)) {
+            // We knew these nodes before the outage and they may all be dead.
+            // Any that still work will be added again. With UDP, the DHT knows
+            // which ones are online.
+            onion_c->path_nodes_index = 0;
+        }
 
         Node_format nodes[ONION_PATH_LENGTH];
 
@@ -2693,15 +2725,7 @@ static void do_announce(Onion_Client *_Nonnull onion_c)
         onion_c->last_populated = mono_time_get(onion_c->mono_time);
 
         uint16_t num_nodes;
-        const Node_format *path_nodes;
-
-        if (onion_c->path_nodes_index == 0) {
-            num_nodes = min_u16(onion_c->path_nodes_index_bs, MAX_PATH_NODES);
-            path_nodes = onion_c->path_nodes_bs;
-        } else {
-            num_nodes = min_u16(onion_c->path_nodes_index, MAX_PATH_NODES);
-            path_nodes = onion_c->path_nodes;
-        }
+        const Node_format *path_nodes = choose_path_nodes(onion_c, 1, &num_nodes);
 
         if (num_nodes == 0) {
             return;
