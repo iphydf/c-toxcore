@@ -298,6 +298,107 @@ namespace {
         EXPECT_EQ(accepted->recv_buffer_size(), FakeTcpSocket::kMaxBufferSize - 10);
     }
 
+    TEST_F(FakeTcpSocketTest, PacketSourceRespectsMaxBufferSize)
+    {
+        IP_Port server_addr;
+        ip_init(&server_addr.ip, false);
+        server_addr.ip.value.v4.uint32 = net_htonl(0x7F000001);
+        server_addr.port = net_htons(8084);
+
+        std::size_t source_calls = 0;
+        client.set_packet_source([&](std::vector<uint8_t> &data, IP_Port &from) {
+            ++source_calls;
+            data.assign(FakeTcpSocket::kMaxBufferSize / 2 + 128, 'X');
+            from = server_addr;
+            return true;
+        });
+        ASSERT_EQ(client.connect(&server_addr), 0);
+
+        EXPECT_LE(client.recv_buffer_size(), FakeTcpSocket::kMaxBufferSize);
+        EXPECT_EQ(client.recv_buffer_size(), FakeTcpSocket::kMaxBufferSize);
+        const std::size_t calls_when_full = source_calls;
+        EXPECT_EQ(client.recv_buffer_size(), FakeTcpSocket::kMaxBufferSize);
+        EXPECT_EQ(source_calls, calls_when_full);
+    }
+
+    TEST_F(FakeTcpSocketTest, RecvBufferSizeDoesNotDrainExtraPacketsBetweenByteReads)
+    {
+        IP_Port server_addr;
+        ip_init(&server_addr.ip, false);
+        server_addr.ip.value.v4.uint32 = net_htonl(0x7F000001);
+        server_addr.port = net_htons(8085);
+
+        std::deque<std::vector<uint8_t>> packets = {
+            {'H', 'e', 'l', 'l', 'o'},
+            {'W', 'o', 'r', 'l', 'd'},
+            {'E', 'x', 't', 'r', 'a'},
+        };
+        std::size_t pulled = 0;
+        client.set_packet_source([&](std::vector<uint8_t> &data, IP_Port &from) {
+            if (packets.empty()) {
+                return false;
+            }
+            data = std::move(packets.front());
+            packets.pop_front();
+            ++pulled;
+            from = server_addr;
+            return true;
+        });
+        ASSERT_EQ(client.connect(&server_addr), 0);
+
+        // Reading 1 byte at a time after polling recv_buffer_size() must only pull packet 0.
+        std::string out;
+        for (int i = 0; i < 5; ++i) {
+            ASSERT_EQ(client.recv_buffer_size(), static_cast<std::size_t>(5 - i));
+            uint8_t b = 0;
+            ASSERT_EQ(client.recv(&b, 1), 1);
+            out.push_back(static_cast<char>(b));
+        }
+        EXPECT_EQ(out, "Hello");
+        EXPECT_EQ(pulled, 1u);
+
+        // Polling recv_buffer_size() twice without recv() pulls additional data when waiting.
+        EXPECT_EQ(client.recv_buffer_size(), 5u);
+        EXPECT_EQ(pulled, 2u);
+        EXPECT_EQ(client.recv_buffer_size(), 10u);
+        EXPECT_EQ(pulled, 3u);
+    }
+
+    TEST_F(FakeTcpSocketTest, AcceptPrefersEstablishedPendingConnectionOverPacketSource)
+    {
+        IP_Port server_addr;
+        ip_init(&server_addr.ip, false);
+        server_addr.ip.value.v4.uint32 = net_htonl(0x7F000001);
+        server_addr.port = net_htons(8086);
+
+        ASSERT_EQ(server.bind(&server_addr), 0);
+        ASSERT_EQ(server.listen(5), 0);
+
+        // Establish a real pending connection first.
+        client.connect(&server_addr);
+        universe.process_events(0);
+        universe.process_events(0);
+        universe.process_events(0);
+
+        std::size_t source_calls = 0;
+        server.set_packet_source([&](std::vector<uint8_t> &data, IP_Port &from) {
+            ++source_calls;
+            data = {0x42};
+            from = server_addr;
+            return true;
+        });
+
+        // First accept() must return the real pending connection without touching packet_source.
+        auto first = server.accept(nullptr);
+        ASSERT_NE(first, nullptr);
+        EXPECT_EQ(source_calls, 0u);
+
+        // Second accept() has no pending connection left, so it pulls from packet_source.
+        auto second = server.accept(nullptr);
+        ASSERT_NE(second, nullptr);
+        EXPECT_EQ(source_calls, 1u);
+    }
+
 }  // namespace
 }  // namespace tox::test
 

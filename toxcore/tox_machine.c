@@ -5,6 +5,7 @@
 #include "tox_machine.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <string.h>
 
 #ifdef _WIN32
@@ -23,10 +24,12 @@
 
 /** Limit for the bytes that Tox has not read yet. Tox asks for the same buffer size on real sockets. */
 #define MACHINE_BUFFER_SIZE (1024 * 1024 * 2)
+#define MACHINE_BUFFER_MIN_CAP 256
 
 typedef struct Machine_Socket {
     struct Machine_Socket *_Nullable next;
     int id;
+    int domain;
     int type;
     Ev_Watch *_Nullable watch;
     bool listening;
@@ -36,7 +39,9 @@ typedef struct Machine_Socket {
     bool open;
     /** The bytes that arrived. UDP packets each start with a Packet_Header. */
     uint8_t *_Nullable in;
+    uint32_t in_offset;
     uint32_t in_size;
+    uint32_t in_cap;
 } Machine_Socket;
 
 typedef struct Packet_Header {
@@ -65,9 +70,9 @@ struct Tox_Machine {
     Tox *_Nonnull tox;
 };
 
-static Machine_Socket *_Nullable add_socket(Tox_Machine *_Nonnull machine, int type)
+static Machine_Socket *_Nullable add_socket(Tox_Machine *_Nonnull machine, int domain, int type)
 {
-    if (machine->sockets_count >= EV_MAX_WATCHES || machine->last_id == INT32_MAX) {
+    if (machine->sockets_count >= EV_MAX_WATCHES || machine->last_id == INT_MAX) {
         return nullptr;
     }
 
@@ -79,11 +84,40 @@ static Machine_Socket *_Nullable add_socket(Tox_Machine *_Nonnull machine, int t
 
     ++machine->last_id;
     s->id = machine->last_id;
+    s->domain = domain;
     s->type = type;
     s->next = machine->sockets;
     machine->sockets = s;
     ++machine->sockets_count;
     return s;
+}
+
+static void free_socket(Tox_Machine *_Nonnull machine, Machine_Socket *_Nonnull s)
+{
+    if (machine->sockets == s) {
+        machine->sockets = s->next;
+        --machine->sockets_count;
+    } else {
+        Machine_Socket *previous = machine->sockets;
+
+        while (previous != nullptr && previous->next != s) {
+            previous = previous->next;
+        }
+
+        if (previous == nullptr) {
+            return;
+        }
+
+        previous->next = s->next;
+        --machine->sockets_count;
+    }
+
+    mem_delete(machine->mem, s->in);
+    s->in = nullptr;
+    s->in_cap = 0;
+    s->in_size = 0;
+    s->in_offset = 0;
+    mem_delete(machine->mem, s);
 }
 
 static Machine_Socket *_Nullable find_socket(const Tox_Machine *_Nonnull machine, Socket sock)
@@ -99,12 +133,23 @@ static Machine_Socket *_Nullable find_socket(const Tox_Machine *_Nonnull machine
 
 static Machine_Socket *_Nullable find_stream(const Tox_Machine *_Nonnull machine, uint32_t stream)
 {
-    if (stream > INT32_MAX) {
+    if (stream > (uint32_t)INT_MAX) {
         return nullptr;
     }
 
     Machine_Socket *s = find_socket(machine, net_socket_from_native((int)stream));
     return s != nullptr && s->open ? s : nullptr;
+}
+
+static Machine_Socket *_Nullable find_listening(const Tox_Machine *_Nonnull machine)
+{
+    Machine_Socket *s = machine->sockets;
+
+    while (s != nullptr && !s->listening) {
+        s = s->next;
+    }
+
+    return s;
 }
 
 static Machine_Socket *_Nullable find_pending(const Tox_Machine *_Nonnull machine)
@@ -120,7 +165,6 @@ static Machine_Socket *_Nullable find_pending(const Tox_Machine *_Nonnull machin
 
 static bool put(const Tox_Machine *_Nonnull machine, Machine_Socket *_Nonnull s, const uint8_t *_Nonnull data, uint32_t size)
 {
-    // Resizing the buffer to 0 bytes would free it.
     if (size == 0) {
         return true;
     }
@@ -130,28 +174,92 @@ static bool put(const Tox_Machine *_Nonnull machine, Machine_Socket *_Nonnull s,
     }
 
     const uint32_t new_size = s->in_size + size;
-    uint8_t *in = (uint8_t *)mem_brealloc(machine->mem, s->in, new_size);
 
-    if (in == nullptr) {
-        return false;
+    if (new_size > s->in_cap - s->in_offset) {
+        const bool half_full = s->in_offset < s->in_cap / 2 && s->in_cap < MACHINE_BUFFER_SIZE;
+
+        if (s->in_offset > 0 && s->in_size > 0) {
+            memmove(s->in, s->in + s->in_offset, s->in_size);
+        }
+
+        s->in_offset = 0;
+
+        if (new_size > s->in_cap || half_full) {
+            uint32_t new_cap = s->in_cap == 0 ? MACHINE_BUFFER_MIN_CAP : s->in_cap;
+
+            if (new_cap < MACHINE_BUFFER_SIZE && new_cap <= s->in_cap) {
+                new_cap = new_cap >= MACHINE_BUFFER_SIZE / 2 ? MACHINE_BUFFER_SIZE : new_cap * 2;
+            }
+
+            while (new_cap < new_size) {
+                if (new_cap >= MACHINE_BUFFER_SIZE / 2) {
+                    new_cap = MACHINE_BUFFER_SIZE;
+                    break;
+                }
+
+                new_cap *= 2;
+            }
+
+            uint8_t *in = (uint8_t *)mem_brealloc(machine->mem, s->in, new_cap);
+
+            if (in != nullptr) {
+                s->in = in;
+                s->in_cap = new_cap;
+            } else if (new_size > s->in_cap) {
+                return false;
+            }
+        }
     }
 
-    memcpy(in + s->in_size, data, size);
-    s->in = in;
+    memcpy(s->in + s->in_offset + s->in_size, data, size);
     s->in_size = new_size;
     return true;
 }
 
 /** Drop up to `size` bytes from the start of the buffer. */
-static void drop(Machine_Socket *_Nonnull s, uint32_t size)
+static void drop(const Tox_Machine *_Nonnull machine, Machine_Socket *_Nonnull s, uint32_t size)
 {
-    if (size >= s->in_size) {
-        s->in_size = 0;
+    if (size == 0) {
         return;
     }
 
+    if (size >= s->in_size) {
+        s->in_size = 0;
+        s->in_offset = 0;
+
+        if (s->in != nullptr) {
+            mem_delete(machine->mem, s->in);
+            s->in = nullptr;
+            s->in_cap = 0;
+        }
+
+        return;
+    }
+
+    s->in_offset += size;
     s->in_size -= size;
-    memmove(s->in, s->in + size, s->in_size);
+
+    if (s->in_offset >= s->in_cap / 2) {
+        memmove(s->in, s->in + s->in_offset, s->in_size);
+        s->in_offset = 0;
+
+        if (s->in_cap > MACHINE_BUFFER_MIN_CAP && s->in_size <= s->in_cap / 4) {
+            uint32_t new_cap = s->in_cap;
+
+            while (new_cap / 2 >= MACHINE_BUFFER_MIN_CAP && new_cap / 2 >= s->in_size * 2) {
+                new_cap /= 2;
+            }
+
+            if (new_cap < s->in_cap && new_cap >= s->in_size) {
+                uint8_t *in = (uint8_t *)mem_brealloc(machine->mem, s->in, new_cap);
+
+                if (in != nullptr) {
+                    s->in = in;
+                    s->in_cap = new_cap;
+                }
+            }
+        }
+    }
 }
 
 /**
@@ -159,7 +267,7 @@ static void drop(Machine_Socket *_Nonnull s, uint32_t size)
  *
  * @return the number of bytes.
  */
-static uint32_t take(Machine_Socket *_Nonnull s, void *_Nonnull data, size_t size)
+static uint32_t take(const Tox_Machine *_Nonnull machine, Machine_Socket *_Nonnull s, void *_Nonnull data, size_t size)
 {
     const uint32_t taken = size < s->in_size ? (uint32_t)size : s->in_size;
 
@@ -167,8 +275,8 @@ static uint32_t take(Machine_Socket *_Nonnull s, void *_Nonnull data, size_t siz
         return 0;
     }
 
-    memcpy(data, s->in, taken);
-    drop(s, taken);
+    memcpy(data, s->in + s->in_offset, taken);
+    drop(machine, s, taken);
     return taken;
 }
 
@@ -218,31 +326,27 @@ static int machine_close(void *_Nonnull obj, Socket sock)
         return bad_socket();
     }
 
-    if (s->open) {
-        machine->close_callback((uint32_t)s->id, machine->user_data);
+    const bool was_open = s->open;
+    const uint32_t id = (uint32_t)s->id;
+
+    free_socket(machine, s);
+
+    if (was_open) {
+        machine->close_callback(id, machine->user_data);
     }
 
-    if (s == machine->sockets) {
-        machine->sockets = s->next;
-    } else {
-        Machine_Socket *previous = machine->sockets;
-
-        while (previous->next != s) {
-            previous = previous->next;
-        }
-
-        previous->next = s->next;
-    }
-
-    --machine->sockets_count;
-    mem_delete(machine->mem, s->in);
-    mem_delete(machine->mem, s);
     return 0;
 }
 
 static Socket machine_accept(void *_Nonnull obj, Socket sock)
 {
     Tox_Machine *machine = (Tox_Machine *)obj;
+    const Machine_Socket *listener = find_socket(machine, sock);
+
+    if (listener == nullptr || !listener->listening) {
+        return net_socket_from_native(bad_socket());
+    }
+
     Machine_Socket *s = find_pending(machine);
 
     if (s == nullptr) {
@@ -255,6 +359,12 @@ static Socket machine_accept(void *_Nonnull obj, Socket sock)
 
 static int machine_bind(void *_Nonnull obj, Socket sock, const IP_Port *_Nonnull addr)
 {
+    const Tox_Machine *machine = (const Tox_Machine *)obj;
+
+    if (find_socket(machine, sock) == nullptr) {
+        return bad_socket();
+    }
+
     return 0;
 }
 
@@ -312,7 +422,7 @@ static int machine_recv(void *_Nonnull obj, Socket sock, uint8_t *_Nonnull buf, 
         return s->open ? would_block() : 0;
     }
 
-    return (int)take(s, buf, len);
+    return (int)take(machine, s, buf, len);
 }
 
 static int machine_recvfrom(void *_Nonnull obj, Socket sock, uint8_t *_Nonnull buf, size_t len, IP_Port *_Nonnull addr)
@@ -324,15 +434,17 @@ static int machine_recvfrom(void *_Nonnull obj, Socket sock, uint8_t *_Nonnull b
         return bad_socket();
     }
 
-    Packet_Header header;
-
-    if (take(s, &header, sizeof(header)) != sizeof(header)) {
+    if (s->in_size < sizeof(Packet_Header)) {
         return would_block();
     }
 
+    Packet_Header header;
+    take(machine, s, &header, sizeof(header));
+
     // Drop the end of a packet that's too long for the buffer, like a UDP socket.
-    const uint32_t size = take(s, buf, len < header.size ? len : header.size);
-    drop(s, header.size - size);
+    const uint32_t n = len < header.size ? (uint32_t)len : header.size;
+    const uint32_t size = take(machine, s, buf, n);
+    drop(machine, s, header.size - size);
     *addr = header.from;
     return (int)size;
 }
@@ -342,7 +454,11 @@ static int machine_send(void *_Nonnull obj, Socket sock, const uint8_t *_Nonnull
     Tox_Machine *machine = (Tox_Machine *)obj;
     const Machine_Socket *s = find_socket(machine, sock);
 
-    if (s == nullptr || !s->open) {
+    if (s == nullptr) {
+        return bad_socket();
+    }
+
+    if (!s->open) {
         return -1;
     }
 
@@ -353,6 +469,11 @@ static int machine_send(void *_Nonnull obj, Socket sock, const uint8_t *_Nonnull
 static int machine_sendto(void *_Nonnull obj, Socket sock, const uint8_t *_Nonnull buf, size_t len, const IP_Port *_Nonnull addr)
 {
     Tox_Machine *machine = (Tox_Machine *)obj;
+
+    if (find_socket(machine, sock) == nullptr) {
+        return bad_socket();
+    }
+
     Tox_Machine_Ip ip;
     get_mapped_ip(&addr->ip, ip);
     machine->send_callback(ip, net_ntohs(addr->port), buf, (uint32_t)len, machine->user_data);
@@ -362,23 +483,41 @@ static int machine_sendto(void *_Nonnull obj, Socket sock, const uint8_t *_Nonnu
 static Socket machine_socket(void *_Nonnull obj, int domain, int type, int proto)
 {
     Tox_Machine *machine = (Tox_Machine *)obj;
-    const Machine_Socket *s = add_socket(machine, type);
+    const Machine_Socket *s = add_socket(machine, domain, type);
     return s == nullptr ? net_invalid_socket() : net_socket_from_native(s->id);
 }
 
 static int machine_socket_nonblock(void *_Nonnull obj, Socket sock, bool nonblock)
 {
+    const Tox_Machine *machine = (const Tox_Machine *)obj;
+
+    if (find_socket(machine, sock) == nullptr) {
+        return bad_socket();
+    }
+
     return 0;
 }
 
 static int machine_getsockopt(void *_Nonnull obj, Socket sock, int level, int optname, void *_Nonnull optval, size_t optlen)
 {
+    const Tox_Machine *machine = (const Tox_Machine *)obj;
+
+    if (find_socket(machine, sock) == nullptr) {
+        return bad_socket();
+    }
+
     memset(optval, 0, optlen);
     return 0;
 }
 
 static int machine_setsockopt(void *_Nonnull obj, Socket sock, int level, int optname, const void *_Nonnull optval, size_t optlen)
 {
+    const Tox_Machine *machine = (const Tox_Machine *)obj;
+
+    if (find_socket(machine, sock) == nullptr) {
+        return bad_socket();
+    }
+
     return 0;
 }
 
@@ -433,7 +572,8 @@ static bool machine_ev_add(void *_Nonnull self, Ev_Watch *_Nonnull watch, Socket
 
 static bool machine_ev_mod(void *_Nonnull self, Ev_Watch *_Nonnull watch, Socket sock, Ev_Events events)
 {
-    return true;
+    const Tox_Machine *machine = (const Tox_Machine *)self;
+    return find_socket(machine, sock) != nullptr;
 }
 
 static void machine_ev_del(void *_Nonnull self, Ev_Watch *_Nonnull watch, Socket sock)
@@ -446,7 +586,7 @@ static void machine_ev_del(void *_Nonnull self, Ev_Watch *_Nonnull watch, Socket
     }
 }
 
-/** Only reports EV_READ and EV_ERROR, because Tox never waits for EV_WRITE. */
+/** Only reports EV_READ and EV_ERROR; machine_send never buffers writes. */
 static int32_t machine_ev_wait(void *_Nonnull self, Ev_Watch *_Nonnull ready[_Nonnull], Ev_Events ready_events[_Nonnull],
                                uint32_t max_ready, int32_t timeout_ms)
 {
@@ -497,11 +637,24 @@ static void machine_random_bytes(void *_Nonnull self, uint8_t *_Nonnull bytes, u
 
 static uint32_t machine_random_uniform(void *_Nonnull self, uint32_t upper_bound)
 {
-    uint8_t bytes[sizeof(uint32_t)];
-    machine_random_bytes(self, bytes, sizeof(bytes));
-    uint32_t value;
-    memcpy(&value, bytes, sizeof(value));
-    return upper_bound == 0 ? 0 : value % upper_bound;
+    if (upper_bound < 2) {
+        return 0;
+    }
+
+    const uint32_t min = (UINT32_MAX - upper_bound + 1U) % upper_bound;
+    uint32_t value = 0;
+
+    for (unsigned int attempt = 0; attempt < 64; ++attempt) {
+        uint8_t bytes[sizeof(uint32_t)];
+        machine_random_bytes(self, bytes, sizeof(bytes));
+        net_unpack_u32(bytes, &value);
+
+        if (value >= min) {
+            return value % upper_bound;
+        }
+    }
+
+    return value % upper_bound;
 }
 
 static const Random_Funcs machine_random_funcs = {
@@ -614,7 +767,9 @@ Tox *tox_machine_get_tox(const Tox_Machine *machine)
 
 void tox_machine_set_time(Tox_Machine *machine, uint64_t now_ms)
 {
-    machine->now_ms = now_ms;
+    if (now_ms > machine->now_ms) {
+        machine->now_ms = now_ms;
+    }
 }
 
 bool tox_machine_receive(Tox_Machine *machine, const Tox_Machine_Ip ip, uint16_t port,
@@ -630,22 +785,43 @@ bool tox_machine_receive(Tox_Machine *machine, const Tox_Machine_Ip ip, uint16_t
         return false;
     }
 
-    // Tox turns mapped addresses back into IPv4.
+    // Tox turns mapped addresses back into IPv4 on dual-stack sockets.
     Packet_Header header = {{{IP_TYPE_UNSPEC}}};
     header.from.ip.type = IP_TYPE_V6;
     memcpy(header.from.ip.value.v6.uint8, ip, SIZE_IP6);
+
+    if (s->domain == TOX_AF_INET) {
+        if (!ipv6_ipv4_in_v6(&header.from.ip.value.v6)) {
+            return false;
+        }
+
+        const uint32_t ip4 = header.from.ip.value.v6.uint32[3];
+        header.from.ip.type = IP_TYPE_V4;
+        header.from.ip.value.v4.uint32 = ip4;
+    }
+
     header.from.port = net_htons(port);
     header.size = packet_length;
 
     uint8_t data[sizeof(header) + MAX_UDP_PACKET_SIZE];
     memcpy(data, &header, sizeof(header));
-    memcpy(data + sizeof(header), packet, packet_length);
+
+    if (packet_length > 0) {
+        memcpy(data + sizeof(header), packet, packet_length);
+    }
+
     return put(machine, s, data, sizeof(header) + packet_length);
 }
 
 uint32_t tox_machine_accept(Tox_Machine *machine)
 {
-    Machine_Socket *s = add_socket(machine, TOX_SOCK_STREAM);
+    const Machine_Socket *listener = find_listening(machine);
+
+    if (listener == nullptr) {
+        return 0;
+    }
+
+    Machine_Socket *s = add_socket(machine, listener->domain, TOX_SOCK_STREAM);
 
     if (s == nullptr) {
         return 0;
@@ -666,7 +842,13 @@ void tox_machine_closed(Tox_Machine *machine, uint32_t stream)
 {
     Machine_Socket *s = find_stream(machine, stream);
 
-    if (s != nullptr) {
-        s->open = false;
+    if (s == nullptr) {
+        return;
+    }
+
+    s->open = false;
+
+    if (s->pending) {
+        free_socket(machine, s);
     }
 }

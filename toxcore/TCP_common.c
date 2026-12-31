@@ -32,7 +32,8 @@ void wipe_priority_list(TCP_Connection *con)
 
 /**
  * @retval 0 if pending data was sent completely
- * @retval -1 if it wasn't
+ * @retval -1 if it wasn't (would block or partial write)
+ * @retval -2 on fatal socket error
  */
 int send_pending_data_nonpriority(const Logger *logger, TCP_Connection *con)
 {
@@ -41,9 +42,20 @@ int send_pending_data_nonpriority(const Logger *logger, TCP_Connection *con)
     }
 
     const uint16_t left = con->last_packet_length - con->last_packet_sent;
+    net_clear_error();
     const int len = net_send(con->ns, logger, con->sock, con->last_packet + con->last_packet_sent, left, &con->ip_port);
 
-    if (len <= 0) {
+    if (len < 0) {
+        const int err = net_error();
+
+        if (err != 0 && !net_should_ignore_tcp_error(err)) {
+            return -2;
+        }
+
+        return -1;
+    }
+
+    if (len == 0) {
         return -1;
     }
 
@@ -59,24 +71,35 @@ int send_pending_data_nonpriority(const Logger *logger, TCP_Connection *con)
 
 /**
  * @retval 0 if pending data was sent completely
- * @retval -1 if it wasn't
+ * @retval -1 if it wasn't (would block or partial write)
+ * @retval -2 on fatal socket error
  */
 int send_pending_data(const Logger *logger, TCP_Connection *con)
 {
     /* finish sending current non-priority packet */
-    if (send_pending_data_nonpriority(logger, con) == -1) {
-        return -1;
+    const int nonprio = send_pending_data_nonpriority(logger, con);
+
+    if (nonprio != 0) {
+        return nonprio;
     }
 
     TCP_Priority_List *p = con->priority_queue_start;
 
     while (p != nullptr) {
         const uint16_t left = p->size - p->sent;
+        net_clear_error();
         const int len = net_send(con->ns, logger, con->sock, p->data + p->sent, left, &con->ip_port);
 
         if (len != left) {
             if (len > 0) {
                 p->sent += len;
+            } else if (len < 0) {
+                const int err = net_error();
+
+                if (err != 0 && !net_should_ignore_tcp_error(err)) {
+                    con->priority_queue_start = p;
+                    return -2;
+                }
             }
 
             break;
@@ -145,13 +168,13 @@ static bool add_priority(TCP_Connection *_Nonnull con, const uint8_t *_Nonnull p
 int write_packet_tcp_secure_connection(const Logger *logger, TCP_Connection *con, const uint8_t *data, uint16_t length,
                                        bool priority)
 {
-    if (length + CRYPTO_MAC_SIZE > MAX_PACKET_SIZE) {
+    if (length == 0 || length + CRYPTO_MAC_SIZE > MAX_PACKET_SIZE) {
         return -1;
     }
 
     bool sendpriority = true;
 
-    if (send_pending_data(logger, con) == -1) {
+    if (send_pending_data(logger, con) != 0) {
         if (priority) {
             // Drop it before encrypting, so it doesn't use up a nonce the peer expects.
             if (con->priority_queue_length >= TCP_MAX_PRIORITY_PACKETS) {
@@ -223,6 +246,53 @@ void tcp_free_recv_partial(TCP_Connection *con)
     con->recv_partial_wanted = 0;
 }
 
+/** @brief Read up to `want` bytes from `con->sock` into `dst`.
+ *
+ * Loops over short reads until `want` bytes have been read, the socket would
+ * block, or EOF/error occurs.
+ *
+ * @param got Set to the number of bytes actually written into `dst` (`<= length`).
+ * @return true if the socket is still healthy (`*got == length` or would-block),
+ *         false on EOF or fatal error.
+ */
+static bool tcp_recv_bytes(const Logger *_Nonnull logger, const TCP_Connection *_Nonnull con,
+                           uint8_t *_Nonnull dst, uint16_t length, uint16_t *_Nonnull got)
+{
+    uint16_t total = 0;
+
+    while (total < length) {
+        net_clear_error();
+        const int len = net_recv(con->ns, logger, con->sock, dst + total, length - total, &con->ip_port);
+
+        if (len == 0) {
+            *got = total;
+            return false;
+        }
+
+        if (len < 0) {
+            *got = total;
+
+            if (net_should_ignore_tcp_error(net_error())) {
+                return true;
+            }
+
+            LOGGER_ERROR(logger, "FAIL recv packet");
+            return false;
+        }
+
+        if (len > length - total) {
+            LOGGER_ERROR(logger, "FAIL recv packet: received %d > %d", len, length - total);
+            *got = total;
+            return false;
+        }
+
+        total += (uint16_t)len;
+    }
+
+    *got = total;
+    return true;
+}
+
 /** @brief Read length bytes from the connection's socket.
  *
  * Takes what has arrived out of the socket even when that's less than length,
@@ -230,23 +300,54 @@ void tcp_free_recv_partial(TCP_Connection *con)
  * more arrives. Until all of it is there, each call must ask for the same
  * length.
  *
- * return length on success
- * return -1 on failure/not enough data yet.
+ * @return length on success.
+ * @retval -1 if not enough data has arrived yet.
+ * @retval -2 on connection closed (EOF) or fatal error.
  */
 int read_tcp_packet(const Logger *logger, TCP_Connection *con, uint8_t *data, uint16_t length)
 {
-    const uint16_t count = net_socket_data_recv_buffer(con->ns, con->sock);
+    if (length == 0) {
+        return 0;
+    }
+
+    const int avail = ns_recvbuf(con->ns, con->sock);
+
+    if (avail < 0) {
+        return -2;
+    }
+
+    const uint16_t count = avail > UINT16_MAX ? UINT16_MAX : (uint16_t)avail;
 
     if (con->recv_partial == nullptr) {
         if (count >= length) {
-            const int len = net_recv(con->ns, logger, con->sock, data, length, &con->ip_port);
+            uint16_t got = 0;
 
-            if (len != length) {
-                LOGGER_ERROR(logger, "FAIL recv packet");
+            if (!tcp_recv_bytes(logger, con, data, length, &got)) {
+                return -2;
+            }
+
+            if (got == length) {
+                return length;
+            }
+
+            if (got == 0) {
                 return -1;
             }
 
-            return len;
+            // Short read followed by EWOULDBLOCK: save the bytes already consumed from the stream.
+            uint8_t *partial = (uint8_t *)mem_balloc(con->mem, length);
+
+            if (partial == nullptr) {
+                LOGGER_ERROR(logger, "FAIL alloc partial recv buffer");
+                return -2;
+            }
+
+            memcpy(partial, data, got);
+            con->recv_partial = partial;
+            con->recv_partial_length = got;
+            con->recv_partial_wanted = length;
+            LOGGER_TRACE(logger, "have %d of the %d bytes asked for", con->recv_partial_length, length);
+            return -1;
         }
 
         if (count == 0) {
@@ -267,21 +368,20 @@ int read_tcp_packet(const Logger *logger, TCP_Connection *con, uint8_t *data, ui
 
     if (con->recv_partial_wanted != length) {
         LOGGER_ERROR(logger, "asked for %d bytes while waiting for the rest of %d", length, con->recv_partial_wanted);
-        return -1;
+        return -2;
     }
 
     const uint16_t missing = length - con->recv_partial_length;
     const uint16_t take = count < missing ? count : missing;
 
     if (take > 0) {
-        const int len = net_recv(con->ns, logger, con->sock, con->recv_partial + con->recv_partial_length, take, &con->ip_port);
+        uint16_t got = 0;
 
-        if (len != take) {
-            LOGGER_ERROR(logger, "FAIL recv packet");
-            return -1;
+        if (!tcp_recv_bytes(logger, con, con->recv_partial + con->recv_partial_length, take, &got)) {
+            return -2;
         }
 
-        con->recv_partial_length += take;
+        con->recv_partial_length += got;
     }
 
     if (con->recv_partial_length < length) {
@@ -303,22 +403,23 @@ int read_tcp_packet(const Logger *logger, TCP_Connection *con, uint8_t *data, ui
  */
 static uint16_t read_tcp_length(const Logger *_Nonnull logger, TCP_Connection *_Nonnull con)
 {
-    if (ns_recvbuf(con->ns, con->sock) < 0) {
-        LOGGER_DEBUG(logger, "connection was closed");
-        return UINT16_MAX;
+    uint8_t length_buf[sizeof(uint16_t)];
+    const int ret = read_tcp_packet(logger, con, length_buf, sizeof(length_buf));
+
+    if (ret == -1) {
+        return 0;
     }
 
-    uint8_t length_buf[sizeof(uint16_t)];
-
-    if (read_tcp_packet(logger, con, length_buf, sizeof(length_buf)) == -1) {
-        return 0;
+    if (ret != sizeof(length_buf)) {
+        LOGGER_DEBUG(logger, "connection was closed");
+        return UINT16_MAX;
     }
 
     uint16_t length;
     net_unpack_u16(length_buf, &length);
 
-    if (length > MAX_PACKET_SIZE) {
-        LOGGER_ERROR(logger, "TCP packet too large: %d > %d", length, MAX_PACKET_SIZE);
+    if (length == 0 || length > MAX_PACKET_SIZE) {
+        LOGGER_ERROR(logger, "invalid TCP packet length: %d", length);
         return UINT16_MAX;
     }
 
@@ -348,29 +449,30 @@ int read_packet_tcp_secure_connection(
         *next_packet_length = len;
     }
 
-    if (max_len + CRYPTO_MAC_SIZE < *next_packet_length) {
+    const uint16_t packet_len = *next_packet_length;
+
+    if (max_len + CRYPTO_MAC_SIZE < packet_len) {
         LOGGER_DEBUG(logger, "packet too large");
         return -1;
     }
 
-    VLA(uint8_t, data_encrypted, (int) *next_packet_length);
-    const int len_packet = read_tcp_packet(logger, con, data_encrypted, *next_packet_length);
+    VLA(uint8_t, data_encrypted, (int) packet_len);
+    const int len_packet = read_tcp_packet(logger, con, data_encrypted, packet_len);
 
     if (len_packet == -1) {
         return 0;
     }
 
-    if (len_packet != *next_packet_length) {
-        // TODO(Green-Sky): this is probably unrecoverable
-        LOGGER_WARNING(logger, "invalid packet length: %d, expected %d", len_packet, *next_packet_length);
-        return 0;
+    if (len_packet != packet_len) {
+        LOGGER_DEBUG(logger, "failed to read TCP packet: %d, expected %u", len_packet, packet_len);
+        return -1;
     }
 
     *next_packet_length = 0;
 
-    const int len = decrypt_data_symmetric(con->mem, con->shared_key, recv_nonce, data_encrypted, len_packet, data);
+    const int len = decrypt_data_symmetric(con->mem, con->shared_key, recv_nonce, data_encrypted, packet_len, data);
 
-    if (len + CRYPTO_MAC_SIZE != len_packet) {
+    if (len + CRYPTO_MAC_SIZE != packet_len) {
         LOGGER_ERROR(logger, "decrypted length %d does not match expected length %d", len + CRYPTO_MAC_SIZE, len_packet);
         return -1;
     }

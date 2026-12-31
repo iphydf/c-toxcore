@@ -87,7 +87,7 @@ void tox_machine_kill(Tox_Machine *_Nullable machine);
 /** @brief The Tox instance of this machine. Don't pass it to `tox_kill`. */
 Tox *_Nonnull tox_machine_get_tox(const Tox_Machine *_Nonnull machine);
 
-/** @brief Set the time for the next iteration. It must not go back. */
+/** @brief Set the time for the next iteration. Earlier timestamps are ignored. */
 void tox_machine_set_time(Tox_Machine *_Nonnull machine, uint64_t now_ms);
 
 /**
@@ -103,8 +103,8 @@ bool tox_machine_receive(
 /**
  * @brief Somebody opened a TCP stream to the TCP server of this machine.
  *
- * @return the number of the new stream, or 0 if there are too many sockets or
- *   memory allocation failed.
+ * @return the number of the new stream, or 0 if no TCP server is listening,
+ *   there are too many sockets, or memory allocation failed.
  */
 uint32_t tox_machine_accept(Tox_Machine *_Nonnull machine);
 

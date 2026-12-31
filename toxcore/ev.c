@@ -147,7 +147,11 @@ int32_t ev_run(Ev *ev, int32_t timeout_ms)
             const Ev_Watch *watch = ready[i];
 
             if (!watch->deleted && watch->handler != nullptr) {
-                watch->handler(watch->obj, watch->key, ready_events[i] & (watch->events | EV_ERROR));
+                const Ev_Events evs = (Ev_Events)(ready_events[i] & (watch->events | EV_ERROR));
+
+                if (evs != 0) {
+                    watch->handler(watch->obj, watch->key, evs);
+                }
             }
         }
 

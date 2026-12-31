@@ -595,4 +595,289 @@ INSTANTIATE_TEST_SUITE_P(Addresses, TCPSocks5Test,
     ::testing::Values('\x01' + std::string(4, '\0'), '\x04' + std::string(16, '\0'),
         std::string("\x03\x04name")));
 
+TEST_F(TCPProxyTest, GivesUpIfHttpAnswerExceedsMaxSize)
+{
+    connect(TCP_PROXY_HTTP, "1.2.3.4");
+    say("");
+    const std::string huge_header(MAX_PACKET_SIZE, 'A');
+    EXPECT_EQ(say(huge_header), "");
+    EXPECT_EQ(tcp_con_status(client_), TCP_CLIENT_DISCONNECTED);
+}
+
+TEST_F(TCPProxyTest, GivesUpIfHttpProxyClosesBeforeAnswer)
+{
+    connect(TCP_PROXY_HTTP, "1.2.3.4");
+    say("");
+    kill_sock(&proxy_->c_network, accepted_);
+    accepted_ = net_invalid_socket();
+    for (int i = 0; i < 5; ++i) {
+        env.advance_time(10);
+        do_tcp_connection(log_, time_, client_, nullptr);
+    }
+    EXPECT_EQ(tcp_con_status(client_), TCP_CLIENT_DISCONNECTED);
+}
+
+TEST_F(TCPProxyTest, GivesUpEarlyIfSocks5ProxyRefuses)
+{
+    connect(TCP_PROXY_SOCKS5, "1.2.3.4");
+    EXPECT_EQ(say(""), std::string("\x05\x01\x00", 3));
+    EXPECT_FALSE(say(std::string("\x05\x00", 2)).empty());
+    // Send only VER=5, REP=5 (connection refused) without remaining address bytes.
+    EXPECT_EQ(say(std::string("\x05\x05", 2)), "");
+    EXPECT_EQ(tcp_con_status(client_), TCP_CLIENT_DISCONNECTED);
+}
+
+TEST_F(TCPProxyTest, GivesUpIfSocks5AddressTypeIsInvalid)
+{
+    connect(TCP_PROXY_SOCKS5, "1.2.3.4");
+    EXPECT_EQ(say(""), std::string("\x05\x01\x00", 3));
+    EXPECT_FALSE(say(std::string("\x05\x00", 2)).empty());
+    // VER=5, REP=0, RSV=0, ATYP=2 (invalid).
+    EXPECT_EQ(say(std::string("\x05\x00\x00\x02", 4)), "");
+    EXPECT_EQ(tcp_con_status(client_), TCP_CLIENT_DISCONNECTED);
+}
+
+TEST_F(TCPClientTest, DisconnectsImmediatelyOnServerEofDuringHandshake)
+{
+    auto server_node = env.create_node();
+    auto client_node = env.create_node();
+    Logger *log = logger_new(&client_node->c_memory);
+    Mono_Time *clock = create_mono_time(&client_node->c_memory);
+    Ev *ev = FakeEvent::create(client_node->node->fake_network(), &client_node->c_memory);
+
+    Socket listener
+        = net_socket(&server_node->c_network, IP_TYPE_V4, TOX_SOCK_STREAM, TOX_PROTO_TCP);
+    ASSERT_TRUE(sock_valid(listener));
+    ASSERT_TRUE(set_socket_nonblock(&server_node->c_network, listener));
+    ASSERT_TRUE(bind_to_port(&server_node->c_network, listener, IP_TYPE_V4, 33447));
+    ASSERT_EQ(net_listen(&server_node->c_network, listener, 1), 0);
+
+    uint8_t pk[CRYPTO_PUBLIC_KEY_SIZE];
+    uint8_t sk[CRYPTO_SECRET_KEY_SIZE];
+    crypto_new_keypair(&client_node->c_random, pk, sk);
+
+    IP_Port relay{};
+    relay.ip = server_node->node->ip;
+    relay.port = net_htons(33447);
+
+    TCP_Client_Connection *conn
+        = new_tcp_connection(log, &client_node->c_memory, clock, &client_node->c_random,
+            &client_node->c_network, ev, &relay, pk, pk, sk, nullptr, nullptr, this, 0);
+    ASSERT_NE(conn, nullptr);
+
+    Socket accepted = net_invalid_socket();
+    for (int i = 0; i < 20 && !sock_valid(accepted); ++i) {
+        env.advance_time(10);
+        ev_run(ev, 0);
+        do_tcp_connection(log, clock, conn, nullptr);
+        accepted = net_accept(&server_node->c_network, listener);
+    }
+    ASSERT_TRUE(sock_valid(accepted));
+    // Close immediately without sending a server handshake.
+    kill_sock(&server_node->c_network, accepted);
+
+    for (int i = 0; i < 10; ++i) {
+        env.advance_time(10);
+        mono_time_update(clock);
+        ev_run(ev, 0);
+        do_tcp_connection(log, clock, conn, nullptr);
+    }
+    EXPECT_EQ(tcp_con_status(conn), TCP_CLIENT_DISCONNECTED);
+
+    kill_tcp_connection(conn);
+    ev_kill(ev);
+    kill_sock(&server_node->c_network, listener);
+    mono_time_free(&client_node->c_memory, clock);
+    logger_kill(log);
+}
+
+TEST_F(TCPClientTest, WatchesWriteUntilConnectAndPendingDataFlush)
+{
+    auto server_node = env.create_node();
+    auto client_node = env.create_node();
+    Logger *log = logger_new(&client_node->c_memory);
+    Mono_Time *clock = create_mono_time(&client_node->c_memory);
+    Ev *ev = FakeEvent::create(client_node->node->fake_network(), &client_node->c_memory);
+
+    Socket listener
+        = net_socket(&server_node->c_network, IP_TYPE_V4, TOX_SOCK_STREAM, TOX_PROTO_TCP);
+    ASSERT_TRUE(sock_valid(listener));
+    ASSERT_TRUE(set_socket_nonblock(&server_node->c_network, listener));
+    ASSERT_TRUE(bind_to_port(&server_node->c_network, listener, IP_TYPE_V4, 33448));
+    ASSERT_EQ(net_listen(&server_node->c_network, listener, 1), 0);
+
+    uint8_t pk[CRYPTO_PUBLIC_KEY_SIZE];
+    uint8_t sk[CRYPTO_SECRET_KEY_SIZE];
+    crypto_new_keypair(&client_node->c_random, pk, sk);
+
+    IP_Port relay{};
+    relay.ip = server_node->node->ip;
+    relay.port = net_htons(33448);
+
+    TCP_Client_Connection *conn
+        = new_tcp_connection(log, &client_node->c_memory, clock, &client_node->c_random,
+            &client_node->c_network, ev, &relay, pk, pk, sk, nullptr, nullptr, this, 0);
+    ASSERT_NE(conn, nullptr);
+
+    // Complete 3-way TCP handshake without calling do_tcp_connection yet.
+    for (int i = 0; i < 5; ++i) {
+        env.advance_time(10);
+    }
+
+    // Event loop must wake on EV_WRITE and flush the client handshake.
+    EXPECT_GE(ev_run(ev, 0), 1);
+
+    // Once flushed, the socket must no longer watch EV_WRITE (no busy wakeup while idle).
+    EXPECT_EQ(ev_run(ev, 0), 0);
+
+    // Server receives the client handshake flushed by handle_tcp_client_event.
+    env.advance_time(10);
+    Socket accepted = net_accept(&server_node->c_network, listener);
+    ASSERT_TRUE(sock_valid(accepted));
+    uint8_t buf[TCP_CLIENT_HANDSHAKE_SIZE];
+    IP_Port remote{};
+    EXPECT_EQ(net_recv(&server_node->c_network, log, accepted, buf, sizeof(buf), &remote),
+        TCP_CLIENT_HANDSHAKE_SIZE);
+
+    kill_tcp_connection(conn);
+    ev_kill(ev);
+    kill_sock(&server_node->c_network, accepted);
+    kill_sock(&server_node->c_network, listener);
+    mono_time_free(&client_node->c_memory, clock);
+    logger_kill(log);
+}
+
+TEST_F(TCPClientTest, SurvivesShortStreamRecvAndRejectsZeroLengthWrite)
+{
+    auto server_node = env.create_node();
+    auto client_node = env.create_node();
+    Logger *log = logger_new(&client_node->c_memory);
+    Mono_Time *clock = create_mono_time(&client_node->c_memory);
+    Ev *ev = FakeEvent::create(client_node->node->fake_network(), &client_node->c_memory);
+
+    Socket listener
+        = net_socket(&server_node->c_network, IP_TYPE_V4, TOX_SOCK_STREAM, TOX_PROTO_TCP);
+    ASSERT_TRUE(sock_valid(listener));
+    ASSERT_TRUE(set_socket_nonblock(&server_node->c_network, listener));
+    ASSERT_TRUE(bind_to_port(&server_node->c_network, listener, IP_TYPE_V4, 33449));
+    ASSERT_EQ(net_listen(&server_node->c_network, listener, 1), 0);
+
+    struct ShortRecvCtx {
+        Network base;
+        int short_recvs;
+    } ctx{client_node->c_network, 0};
+
+    Network_Funcs funcs = *client_node->c_network.funcs;
+    funcs.close = [](void *obj, Socket s) {
+        auto *c = static_cast<ShortRecvCtx *>(obj);
+        return c->base.funcs->close(c->base.obj, s);
+    };
+    funcs.connect = [](void *obj, Socket s, const IP_Port *a) {
+        auto *c = static_cast<ShortRecvCtx *>(obj);
+        return c->base.funcs->connect(c->base.obj, s, a);
+    };
+    funcs.recvbuf = [](void *obj, Socket s) {
+        auto *c = static_cast<ShortRecvCtx *>(obj);
+        return c->base.funcs->recvbuf(c->base.obj, s);
+    };
+    funcs.recv = [](void *obj, Socket s, uint8_t *buf, size_t len) {
+        auto *c = static_cast<ShortRecvCtx *>(obj);
+        size_t req = len;
+        if (len > 1) {
+            req = len / 2;
+            ++c->short_recvs;
+        }
+        return c->base.funcs->recv(c->base.obj, s, buf, req);
+    };
+    funcs.send = [](void *obj, Socket s, const uint8_t *buf, size_t len) {
+        auto *c = static_cast<ShortRecvCtx *>(obj);
+        return c->base.funcs->send(c->base.obj, s, buf, len);
+    };
+    funcs.socket = [](void *obj, int d, int t, int p) {
+        auto *c = static_cast<ShortRecvCtx *>(obj);
+        return c->base.funcs->socket(c->base.obj, d, t, p);
+    };
+    funcs.socket_nonblock = [](void *obj, Socket s, bool nb) {
+        auto *c = static_cast<ShortRecvCtx *>(obj);
+        return c->base.funcs->socket_nonblock(c->base.obj, s, nb);
+    };
+    funcs.setsockopt = [](void *obj, Socket s, int l, int o, const void *v, size_t n) {
+        auto *c = static_cast<ShortRecvCtx *>(obj);
+        return c->base.funcs->setsockopt(c->base.obj, s, l, o, v, n);
+    };
+    Network short_ns{&funcs, &ctx};
+
+    uint8_t server_pk[CRYPTO_PUBLIC_KEY_SIZE];
+    uint8_t server_sk[CRYPTO_SECRET_KEY_SIZE];
+    crypto_new_keypair(&server_node->c_random, server_pk, server_sk);
+    uint8_t client_pk[CRYPTO_PUBLIC_KEY_SIZE];
+    uint8_t client_sk[CRYPTO_SECRET_KEY_SIZE];
+    crypto_new_keypair(&client_node->c_random, client_pk, client_sk);
+
+    IP_Port relay{};
+    relay.ip = server_node->node->ip;
+    relay.port = net_htons(33449);
+
+    TCP_Client_Connection *conn
+        = new_tcp_connection(log, &client_node->c_memory, clock, &client_node->c_random, &short_ns,
+            ev, &relay, server_pk, client_pk, client_sk, nullptr, nullptr, this, 0);
+    ASSERT_NE(conn, nullptr);
+
+    Socket accepted = net_invalid_socket();
+    for (int i = 0; i < 50 && tcp_con_status(conn) != TCP_CLIENT_CONFIRMED; ++i) {
+        env.advance_time(10);
+        do_tcp_connection(log, clock, conn, nullptr);
+
+        if (!sock_valid(accepted)) {
+            accepted = net_accept(&server_node->c_network, listener);
+            if (sock_valid(accepted)) {
+                set_socket_nonblock(&server_node->c_network, accepted);
+            }
+        }
+        if (sock_valid(accepted)) {
+            uint8_t buf[TCP_CLIENT_HANDSHAKE_SIZE];
+            IP_Port remote{};
+            if (net_recv(&server_node->c_network, log, accepted, buf, sizeof(buf), &remote)
+                == TCP_CLIENT_HANDSHAKE_SIZE) {
+                uint8_t shared_key[CRYPTO_SHARED_KEY_SIZE];
+                encrypt_precompute(client_pk, server_sk, shared_key);
+                uint8_t resp_nonce[CRYPTO_NONCE_SIZE];
+                random_nonce(&server_node->c_random, resp_nonce);
+                uint8_t temp_pk[CRYPTO_PUBLIC_KEY_SIZE];
+                uint8_t temp_sk[CRYPTO_SECRET_KEY_SIZE];
+                crypto_new_keypair(&server_node->c_random, temp_pk, temp_sk);
+                uint8_t resp_plain[TCP_HANDSHAKE_PLAIN_SIZE];
+                memcpy(resp_plain, temp_pk, CRYPTO_PUBLIC_KEY_SIZE);
+                random_nonce(&server_node->c_random, resp_plain + CRYPTO_PUBLIC_KEY_SIZE);
+                uint8_t response[TCP_SERVER_HANDSHAKE_SIZE];
+                memcpy(response, resp_nonce, CRYPTO_NONCE_SIZE);
+                encrypt_data_symmetric(&server_node->c_memory, shared_key, resp_nonce, resp_plain,
+                    TCP_HANDSHAKE_PLAIN_SIZE, response + CRYPTO_NONCE_SIZE);
+                net_send(
+                    &server_node->c_network, log, accepted, response, sizeof(response), &remote);
+            }
+        }
+    }
+
+    EXPECT_GT(ctx.short_recvs, 0);
+    EXPECT_EQ(tcp_con_status(conn), TCP_CLIENT_CONFIRMED);
+
+    // Zero-length write must be rejected.
+    TCP_Connection dummy_con{};
+    dummy_con.mem = &client_node->c_memory;
+    dummy_con.rng = &client_node->c_random;
+    dummy_con.ns = &client_node->c_network;
+    const uint8_t dummy_byte = 0;
+    EXPECT_EQ(write_packet_tcp_secure_connection(log, &dummy_con, &dummy_byte, 0, false), -1);
+
+    kill_tcp_connection(conn);
+    ev_kill(ev);
+    if (sock_valid(accepted)) {
+        kill_sock(&server_node->c_network, accepted);
+    }
+    kill_sock(&server_node->c_network, listener);
+    mono_time_free(&client_node->c_memory, clock);
+    logger_kill(log);
+}
+
 }  // namespace

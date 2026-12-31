@@ -11,7 +11,6 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#include <time.h>
 
 #include "DHT.h"
 #include "TCP_client.h"
@@ -2483,7 +2482,7 @@ static void do_friends(Messenger *_Nonnull m, void *_Nullable userdata)
             do_receipts(m, i, userdata);
             do_reqchunk_filecb(m, i, userdata);
 
-            m->friends[i].last_seen_time = (uint64_t) time(nullptr);
+            m->friends[i].last_seen_time = temp_time;
         }
     }
 }

@@ -367,6 +367,48 @@ TEST_F(EvTest, HandlerDeletesAnotherReadyWatch)
     close_pair(rs2, ws2);
 }
 
+// A handler can clear another ready watch's events via ev_mod in the same run;
+// that watch must not be invoked with an empty event mask.
+TEST_F(EvTest, HandlerClearsEventsOnAnotherReadyWatch)
+{
+    Socket rs1{}, ws1{};
+    Socket rs2{}, ws2{};
+    ASSERT_EQ(create_pair(&rs1, &ws1), 0);
+    ASSERT_EQ(create_pair(&rs2, &ws2), 0);
+
+    struct Modifier {
+        Ev *ev;
+        Ev_Watch *watches[2];
+        int calls;
+        bool saw_zero_events;
+    } mod{ev, {}, 0, false};
+
+    const auto modify_other = [](void *obj, uint32_t key, Ev_Events events) {
+        auto *m = static_cast<Modifier *>(obj);
+        ++m->calls;
+        if (events == 0) {
+            m->saw_zero_events = true;
+        }
+        const uint32_t other = key == 0 ? 1 : 0;
+        // Switch the other write-ready socket to EV_READ (nothing is readable on it).
+        ev_mod(m->ev, m->watches[other], EV_READ, other);
+    };
+
+    mod.watches[0] = ev_add(ev, ws1, EV_WRITE, modify_other, &mod, 0);
+    mod.watches[1] = ev_add(ev, ws2, EV_WRITE, modify_other, &mod, 1);
+    ASSERT_NE(mod.watches[0], nullptr);
+    ASSERT_NE(mod.watches[1], nullptr);
+
+    EXPECT_EQ(ev_run(ev, 100), 2);
+    EXPECT_EQ(mod.calls, 1);
+    EXPECT_FALSE(mod.saw_zero_events);
+
+    ev_del(ev, mod.watches[0]);
+    ev_del(ev, mod.watches[1]);
+    close_pair(rs1, ws1);
+    close_pair(rs2, ws2);
+}
+
 TEST_F(EvTest, ManyWatches)
 {
     Socket rs{}, ws{};

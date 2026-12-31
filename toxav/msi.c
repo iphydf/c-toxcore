@@ -547,11 +547,9 @@ static MSICall *new_call(MSISession *session, uint32_t friend_number)
     return rc;
 }
 
-static void kill_call(const Logger *log, MSISession *session, MSICall *call)
+/** Unlink a call from `session->calls` without freeing it. Assumes session mutex is locked. */
+static void detach_call(MSISession *_Nonnull session, MSICall *_Nonnull call)
 {
-    /* Assume that session mutex is locked */
-    LOGGER_DEBUG(log, "Killing call: %p", (void *)call);
-
     if (call->prev != nullptr) {
         call->prev->next = call->next;
     } else {
@@ -562,6 +560,15 @@ static void kill_call(const Logger *log, MSISession *session, MSICall *call)
         call->next->prev = call->prev;
     }
 
+    call->prev = nullptr;
+    call->next = nullptr;
+}
+
+static void kill_call(const Logger *log, MSISession *session, MSICall *call)
+{
+    /* Assume that session mutex is locked */
+    LOGGER_DEBUG(log, "Killing call: %p", (void *)call);
+    detach_call(session, call);
     free(call);
 }
 
@@ -574,14 +581,13 @@ static void end_call(const Logger *log, MSISession *session, uint32_t friend_num
         return;
     }
 
-    invoke_callback(log, call, cb);
-
-    // The client may have hung up in the callback.
-    call = get_call(session, friend_number);
-
-    if (call != nullptr) {
-        kill_call(log, session, call);
-    }
+    // Detach before invoking the callback so re-entrant operations (e.g. friend
+    // deletion or redialing in the callback) see the call as already ended and
+    // we only free this dying call afterwards.
+    detach_call(session, call);
+    invoke_callback_inner(log, call, cb);
+    LOGGER_DEBUG(log, "Killing call: %p", (void *)call);
+    free(call);
 }
 
 /** Tell the friend about an error in the call and end it. */
@@ -747,19 +753,14 @@ static void handle_pop(const Logger *log, MSISession *session, MSICall *call, co
     const uint32_t friend_number = call->friend_number;
     LOGGER_DEBUG(log, "Session: %p Handling 'pop', friend id: %u", (void *)session, friend_number);
 
-    if (call->crossed) {
-        // The friend may get the invite after hanging up. Stop the ringing.
-        MSIMessage out_msg;
-        msg_init(&out_msg, REQU_POP);
-        send_message(log, session, friend_number, &out_msg);
-    }
-
     if (msg->error.exists) {
         LOGGER_WARNING(log, "Friend detected an error: %u", msg->error.value);
         call->error = msg->error.value;
         end_call(log, session, friend_number, MSI_ON_ERROR);
         return;
     }
+
+    const bool crossed = call->crossed;
 
     switch (call->state) {
         case MSI_CALL_INACTIVE: {
@@ -783,6 +784,13 @@ static void handle_pop(const Logger *log, MSISession *session, MSICall *call, co
         }
     }
 
+    if (crossed) {
+        // The friend may get the invite after hanging up. Stop the ringing.
+        MSIMessage out_msg;
+        msg_init(&out_msg, REQU_POP);
+        send_message(log, session, friend_number, &out_msg);
+    }
+
     end_call(log, session, friend_number, MSI_ON_END);
 }
 
@@ -793,8 +801,8 @@ void msi_handle_packet(MSISession *session, const Logger *log, uint32_t friend_n
         return;
     }
 
-    if (length < 1) {
-        LOGGER_ERROR(log, "MSI packet is empty");
+    if (length < 1 || length > UINT16_MAX) {
+        LOGGER_ERROR(log, "MSI packet has invalid length");
         return;
     }
 
@@ -802,7 +810,7 @@ void msi_handle_packet(MSISession *session, const Logger *log, uint32_t friend_n
 
     MSIMessage msg;
 
-    if (msg_parse_in(log, &msg, data, length) == -1) {
+    if (msg_parse_in(log, &msg, data, (uint16_t)length) == -1) {
         LOGGER_WARNING(log, "Error parsing message");
         send_error(log, session, friend_number, MSI_E_INVALID_MESSAGE);
         return;

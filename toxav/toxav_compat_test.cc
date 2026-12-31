@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <memory>
 #include <thread>
+#include <vector>
 
 #include "../testing/support/public/simulation.hh"
 #include "../testing/support/public/tox_network.hh"
@@ -163,6 +164,94 @@ TEST(ToxAV, IteratesOftenWhileACallIsRinging)
         toxav_iterate(av);
         EXPECT_LE(toxav_iteration_interval(av), 20);
     }
+}
+
+TEST(ToxAV, DeletingFriendInFinishedCallbackDoesNotEmitSpuriousError)
+{
+    tox::test::Simulation sim{1};
+    const auto alice_node = sim.create_node();
+    const auto bob_node = sim.create_node();
+    const auto alice = alice_node->create_tox();
+    const auto bob = bob_node->create_tox();
+    ASSERT_TRUE(tox::test::connect_friends(sim, *alice_node, alice.get(), *bob_node, bob.get()));
+
+    const std::unique_ptr<ToxAV, decltype(&toxav_kill)> alice_av(
+        toxav_new(alice.get(), nullptr), toxav_kill);
+    const std::unique_ptr<ToxAV, decltype(&toxav_kill)> bob_av(
+        toxav_new(bob.get(), nullptr), toxav_kill);
+    ASSERT_NE(alice_av, nullptr);
+    ASSERT_NE(bob_av, nullptr);
+
+    const auto noop_audio = [](ToxAV *, std::uint32_t, const std::int16_t *, std::size_t,
+                                std::uint8_t, std::uint32_t, void *) { };
+    toxav_callback_audio_receive_frame(alice_av.get(), noop_audio, nullptr);
+    toxav_callback_audio_receive_frame(bob_av.get(), noop_audio, nullptr);
+
+    bool bob_invited = false;
+    toxav_callback_call(
+        bob_av.get(),
+        [](ToxAV *, std::uint32_t, bool, bool, void *ud) { *static_cast<bool *>(ud) = true; },
+        &bob_invited);
+
+    struct AliceCtx {
+        Tox *tox;
+        std::vector<std::uint32_t> states;
+        bool deleted = false;
+        Tox_Err_Friend_Delete del_err = TOX_ERR_FRIEND_DELETE_FRIEND_NOT_FOUND;
+    } ctx{alice.get(), {}, false, TOX_ERR_FRIEND_DELETE_FRIEND_NOT_FOUND};
+
+    toxav_callback_call_state(
+        alice_av.get(),
+        [](ToxAV *, std::uint32_t friend_number, std::uint32_t state, void *ud) {
+            auto *c = static_cast<AliceCtx *>(ud);
+            c->states.push_back(state);
+            if (state == TOXAV_FRIEND_CALL_STATE_FINISHED && !c->deleted) {
+                c->deleted = true;
+                tox_friend_delete(c->tox, friend_number, &c->del_err);
+            }
+        },
+        &ctx);
+
+    ASSERT_TRUE(toxav_call(alice_av.get(), 0, 48, 0, nullptr));
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), nullptr);
+            tox_iterate(bob.get(), nullptr);
+            return bob_invited;
+        },
+        5000);
+    ASSERT_TRUE(bob_invited);
+
+    ASSERT_TRUE(toxav_answer(bob_av.get(), 0, 48, 0, nullptr));
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), nullptr);
+            tox_iterate(bob.get(), nullptr);
+            return !ctx.states.empty();
+        },
+        5000);
+    ASSERT_FALSE(ctx.states.empty());
+
+    ASSERT_TRUE(toxav_call_control(bob_av.get(), 0, TOXAV_CALL_CONTROL_CANCEL, nullptr));
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), nullptr);
+            tox_iterate(bob.get(), nullptr);
+            return ctx.deleted;
+        },
+        5000);
+
+    for (int i = 0; i < 5; ++i) {
+        tox_iterate(alice.get(), nullptr);
+        toxav_iterate(alice_av.get());
+        tox_iterate(bob.get(), nullptr);
+        toxav_iterate(bob_av.get());
+    }
+
+    EXPECT_TRUE(ctx.deleted);
+    EXPECT_EQ(ctx.del_err, TOX_ERR_FRIEND_DELETE_OK);
+    ASSERT_GE(ctx.states.size(), 2u);
+    EXPECT_EQ(ctx.states.back(), static_cast<std::uint32_t>(TOXAV_FRIEND_CALL_STATE_FINISHED));
 }
 
 }  // namespace

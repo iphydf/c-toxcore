@@ -324,6 +324,27 @@ uint32_t tcp_connected_relays_count(const TCP_Connections *tcp_c)
     return count;
 }
 
+bool tcp_has_non_lan_connected_relay(const TCP_Connections *tcp_c)
+{
+    const uint32_t size = tcp_connections_count(tcp_c);
+
+    for (uint32_t i = 0; i < size; ++i) {
+        const TCP_con *tcp_con = get_tcp_connection(tcp_c, i);
+
+        if (tcp_con == nullptr || tcp_con->status != TCP_CONN_CONNECTED || tcp_con->connection == nullptr) {
+            continue;
+        }
+
+        const IP_Port ip_port = tcp_con_ip_port(tcp_con->connection);
+
+        if (!ip_is_lan(&ip_port.ip)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 /** @brief Send a packet to the TCP connection.
  *
  * return -1 on failure.
@@ -697,6 +718,12 @@ static int find_tcp_connection_relay(const TCP_Connections *tcp_c, const uint8_t
     return -1;
 }
 
+bool tcp_relay_is_connected(const TCP_Connections *tcp_c, const uint8_t relay_pk[CRYPTO_PUBLIC_KEY_SIZE])
+{
+    const TCP_con *tcp_con = get_tcp_connection(tcp_c, find_tcp_connection_relay(tcp_c, relay_pk));
+    return tcp_con != nullptr && tcp_con->status == TCP_CONN_CONNECTED;
+}
+
 bool tcp_relay_is_valid(const TCP_Connections *tcp_c, const uint8_t relay_pk[CRYPTO_PUBLIC_KEY_SIZE])
 {
     return find_tcp_connection_relay(tcp_c, relay_pk) != -1;
@@ -979,6 +1006,30 @@ static int kill_tcp_relay_connection(TCP_Connections *_Nonnull tcp_c, int tcp_co
     return wipe_tcp_connection(tcp_c, tcp_connections_number);
 }
 
+static void reset_tcp_relay_state(TCP_Connections *_Nonnull tcp_c, int tcp_connections_number, uint8_t new_status)
+{
+    TCP_con *tcp_con = &tcp_c->tcp_connections[tcp_connections_number];
+
+    for (uint32_t i = 0; i < tcp_c->connections_count; ++i) {
+        TCP_Connection_to *con_to = get_connection(tcp_c, i);
+
+        if (con_to != nullptr) {
+            set_tcp_connection_status(con_to, tcp_connections_number, TCP_CONNECTIONS_STATUS_NONE, 0);
+        }
+    }
+
+    if (tcp_con->onion) {
+        --tcp_c->onion_num_conns;
+        tcp_con->onion = false;
+    }
+
+    tcp_con->lock_count = 0;
+    tcp_con->sleep_count = 0;
+    tcp_con->connected_time = 0;
+    tcp_con->status = new_status;
+    tcp_con->unsleep = false;
+}
+
 static int reconnect_tcp_relay_connection(TCP_Connections *_Nonnull tcp_c, int tcp_connections_number)
 {
     TCP_con *tcp_con = get_tcp_connection(tcp_c, tcp_connections_number);
@@ -1008,24 +1059,7 @@ static int reconnect_tcp_relay_connection(TCP_Connections *_Nonnull tcp_c, int t
         return -1;
     }
 
-    for (uint32_t i = 0; i < tcp_c->connections_count; ++i) {
-        TCP_Connection_to *con_to = get_connection(tcp_c, i);
-
-        if (con_to != nullptr) {
-            set_tcp_connection_status(con_to, tcp_connections_number, TCP_CONNECTIONS_STATUS_NONE, 0);
-        }
-    }
-
-    if (tcp_con->onion) {
-        --tcp_c->onion_num_conns;
-        tcp_con->onion = false;
-    }
-
-    tcp_con->lock_count = 0;
-    tcp_con->sleep_count = 0;
-    tcp_con->connected_time = 0;
-    tcp_con->status = TCP_CONN_VALID;
-    tcp_con->unsleep = false;
+    reset_tcp_relay_state(tcp_c, tcp_connections_number, TCP_CONN_VALID);
 
     return 0;
 }
@@ -1056,24 +1090,8 @@ static int sleep_tcp_relay_connection(TCP_Connections *_Nonnull tcp_c, int tcp_c
     kill_tcp_connection(tcp_con->connection);
     tcp_con->connection = nullptr;
 
-    for (uint32_t i = 0; i < tcp_c->connections_count; ++i) {
-        TCP_Connection_to *con_to = get_connection(tcp_c, i);
-
-        if (con_to != nullptr) {
-            set_tcp_connection_status(con_to, tcp_connections_number, TCP_CONNECTIONS_STATUS_NONE, 0);
-        }
-    }
-
-    if (tcp_con->onion) {
-        --tcp_c->onion_num_conns;
-        tcp_con->onion = false;
-    }
-
-    tcp_con->lock_count = 0;
-    tcp_con->sleep_count = 0;
-    tcp_con->connected_time = 0;
-    tcp_con->status = TCP_CONN_SLEEPING;
-    tcp_con->unsleep = false;
+    reset_tcp_relay_state(tcp_c, tcp_connections_number, TCP_CONN_SLEEPING);
+    tcp_con->lost_time = 0;
 
     return 0;
 }
@@ -1150,16 +1168,11 @@ static int tcp_response_callback(void *_Nonnull object, uint8_t connection_id, c
     }
 
     const int connections_number = find_tcp_connection_to(tcp_c, public_key);
-
-    if (connections_number == -1) {
-        // We killed the connection before the relay answered.
-        send_disconnect_request(tcp_c->logger, tcp_client_con, connection_id);
-        return -1;
-    }
-
     TCP_Connection_to *con_to = get_connection(tcp_c, connections_number);
 
-    if (con_to == nullptr) {
+    if (con_to == nullptr || !tcp_connection_in_conn(con_to, tcp_connections_number)) {
+        // We killed or unbound the connection before the relay answered.
+        send_disconnect_request(tcp_c->logger, tcp_client_con, connection_id);
         return -1;
     }
 
@@ -1351,6 +1364,9 @@ static int tcp_relay_on_online(TCP_Connections *_Nonnull tcp_c, int tcp_connecti
     tcp_relay_set_callbacks(tcp_c, tcp_connections_number);
     tcp_con->status = TCP_CONN_CONNECTED;
     tcp_con->online_time = mono_time_get(tcp_c->mono_time);
+    tcp_con->lost_time = 0;
+    tcp_con->last_try_time = 0;
+    tcp_con->try_interval = 0;
 
     /* If this connection isn't used by any connection, we don't need to wait for them to come online. */
     if (sent_any) {
@@ -1770,6 +1786,7 @@ static void handle_disconnected_relay(TCP_Connections *_Nonnull tcp_c, int tcp_c
         const bool worked = mono_time_is_timeout(tcp_c->mono_time, tcp_con->online_time, TCP_CONNECTION_TIMEOUT);
         tcp_con->num_quick_losses = worked ? 0 : tcp_con->num_quick_losses + 1;
         tcp_con->lost_time = mono_time_get(tcp_c->mono_time);
+        reset_tcp_relay_state(tcp_c, tcp_connections_number, TCP_CONN_VALID);
     }
 
     if (tcp_con->lost_time == 0 || mono_time_is_timeout(tcp_c->mono_time, tcp_con->lost_time, TCP_RECONNECT_TIMEOUT)

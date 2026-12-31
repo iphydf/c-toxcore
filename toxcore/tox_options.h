@@ -87,7 +87,8 @@ const char *_Nonnull tox_options_savedata_type_to_string(Tox_Options_Savedata_Ty
 typedef enum Tox_Handshake_Mode {
     /**
      * Prefer Noise IK, but fall back to the legacy handshake when the
-     * peer does not support Noise. This is the default.
+     * peer does not support Noise (or after unanswered Noise tries).
+     * This is the default.
      */
     TOX_HANDSHAKE_MODE_NOISE_AND_LEGACY,
 

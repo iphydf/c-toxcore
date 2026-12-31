@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -604,6 +605,121 @@ TEST_F(GroupLossless, DeliversNewMessagesAfterAPeerReconnects)
     EXPECT_EQ(exits_, 0);
 }
 
+// Replaying Session 1's handshake request and a Session 1 lossless packet during
+// active Session 2 must not tear down Session 2.
+TEST_F(GroupLossless, ReplayedOldSessionHandshakeAndPacketDoNotBreakSession2)
+{
+    uint8_t chat_id[TOX_GROUP_CHAT_ID_SIZE];
+    ASSERT_TRUE(tox_group_get_chat_id(bob_.get(), bob_group_, chat_id, nullptr));
+    const uint8_t name[] = "bob";
+
+    std::optional<tox::test::Packet> s1_hs;
+    std::optional<tox::test::Packet> s1_lossless;
+    bool capture_s1 = false;
+    bool drop_bob_to_alice = false;
+
+    drop_ = [&](const tox::test::Packet &p) {
+        if (ip_equal(&p.from.ip, &bob_node_->ip) && ip_equal(&p.to.ip, &alice_node_->ip)) {
+            if (drop_bob_to_alice) {
+                return true;
+            }
+            if (capture_s1 && !p.is_tcp && !p.data.empty()) {
+                if (p.data[0] == NET_PACKET_GC_HANDSHAKE && !s1_hs.has_value()) {
+                    s1_hs = p;
+                } else if (p.data[0] == NET_PACKET_GC_LOSSLESS && s1_hs.has_value()
+                    && !s1_lossless.has_value()) {
+                    s1_lossless = p;
+                }
+            }
+        }
+        return false;
+    };
+
+    // Session 1: Bob silently reconnects.
+    drop_bob_to_alice = true;
+    ASSERT_TRUE(tox_group_disconnect(bob_.get(), bob_group_, nullptr));
+    run_for(500);
+    drop_bob_to_alice = false;
+    capture_s1 = true;
+    joined_ = false;
+    ASSERT_EQ(tox_group_join(bob_.get(), chat_id, name, sizeof(name) - 1, nullptr, 0, nullptr),
+        bob_group_);
+    run_until([&]() { return joined_ && s1_hs.has_value() && s1_lossless.has_value(); }, 30000);
+    ASSERT_TRUE(joined_);
+    ASSERT_TRUE(s1_hs.has_value());
+    ASSERT_TRUE(s1_lossless.has_value());
+    capture_s1 = false;
+
+    // Session 2: Bob silently reconnects again.
+    drop_bob_to_alice = true;
+    ASSERT_TRUE(tox_group_disconnect(bob_.get(), bob_group_, nullptr));
+    run_for(500);
+    drop_bob_to_alice = false;
+    joined_ = false;
+    ASSERT_EQ(tox_group_join(bob_.get(), chat_id, name, sizeof(name) - 1, nullptr, 0, nullptr),
+        bob_group_);
+    run_until([&]() { return joined_; }, 30000);
+    ASSERT_TRUE(joined_);
+    run_for(2000);
+
+    // Replay Session 1's handshake request and lossless packet into Alice during Session 2.
+    sim_.net().send_packet(*s1_hs);
+    run_for(100);
+    sim_.net().send_packet(*s1_lossless);
+    run_for(200);
+
+    received_.clear();
+    const std::vector<std::string> expected = {"m0", "m1", "m2", "m3"};
+    for (const std::string &m : expected) {
+        send(m);
+        run_for(300);
+    }
+    run_until([&]() { return received_.size() == expected.size(); }, 10000);
+    EXPECT_EQ(received_, expected);
+}
+
+// Replaying a captured GH_RESPONSE from a spoofed IP must not hijack the peer's
+// direct UDP address or disrupt message delivery.
+TEST_F(GroupLossless, ReplayedHandshakeResponseWithSpoofedIpDoesNotHijackAddress)
+{
+    std::optional<tox::test::Packet> captured_hs;
+    bool capture = true;
+    drop_ = [&](const tox::test::Packet &p) {
+        if (capture && !p.is_tcp && !p.data.empty() && p.data[0] == NET_PACKET_GC_HANDSHAKE
+            && ip_equal(&p.from.ip, &alice_node_->ip) && ip_equal(&p.to.ip, &bob_node_->ip)
+            && !captured_hs.has_value()) {
+            captured_hs = p;
+        }
+        return false;
+    };
+
+    uint8_t chat_id[TOX_GROUP_CHAT_ID_SIZE];
+    ASSERT_TRUE(tox_group_get_chat_id(bob_.get(), bob_group_, chat_id, nullptr));
+    const uint8_t name[] = "bob";
+    ASSERT_TRUE(tox_group_disconnect(bob_.get(), bob_group_, nullptr));
+    run_for(500);
+    joined_ = false;
+    ASSERT_EQ(tox_group_join(bob_.get(), chat_id, name, sizeof(name) - 1, nullptr, 0, nullptr),
+        bob_group_);
+    run_until([&]() { return joined_ && captured_hs.has_value(); }, 30000);
+    ASSERT_TRUE(joined_);
+    ASSERT_TRUE(captured_hs.has_value());
+    capture = false;
+    run_for(2000);
+
+    tox::test::Packet spoofed = *captured_hs;
+    spoofed.from.ip.type = IP_TYPE_V4;
+    spoofed.from.ip.value.v4.uint32 = net_htonl(0x0a636363);
+    spoofed.from.port = net_htons(44444);
+    sim_.net().send_packet(spoofed);
+    run_for(200);
+
+    received_.clear();
+    send("still_works");
+    run_until([&]() { return !received_.empty(); }, 5000);
+    EXPECT_EQ(received_, std::vector<std::string>{"still_works"});
+}
+
 class GroupConnection : public ::testing::Test {
 protected:
     void SetUp() override
@@ -681,6 +797,97 @@ TEST_F(GroupConnection, NeedsANewPacketToTrustAnAddress)
     EXPECT_TRUE(gcc_conn_is_direct(mono_time_, &gconn_));
     EXPECT_FALSE(gcc_set_direct_source(mono_time_, &gconn_, &attacker, false));
     EXPECT_TRUE(ipport_equal(&gconn_.addr.ip_port, &peer));
+}
+
+TEST_F(GroupConnection, OldPacketAfterDirectTimeoutDoesNotReconfirmAddress)
+{
+    uint64_t now_ms = 100000;
+    Mono_Time *fake_time = mono_time_new(
+        mem_, [](void *ud) -> uint64_t { return *static_cast<uint64_t *>(ud); }, &now_ms);
+    ASSERT_NE(fake_time, nullptr);
+    mono_time_update(fake_time);
+
+    IP_Port peer{};
+    peer.ip.type = IP_TYPE_V4;
+    peer.ip.value.v4.uint32 = net_htonl(0x0a000001);
+    peer.port = net_htons(33445);
+
+    ASSERT_TRUE(gcc_set_direct_source(fake_time, &gconn_, &peer, true));
+    ASSERT_TRUE(gcc_conn_is_direct(fake_time, &gconn_));
+    ASSERT_TRUE(gconn_.addr_confirmed);
+
+    // Advance past GCC_UDP_DIRECT_TIMEOUT (16s).
+    now_ms += 20000;
+    mono_time_update(fake_time);
+    ASSERT_FALSE(gcc_conn_is_direct(fake_time, &gconn_));
+
+    // Replaying an old packet from the peer's old IP must not re-enable direct UDP.
+    EXPECT_FALSE(gcc_set_direct_source(fake_time, &gconn_, &peer, false));
+    EXPECT_FALSE(gconn_.addr_confirmed);
+    EXPECT_FALSE(gcc_conn_is_direct(fake_time, &gconn_));
+
+    // A genuinely new packet reconfirms the address.
+    EXPECT_TRUE(gcc_set_direct_source(fake_time, &gconn_, &peer, true));
+    EXPECT_TRUE(gconn_.addr_confirmed);
+    EXPECT_TRUE(gcc_conn_is_direct(fake_time, &gconn_));
+
+    mono_time_free(mem_, fake_time);
+}
+
+TEST_F(GroupConnection, NextSessionUsesFreshKeyAndClearsDirectOnTcp)
+{
+    const Random *rng = os_random();
+    crypto_new_keypair(rng, gconn_.session_public_key, gconn_.session_keys->secret_key);
+
+    uint8_t peer_pk1[ENC_PUBLIC_KEY_SIZE];
+    uint8_t peer_sk1[ENC_SECRET_KEY_SIZE];
+    crypto_new_keypair(rng, peer_pk1, peer_sk1);
+    ASSERT_TRUE(gcc_make_session_shared_key(&gconn_, peer_pk1));
+
+    const std::vector<uint8_t> session1_shared(
+        gconn_.session_keys->shared_key, gconn_.session_keys->shared_key + CRYPTO_SHARED_KEY_SIZE);
+
+    // Prepare next session over TCP (ipp == nullptr) with the same peer_pk1 (simulating replay).
+    gconn_.last_received_direct_time = mono_time_get(mono_time_);
+    gconn_.addr_confirmed = true;
+    gconn_.pending_key_rotation_request = true;
+    std::memset(gconn_.session_keys->other_shared_key, 0xaa, CRYPTO_SHARED_KEY_SIZE);
+
+    ASSERT_TRUE(gcc_make_next_session(rng, &gconn_, peer_pk1, 0, nullptr, nullptr));
+    EXPECT_FALSE(pk_equal(gconn_.next_session_public_key, gconn_.session_public_key));
+    const std::vector<uint8_t> next_shared(gconn_.session_keys->next_shared_key,
+        gconn_.session_keys->next_shared_key + CRYPTO_SHARED_KEY_SIZE);
+    EXPECT_NE(next_shared, session1_shared);
+
+    const std::vector<uint8_t> expected_pk(
+        gconn_.next_session_public_key, gconn_.next_session_public_key + ENC_PUBLIC_KEY_SIZE);
+    gcc_start_next_session(mem_, &gconn_);
+
+    EXPECT_EQ(std::vector<uint8_t>(
+                  gconn_.session_public_key, gconn_.session_public_key + ENC_PUBLIC_KEY_SIZE),
+        expected_pk);
+    EXPECT_EQ(std::vector<uint8_t>(gconn_.session_keys->shared_key,
+                  gconn_.session_keys->shared_key + CRYPTO_SHARED_KEY_SIZE),
+        next_shared);
+    EXPECT_EQ(gconn_.last_received_direct_time, 0u);
+    EXPECT_FALSE(gconn_.addr_confirmed);
+    EXPECT_FALSE(gconn_.pending_key_rotation_request);
+
+    const std::vector<uint8_t> zero_key(CRYPTO_SHARED_KEY_SIZE, 0);
+    EXPECT_EQ(std::vector<uint8_t>(gconn_.session_keys->next_secret_key,
+                  gconn_.session_keys->next_secret_key + ENC_SECRET_KEY_SIZE),
+        zero_key);
+    EXPECT_EQ(std::vector<uint8_t>(gconn_.session_keys->other_shared_key,
+                  gconn_.session_keys->other_shared_key + CRYPTO_SHARED_KEY_SIZE),
+        zero_key);
+}
+
+TEST_F(GroupConnection, MarkForDeletionResetsTcpConnectionNum)
+{
+    gconn_.tcp_connection_num = 7;
+    gcc_mark_for_deletion(&gconn_, nullptr, GC_EXIT_TYPE_DISCONNECTED, nullptr, 0);
+    EXPECT_TRUE(gconn_.pending_delete);
+    EXPECT_EQ(gconn_.tcp_connection_num, -1);
 }
 
 TEST_F(GroupConnection, StoresAMessageThatCameTooEarly)

@@ -387,6 +387,11 @@ static int read_connection_handshake(const Logger *_Nonnull logger, TCP_Secure_C
         return 0;
     }
 
+    if (len < 0) {
+        LOGGER_DEBUG(logger, "incoming connection closed before handshake completed");
+        return -1;
+    }
+
     return handle_tcp_handshake(logger, con, data, len, self_secret_key);
 }
 
@@ -1143,6 +1148,10 @@ static bool tcp_process_secure_packet(TCP_Server *_Nonnull tcp_server, uint32_t 
 
     TCP_Secure_Connection *const conn = &tcp_server->accepted_connections[i];
 
+    if (conn->status != TCP_STATUS_CONFIRMED) {
+        return false;
+    }
+
     uint8_t packet[MAX_PACKET_SIZE];
     const int len = read_packet_tcp_secure_connection(tcp_server->logger, &conn->con, &conn->next_packet_length, conn->recv_nonce, packet, sizeof(packet));
     LOGGER_TRACE(tcp_server->logger, "processing packet for %u: %d", i, len);
@@ -1221,17 +1230,67 @@ static void do_tcp_confirmed(TCP_Server *_Nonnull tcp_server)
     }
 }
 
-/** @brief Reads from a connection, moving it on to the next state for as long as it can. */
-static void read_tcp_connection(TCP_Server *_Nonnull tcp_server, uint8_t type, uint32_t index)
+static void kill_tcp_server_socket(TCP_Server *_Nonnull tcp_server, uint8_t type, uint32_t index)
+{
+    switch (type) {
+        case TCP_SOCKET_LISTENING: {
+            LOGGER_ERROR(tcp_server->logger, "listening socket %u failed", index);
+            break;
+        }
+
+        case TCP_SOCKET_INCOMING: {
+            if (index >= MAX_INCOMING_CONNECTIONS
+                    || tcp_server->incoming_connection_queue[index].status != TCP_STATUS_CONNECTED) {
+                break;
+            }
+
+            LOGGER_TRACE(tcp_server->logger, "incoming connection %u dropped", index);
+            kill_tcp_secure_connection(tcp_server, &tcp_server->incoming_connection_queue[index]);
+            break;
+        }
+
+        case TCP_SOCKET_UNCONFIRMED: {
+            if (index >= MAX_INCOMING_CONNECTIONS
+                    || tcp_server->unconfirmed_connection_queue[index].status != TCP_STATUS_UNCONFIRMED) {
+                break;
+            }
+
+            LOGGER_TRACE(tcp_server->logger, "unconfirmed connection %u dropped", index);
+            kill_tcp_secure_connection(tcp_server, &tcp_server->unconfirmed_connection_queue[index]);
+            break;
+        }
+
+        case TCP_SOCKET_CONFIRMED: {
+            if (index >= tcp_server->accepted_connections_count
+                    || tcp_server->accepted_connections[index].status != TCP_STATUS_CONFIRMED) {
+                break;
+            }
+
+            LOGGER_TRACE(tcp_server->logger, "confirmed connection %u dropped", index);
+            kill_accepted(tcp_server, index);
+            break;
+        }
+    }
+}
+
+/** @brief Reads from a connection, moving it on to the next state for as long as it can.
+ *
+ * @return the `tcp_socket_key` of the connection's final state and index.
+ */
+static uint32_t read_tcp_connection(TCP_Server *_Nonnull tcp_server, uint8_t type, uint32_t index)
 {
     uint8_t state = type;
     uint32_t i = index;
 
     if (state == TCP_SOCKET_INCOMING) {
+        if (i >= MAX_INCOMING_CONNECTIONS) {
+            return tcp_socket_key(state, i);
+        }
+
         const int index_new = do_incoming(tcp_server, i);
 
         if (index_new == -1) {
-            return;
+            return tcp_socket_key(state, i);
         }
 
         LOGGER_TRACE(tcp_server->logger, "incoming connection %u was accepted as %d", i, index_new);
@@ -1240,10 +1299,14 @@ static void read_tcp_connection(TCP_Server *_Nonnull tcp_server, uint8_t type, u
     }
 
     if (state == TCP_SOCKET_UNCONFIRMED) {
+        if (i >= MAX_INCOMING_CONNECTIONS) {
+            return tcp_socket_key(state, i);
+        }
+
         const int index_new = do_unconfirmed(tcp_server, i);
 
         if (index_new == -1) {
-            return;
+            return tcp_socket_key(state, i);
         }
 
         LOGGER_TRACE(tcp_server->logger, "unconfirmed connection %u was confirmed as %d", i, index_new);
@@ -1253,6 +1316,7 @@ static void read_tcp_connection(TCP_Server *_Nonnull tcp_server, uint8_t type, u
 
     assert(state == TCP_SOCKET_CONFIRMED);
     do_confirmed_recv(tcp_server, i);
+    return tcp_socket_key(state, i);
 }
 
 /** @brief Handles the events of one of the server's sockets, named by `tcp_socket_key`. */
@@ -1262,57 +1326,46 @@ static void handle_tcp_server_event(void *obj, uint32_t key, Ev_Events events)
     const uint8_t type = key >> TCP_SOCKET_KEY_INDEX_BITS;
     const uint32_t index = key & TCP_SOCKET_KEY_INDEX_MASK;
 
+    if (type == TCP_SOCKET_LISTENING) {
+        if (index >= tcp_server->num_listening_socks) {
+            return;
+        }
+
+        if ((events & EV_ERROR) != 0) {
+            LOGGER_ERROR(tcp_server->logger, "listening socket %u failed", index);
+            return;
+        }
+
+        if ((events & EV_READ) == 0) {
+            return;
+        }
+
+        for (uint32_t i = 0; i < MAX_INCOMING_CONNECTIONS; ++i) {
+            const Socket sock = net_accept(tcp_server->ns, tcp_server->listening_socks[index]);
+
+            if (!sock_valid(sock)) {
+                break;
+            }
+
+            const int index_new = accept_connection(tcp_server, sock);
+
+            if (index_new != -1) {
+                // The handshake may have come with the connection.
+                read_tcp_connection(tcp_server, TCP_SOCKET_INCOMING, index_new);
+            }
+        }
+
+        return;
+    }
+
+    uint32_t next_key = key;
+
+    if ((events & EV_READ) != 0) {
+        next_key = read_tcp_connection(tcp_server, type, index);
+    }
+
     if ((events & EV_ERROR) != 0) {
-        switch (type) {
-            case TCP_SOCKET_LISTENING: {
-                LOGGER_ERROR(tcp_server->logger, "listening socket %u failed", index);
-                break;
-            }
-
-            case TCP_SOCKET_INCOMING: {
-                LOGGER_TRACE(tcp_server->logger, "incoming connection %u dropped", index);
-                kill_tcp_secure_connection(tcp_server, &tcp_server->incoming_connection_queue[index]);
-                break;
-            }
-
-            case TCP_SOCKET_UNCONFIRMED: {
-                LOGGER_TRACE(tcp_server->logger, "unconfirmed connection %u dropped", index);
-                kill_tcp_secure_connection(tcp_server, &tcp_server->unconfirmed_connection_queue[index]);
-                break;
-            }
-
-            case TCP_SOCKET_CONFIRMED: {
-                LOGGER_TRACE(tcp_server->logger, "confirmed connection %u dropped", index);
-                kill_accepted(tcp_server, index);
-                break;
-            }
-        }
-
-        return;
-    }
-
-    if ((events & EV_READ) == 0) {
-        return;
-    }
-
-    if (type != TCP_SOCKET_LISTENING) {
-        read_tcp_connection(tcp_server, type, index);
-        return;
-    }
-
-    for (uint32_t i = 0; i < MAX_INCOMING_CONNECTIONS; ++i) {
-        const Socket sock = net_accept(tcp_server->ns, tcp_server->listening_socks[index]);
-
-        if (!sock_valid(sock)) {
-            break;
-        }
-
-        const int index_new = accept_connection(tcp_server, sock);
-
-        if (index_new != -1) {
-            // The handshake may have come with the connection.
-            read_tcp_connection(tcp_server, TCP_SOCKET_INCOMING, index_new);
-        }
+        kill_tcp_server_socket(tcp_server, next_key >> TCP_SOCKET_KEY_INDEX_BITS, next_key & TCP_SOCKET_KEY_INDEX_MASK);
     }
 }
 

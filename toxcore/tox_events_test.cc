@@ -90,6 +90,21 @@ TEST(ToxEvents, PackedEventsCanBeUnpacked)
     Tox_Err_Events_Get_Bytes error;
     EXPECT_FALSE(tox_events_get_bytes(events, bytes.data(), bytes.size() - 1, &error));
     EXPECT_EQ(error, TOX_ERR_EVENTS_GET_BYTES_TOO_SMALL);
+
+    uint8_t *null_buf = nullptr;
+    error = TOX_ERR_EVENTS_GET_BYTES_OK;
+    EXPECT_FALSE(tox_events_get_bytes(events, null_buf, 0, &error));
+    EXPECT_EQ(error, TOX_ERR_EVENTS_GET_BYTES_TOO_SMALL);
+
+    error = TOX_ERR_EVENTS_GET_BYTES_OK;
+    EXPECT_FALSE(tox_events_get_bytes(events, null_buf, 100, &error));
+    EXPECT_EQ(error, TOX_ERR_EVENTS_GET_BYTES_TOO_SMALL);
+
+    // 0.2 compat form via TOX_COMPAT_EXPAND_/TOX_COMPAT_PICK_.
+    std::array<std::uint8_t, 4> compat_bytes{};
+    EXPECT_TRUE(tox_events_get_bytes(events, compat_bytes.data()));
+    EXPECT_EQ(compat_bytes, bytes);
+
     tox_events_free(events);
 }
 

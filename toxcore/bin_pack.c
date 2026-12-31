@@ -80,6 +80,9 @@ uint32_t bin_pack_obj_size(bin_pack_cb *callback, const void *obj, const Logger 
 
 bool bin_pack_obj(bin_pack_cb *callback, const void *obj, const Logger *logger, uint8_t *buf, uint32_t buf_size)
 {
+    if (buf == nullptr) {
+        return false;
+    }
     Bin_Pack bp;
     bin_pack_init(&bp, buf, buf_size);
     return callback(obj, logger, &bp);
@@ -102,11 +105,14 @@ uint32_t bin_pack_obj_array_b_size(bin_pack_array_cb *callback, const void *arr,
 
 bool bin_pack_obj_array_b(bin_pack_array_cb *callback, const void *arr, uint32_t arr_count, const Logger *logger, uint8_t *buf, uint32_t buf_size)
 {
-    Bin_Pack bp;
-    bin_pack_init(&bp, buf, buf_size);
     if (arr == nullptr) {
         assert(arr_count == 0);
     }
+    if (buf == nullptr) {
+        return false;
+    }
+    Bin_Pack bp;
+    bin_pack_init(&bp, buf, buf_size);
     for (uint32_t i = 0; i < arr_count; ++i) {
         if (!callback(arr, i, logger, &bp)) {
             return false;

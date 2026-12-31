@@ -17,6 +17,9 @@
 
 #ifdef EV_USE_EPOLL
 #include <sys/epoll.h>
+#ifndef EPOLLRDHUP
+#define EPOLLRDHUP 0x2000
+#endif /* EPOLLRDHUP */
 #elif defined(ESP_PLATFORM)
 #include <sys/poll.h>
 #elif !defined(_WIN32)
@@ -390,8 +393,10 @@ static int32_t os_ev_wait(void *_Nonnull self, Ev_Watch *_Nonnull *_Nonnull read
     OS_Ev *os_ev = (OS_Ev *)self;
 
     if (os_ev->watches_count == 0) {
-        if (timeout_ms > 0) {
-            Sleep(timeout_ms);
+        if (timeout_ms < 0) {
+            Sleep(INFINITE);
+        } else if (timeout_ms > 0) {
+            Sleep((DWORD)timeout_ms);
         }
 
         return 0;

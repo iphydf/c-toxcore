@@ -87,7 +87,7 @@ typedef struct Mod_List_Entry {
 
 typedef struct Moderation {
     const       Memory *_Nonnull mem;
-    const       Logger *_Nonnull log;
+    const       Logger *_Nullable log;
 
     Mod_Sanction *_Nullable sanctions;
     uint16_t    num_sanctions;
@@ -100,7 +100,7 @@ typedef struct Moderation {
     // copies from parent/sibling chat/shared state objects
     uint8_t     founder_public_sig_key[CRYPTO_PUBLIC_KEY_SIZE];
     uint8_t     self_public_sig_key[SIG_PUBLIC_KEY_SIZE];
-    const uint8_t *_Nonnull self_secret_sig_key;
+    const uint8_t *_Nullable self_secret_sig_key;
     uint32_t    shared_state_version;
 } Moderation;
 

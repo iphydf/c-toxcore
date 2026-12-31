@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cerrno>
 #include <cstddef>
 #include <cstring>
 #include <utility>
@@ -257,5 +258,57 @@ TEST(TCP_common, TakesTheStartOfAPacketOutOfTheSocket)
     net_stack.close(server);
     logger_kill(logger);
 }
+
+#if !defined(_WIN32)
+TEST(TCP_common, ReadTcpPacketIgnoresEintr)
+{
+    Network_Funcs funcs = *os_network()->funcs;
+    funcs.recvbuf = [](void *, Socket) { return 4; };
+    funcs.recv = [](void *, Socket, uint8_t *, std::size_t) {
+        errno = EINTR;
+        return -1;
+    };
+    Network ns = {&funcs, nullptr};
+    TCP_Connection con = {};
+    con.mem = os_memory();
+    con.ns = &ns;
+    Logger *logger = logger_new(con.mem);
+    ASSERT_NE(logger, nullptr);
+
+    uint8_t buf[4] = {0};
+    EXPECT_EQ(read_tcp_packet(logger, &con, buf, sizeof(buf)), -1);
+
+    tcp_free_recv_partial(&con);
+    logger_kill(logger);
+}
+
+TEST(TCP_common, SendPendingDataDistinguishesFatalErrorFromWouldBlock)
+{
+    int err_to_set = EWOULDBLOCK;
+    Network_Funcs funcs = *os_network()->funcs;
+    funcs.send = [](void *obj, Socket, const uint8_t *, std::size_t) {
+        errno = *static_cast<int *>(obj);
+        return -1;
+    };
+    Network ns = {&funcs, &err_to_set};
+    TCP_Connection con = {};
+    con.mem = os_memory();
+    con.ns = &ns;
+    con.last_packet_length = 4;
+    con.last_packet_sent = 0;
+    Logger *logger = logger_new(con.mem);
+    ASSERT_NE(logger, nullptr);
+
+    EXPECT_EQ(send_pending_data(logger, &con), -1);
+
+    err_to_set = EINTR;
+    EXPECT_EQ(send_pending_data(logger, &con), -1);
+
+    err_to_set = EPIPE;
+    EXPECT_EQ(send_pending_data(logger, &con), -2);
+
+    logger_kill(logger);
+}
+#endif
 
 }

@@ -19,7 +19,7 @@
 #ifndef DOXYGEN_IGNORE
 
 /* Compatibility with the 0.2 API: see the start of tox.h. */
-#define tox_group_peer_get_ip_address(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , tox_group_peer_get_ip_address_0_3, tox_group_peer_get_ip_address, , , , )(__VA_ARGS__)
+#define tox_group_peer_get_ip_address(...) TOX_COMPAT_EXPAND_(TOX_COMPAT_PICK_(__VA_ARGS__, , , tox_group_peer_get_ip_address_0_3, tox_group_peer_get_ip_address, , , , ))(__VA_ARGS__)
 
 #endif
 //!TOKSTYLE+
@@ -881,7 +881,7 @@ typedef enum Tox_Err_Group_Join_As {
 
     /**
      * Failed to set password. This usually occurs if the password exceeds
-     * TOX_GROUP_MAX_PASSWORD_SIZE.
+     * TOX_GROUP_MAX_PASSWORD_LENGTH.
      */
     TOX_ERR_GROUP_JOIN_AS_PASSWORD,
 
@@ -927,7 +927,7 @@ typedef enum Tox_Err_Group_Join_As {
  *   zero and no larger than TOX_MAX_NAME_LENGTH.
  * @param password The password of the group. Set to NULL if it has none.
  * @param password_length The length of the password, at most
- *   TOX_GROUP_MAX_PASSWORD_SIZE.
+ *   TOX_GROUP_MAX_PASSWORD_LENGTH.
  * @param state The group state, or NULL.
  *
  * @return group_number on success, UINT32_MAX on failure.

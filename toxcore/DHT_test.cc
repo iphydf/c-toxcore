@@ -371,6 +371,190 @@ TEST(FriendSearch, FindsAFriendWhoContactsUs)
     EXPECT_TRUE(ipport_equal(&found, &bob_ip_port));
 }
 
+TEST(FriendSearch, RediscoversTimedOutFriendWhenCloseListFull)
+{
+    SimulatedEnvironment env{12345};
+    WrappedDHT alice(env, 33445);
+    WrappedDHT bob(env, 33445);
+    const IP_Port alice_ip_port = alice.get_ip_port();
+    const IP_Port bob_ip_port = bob.get_ip_port();
+
+    auto fill_close_list = [&]() {
+        const Random *rng = &alice.node().c_random;
+        while (node_addable_to_close_list(alice.get_dht(), bob.dht_public_key(), &bob_ip_port)) {
+            const Node_format node = random_node_format(rng);
+            addto_lists(alice.get_dht(), &node.ip_port, node.public_key);
+        }
+    };
+    fill_close_list();
+
+    std::uint32_t token;
+    ASSERT_EQ(dht_addfriend(alice.get_dht(), bob.dht_public_key(), nullptr, nullptr, 0, &token), 0);
+    dht_bootstrap(bob.get_dht(), &alice_ip_port, alice.dht_public_key());
+
+    for (int i = 0; i < 10; ++i) {
+        alice.poll();
+        bob.poll();
+        env.advance_time(100);
+    }
+
+    IP_Port found;
+    ASSERT_EQ(dht_getfriendip(alice.get_dht(), bob.dht_public_key(), &found), 1);
+    ASSERT_TRUE(ipport_equal(&found, &bob_ip_port));
+
+    // Let Bob's friend association time out while keeping Alice's close list full.
+    bool block_bob = true;
+    env.simulation().net().add_filter([&](const Packet &p) {
+        return !block_bob
+            || (!ip_equal(&p.from.ip, &bob_ip_port.ip) && !ip_equal(&p.to.ip, &bob_ip_port.ip));
+    });
+    for (int s = 0; s < BAD_NODE_TIMEOUT + 10; ++s) {
+        alice.poll();
+        env.advance_time(1000);
+    }
+    fill_close_list();
+
+    // Friend still exists in DHT, so dht_getfriendip must return 0 (not -1).
+    ASSERT_EQ(dht_getfriendip(alice.get_dht(), bob.dht_public_key(), &found), 0);
+
+    // Bob contacts Alice again; Alice must ping Bob back and rediscover him.
+    block_bob = false;
+    dht_bootstrap(bob.get_dht(), &alice_ip_port, alice.dht_public_key());
+    for (int i = 0; i < 20; ++i) {
+        alice.poll();
+        bob.poll();
+        env.advance_time(100);
+    }
+
+    ASSERT_EQ(dht_getfriendip(alice.get_dht(), bob.dht_public_key(), &found), 1);
+    EXPECT_TRUE(ipport_equal(&found, &bob_ip_port));
+}
+
+TEST(FriendSearch, RediscoversFriendWhoChangedAddressWhenCloseListFull)
+{
+    SimulatedEnvironment env{12345};
+    WrappedDHT alice(env, 33445);
+    WrappedDHT bob(env, 33445);
+    const IP_Port alice_ip_port = alice.get_ip_port();
+    const IP_Port bob_old_ip_port = bob.get_ip_port();
+    IP_Port bob_new_ip_port = bob_old_ip_port;
+    bob_new_ip_port.ip = make_ip(0x14636363);
+
+    const Random *rng = &alice.node().c_random;
+    while (node_addable_to_close_list(alice.get_dht(), bob.dht_public_key(), &bob_new_ip_port)) {
+        const Node_format node = random_node_format(rng);
+        addto_lists(alice.get_dht(), &node.ip_port, node.public_key);
+    }
+
+    bool bob_moved = false;
+    env.simulation().net().add_filter([&](Packet &p) {
+        if (!bob_moved) {
+            return true;
+        }
+        if (ip_equal(&p.to.ip, &bob_old_ip_port.ip)) {
+            return false;
+        }
+        if (ip_equal(&p.from.ip, &bob_old_ip_port.ip)) {
+            p.from.ip = bob_new_ip_port.ip;
+        } else if (ip_equal(&p.to.ip, &bob_new_ip_port.ip)) {
+            p.to.ip = bob_old_ip_port.ip;
+        }
+        return true;
+    });
+
+    std::uint32_t token;
+    ASSERT_EQ(dht_addfriend(alice.get_dht(), bob.dht_public_key(), nullptr, nullptr, 0, &token), 0);
+    dht_bootstrap(bob.get_dht(), &alice_ip_port, alice.dht_public_key());
+
+    for (int i = 0; i < 10; ++i) {
+        alice.poll();
+        bob.poll();
+        env.advance_time(100);
+    }
+
+    IP_Port found;
+    ASSERT_EQ(dht_getfriendip(alice.get_dht(), bob.dht_public_key(), &found), 1);
+    ASSERT_TRUE(ipport_equal(&found, &bob_old_ip_port));
+
+    // Bob moves to a new IP before timeout and contacts Alice directly.
+    bob_moved = true;
+    env.advance_time(3000);
+    dht_bootstrap(bob.get_dht(), &alice_ip_port, alice.dht_public_key());
+
+    for (int i = 0; i < 20; ++i) {
+        alice.poll();
+        bob.poll();
+        env.advance_time(100);
+    }
+
+    ASSERT_EQ(dht_getfriendip(alice.get_dht(), bob.dht_public_key(), &found), 1);
+    EXPECT_TRUE(ipport_equal(&found, &bob_new_ip_port));
+}
+
+TEST(FriendSearch, RateLimitsReplayedFriendNodesRequests)
+{
+    SimulatedEnvironment env{12345};
+    WrappedDHT alice(env, 33445);
+    WrappedDHT bob(env, 33445);
+    const IP_Port alice_ip_port = alice.get_ip_port();
+    const IP_Port bob_ip_port = bob.get_ip_port();
+    const IP_Port spoofed_src = {make_ip(0x14555555), net_htons(12345)};
+
+    std::vector<std::uint8_t> captured_nodes_req;
+    int pings_to_victim = 0;
+
+    env.simulation().net().add_filter([&](const Packet &p) {
+        if (ip_equal(&p.from.ip, &bob_ip_port.ip) && ip_equal(&p.to.ip, &alice_ip_port.ip)) {
+            if (captured_nodes_req.empty() && !p.data.empty()
+                && p.data[0] == NET_PACKET_NODES_REQUEST) {
+                captured_nodes_req = p.data;
+            }
+            return false;
+        }
+        if (ip_equal(&p.from.ip, &alice_ip_port.ip) && ip_equal(&p.to.ip, &spoofed_src.ip)
+            && !p.data.empty() && p.data[0] == NET_PACKET_PING_REQUEST) {
+            ++pings_to_victim;
+        }
+        return true;
+    });
+
+    std::uint32_t token;
+    ASSERT_EQ(dht_addfriend(alice.get_dht(), bob.dht_public_key(), nullptr, nullptr, 0, &token), 0);
+
+    dht_bootstrap(bob.get_dht(), &alice_ip_port, alice.dht_public_key());
+    bob.poll();
+    ASSERT_FALSE(captured_nodes_req.empty());
+
+    // Replay the captured packet 50 times in 500ms with a spoofed source address.
+    for (int i = 0; i < 50; ++i) {
+        Packet pkt{};
+        pkt.from = spoofed_src;
+        pkt.to = alice_ip_port;
+        pkt.data = captured_nodes_req;
+        pkt.is_tcp = false;
+        env.simulation().net().send_packet(pkt);
+    }
+
+    for (int i = 0; i < 10; ++i) {
+        alice.poll();
+        env.advance_time(50);
+    }
+
+    EXPECT_EQ(pings_to_victim, 1);
+
+    // After the cooldown elapses, a fresh request is allowed to trigger one more ping.
+    env.advance_time(3000);
+    Packet pkt{};
+    pkt.from = spoofed_src;
+    pkt.to = alice_ip_port;
+    pkt.data = captured_nodes_req;
+    pkt.is_tcp = false;
+    env.simulation().net().send_packet(pkt);
+    env.advance_time(50);
+    alice.poll();
+    EXPECT_EQ(pings_to_victim, 2);
+}
+
 // Alice and Bob know their addresses from other nodes, but can't reach each other directly.
 TEST(HolePunching, SlowsDownIfItNeverWorks)
 {

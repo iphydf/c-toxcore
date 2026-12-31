@@ -46,7 +46,9 @@ static void crypto_hmac_blake2b_512(uint8_t *_Nonnull out_hmac, const uint8_t *_
 
     crypto_generichash_blake2b_init(&state, nullptr, 0, CRYPTO_NOISE_BLAKE2B_HASH_SIZE);
     crypto_generichash_blake2b_update(&state, x_key, NOISE_BLAKE2B_BLOCK_SIZE);
-    crypto_generichash_blake2b_update(&state, in, in_length);
+    if (in_length > 0 && in != nullptr) {
+        crypto_generichash_blake2b_update(&state, in, in_length);
+    }
     crypto_generichash_blake2b_final(&state, i_hash, CRYPTO_NOISE_BLAKE2B_HASH_SIZE);
 
     /* `H((K ^ opad) || inner_hash)`. x_key holds `K ^ ipad`, so undo that too. */
@@ -61,6 +63,7 @@ static void crypto_hmac_blake2b_512(uint8_t *_Nonnull out_hmac, const uint8_t *_
 
     memcpy(out_hmac, i_hash, CRYPTO_NOISE_BLAKE2B_HASH_SIZE);
 
+    crypto_memzero(&state, sizeof(state));
     crypto_memzero(x_key, NOISE_BLAKE2B_BLOCK_SIZE);
     crypto_memzero(i_hash, CRYPTO_NOISE_BLAKE2B_HASH_SIZE);
 }
@@ -126,12 +129,13 @@ int32_t noise_mix_key(uint8_t chaining_key[CRYPTO_NOISE_BLAKE2B_HASH_SIZE],
     }
 
     /* noise_hkdf truncates shared_key to 32 bytes. */
-    noise_hkdf(chaining_key, CRYPTO_NOISE_BLAKE2B_HASH_SIZE, shared_key, CRYPTO_SHARED_KEY_SIZE, dh_calculation,
-               CRYPTO_SHARED_KEY_SIZE, chaining_key);
+    const bool ok = noise_hkdf(chaining_key, CRYPTO_NOISE_BLAKE2B_HASH_SIZE, shared_key,
+                               CRYPTO_SHARED_KEY_SIZE, dh_calculation, CRYPTO_SHARED_KEY_SIZE,
+                               chaining_key);
 
     crypto_memzero(dh_calculation, CRYPTO_SHARED_KEY_SIZE);
 
-    return 0;
+    return ok ? 0 : -1;
 }
 
 void noise_mix_hash(uint8_t hash[CRYPTO_NOISE_BLAKE2B_HASH_SIZE], const uint8_t *data, size_t data_len)
@@ -139,7 +143,9 @@ void noise_mix_hash(uint8_t hash[CRYPTO_NOISE_BLAKE2B_HASH_SIZE], const uint8_t 
     crypto_generichash_blake2b_state state;
     crypto_generichash_blake2b_init(&state, nullptr, 0, CRYPTO_NOISE_BLAKE2B_HASH_SIZE);
     crypto_generichash_blake2b_update(&state, hash, CRYPTO_NOISE_BLAKE2B_HASH_SIZE);
-    crypto_generichash_blake2b_update(&state, data, data_len);
+    if (data_len > 0 && data != nullptr) {
+        crypto_generichash_blake2b_update(&state, data, data_len);
+    }
     crypto_generichash_blake2b_final(&state, hash, CRYPTO_NOISE_BLAKE2B_HASH_SIZE);
 }
 
@@ -192,7 +198,11 @@ int noise_handshake_init(Noise_Handshake *noise_handshake, const uint8_t self_id
 {
     crypto_memzero(noise_handshake, sizeof(Noise_Handshake));
 
-    if (self_id_public_key == nullptr) {
+    if (self_id_public_key == nullptr || (prologue == nullptr && prologue_length > 0)) {
+        return -1;
+    }
+
+    if (initiator && peer_id_public_key == nullptr) {
         return -1;
     }
 
@@ -213,17 +223,250 @@ int noise_handshake_init(Noise_Handshake *noise_handshake, const uint8_t self_id
 
     /* Pre-message <- s: the responder's static key. */
     if (initiator) {
-        if (peer_id_public_key != nullptr) {
-            memcpy(noise_handshake->remote_static, peer_id_public_key, CRYPTO_PUBLIC_KEY_SIZE);
-
-            noise_mix_hash(noise_handshake->hash, peer_id_public_key, CRYPTO_PUBLIC_KEY_SIZE);
-        } else {
-            return -1;
-        }
+        memcpy(noise_handshake->remote_static, peer_id_public_key, CRYPTO_PUBLIC_KEY_SIZE);
+        noise_mix_hash(noise_handshake->hash, peer_id_public_key, CRYPTO_PUBLIC_KEY_SIZE);
+        noise_handshake->state = NOISE_HANDSHAKE_STATE_INITIATOR_READY;
     } else {
         noise_mix_hash(noise_handshake->hash, self_id_public_key, CRYPTO_PUBLIC_KEY_SIZE);
+        noise_handshake->state = NOISE_HANDSHAKE_STATE_RESPONDER_READY;
         // TODO(goldroom): precompute DH(s, rs) here? cf. WireGuard wg_noise_handshake_init()
     }
 
     return 0;
+}
+
+int noise_ik_write_initiator(Noise_Handshake *noise_handshake,
+                             const uint8_t self_static_public[CRYPTO_PUBLIC_KEY_SIZE],
+                             const uint8_t self_static_secret[CRYPTO_SECRET_KEY_SIZE],
+                             const uint8_t ephemeral_secret[CRYPTO_SECRET_KEY_SIZE],
+                             const uint8_t *payload, size_t payload_length,
+                             uint8_t *out_msg)
+{
+    if (!noise_handshake->initiator || noise_handshake->state != NOISE_HANDSHAKE_STATE_INITIATOR_READY
+            || payload_length == 0 || payload_length >= (size_t)(INT32_MAX - CRYPTO_MAC_SIZE)) {
+        return -1;
+    }
+
+    memcpy(noise_handshake->ephemeral_private, ephemeral_secret, CRYPTO_SECRET_KEY_SIZE);
+    memset(noise_handshake->ephemeral_public, 0, CRYPTO_PUBLIC_KEY_SIZE);
+    crypto_derive_public_key(noise_handshake->ephemeral_public, noise_handshake->ephemeral_private);
+
+    /* e */
+    memcpy(out_msg, noise_handshake->ephemeral_public, CRYPTO_PUBLIC_KEY_SIZE);
+    noise_mix_hash(noise_handshake->hash, noise_handshake->ephemeral_public, CRYPTO_PUBLIC_KEY_SIZE);
+
+    /* es */
+    uint8_t temp_key[CRYPTO_SHARED_KEY_SIZE];
+
+    if (noise_mix_key(noise_handshake->chaining_key, temp_key,
+                      noise_handshake->ephemeral_private, noise_handshake->remote_static) != 0) {
+        crypto_memzero(temp_key, sizeof(temp_key));
+        crypto_memzero(noise_handshake->ephemeral_private, CRYPTO_SECRET_KEY_SIZE);
+        noise_handshake->state = NOISE_HANDSHAKE_STATE_NONE;
+        return -1;
+    }
+
+    /* s */
+    if (noise_encrypt_and_hash(out_msg + CRYPTO_PUBLIC_KEY_SIZE, self_static_public,
+                               CRYPTO_PUBLIC_KEY_SIZE, temp_key, noise_handshake->hash) != 0) {
+        crypto_memzero(temp_key, sizeof(temp_key));
+        crypto_memzero(noise_handshake->ephemeral_private, CRYPTO_SECRET_KEY_SIZE);
+        noise_handshake->state = NOISE_HANDSHAKE_STATE_NONE;
+        return -1;
+    }
+
+    /* ss */
+    if (noise_mix_key(noise_handshake->chaining_key, temp_key,
+                      self_static_secret, noise_handshake->remote_static) != 0) {
+        crypto_memzero(temp_key, sizeof(temp_key));
+        crypto_memzero(noise_handshake->ephemeral_private, CRYPTO_SECRET_KEY_SIZE);
+        noise_handshake->state = NOISE_HANDSHAKE_STATE_NONE;
+        return -1;
+    }
+
+    /* payload */
+    if (noise_encrypt_and_hash(out_msg + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_MAC_SIZE,
+                               payload, payload_length, temp_key, noise_handshake->hash) != 0) {
+        crypto_memzero(temp_key, sizeof(temp_key));
+        crypto_memzero(noise_handshake->ephemeral_private, CRYPTO_SECRET_KEY_SIZE);
+        noise_handshake->state = NOISE_HANDSHAKE_STATE_NONE;
+        return -1;
+    }
+
+    crypto_memzero(temp_key, sizeof(temp_key));
+    noise_handshake->state = NOISE_HANDSHAKE_STATE_INITIATOR_SENT;
+    return 0;
+}
+
+int noise_ik_read_initiator(Noise_Handshake *noise_handshake,
+                            const uint8_t self_static_secret[CRYPTO_SECRET_KEY_SIZE],
+                            const uint8_t *msg, size_t msg_length,
+                            uint8_t *out_payload, size_t payload_length)
+{
+    if (noise_handshake->initiator || noise_handshake->state != NOISE_HANDSHAKE_STATE_RESPONDER_READY
+            || payload_length == 0 || payload_length >= (size_t)(INT32_MAX - CRYPTO_MAC_SIZE)
+            || msg_length != payload_length + NOISE_IK_INITIATOR_OVERHEAD) {
+        return -1;
+    }
+
+    /* e */
+    memcpy(noise_handshake->remote_ephemeral, msg, CRYPTO_PUBLIC_KEY_SIZE);
+    noise_mix_hash(noise_handshake->hash, noise_handshake->remote_ephemeral, CRYPTO_PUBLIC_KEY_SIZE);
+
+    /* es */
+    uint8_t temp_key[CRYPTO_SHARED_KEY_SIZE];
+
+    if (noise_mix_key(noise_handshake->chaining_key, temp_key,
+                      self_static_secret, noise_handshake->remote_ephemeral) != 0) {
+        crypto_memzero(temp_key, sizeof(temp_key));
+        noise_handshake->state = NOISE_HANDSHAKE_STATE_NONE;
+        return -1;
+    }
+
+    /* s */
+    if (noise_decrypt_and_hash(noise_handshake->remote_static, msg + CRYPTO_PUBLIC_KEY_SIZE,
+                               CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_MAC_SIZE, temp_key,
+                               noise_handshake->hash) != CRYPTO_PUBLIC_KEY_SIZE) {
+        crypto_memzero(temp_key, sizeof(temp_key));
+        noise_handshake->state = NOISE_HANDSHAKE_STATE_NONE;
+        return -1;
+    }
+
+    /* ss */
+    if (noise_mix_key(noise_handshake->chaining_key, temp_key,
+                      self_static_secret, noise_handshake->remote_static) != 0) {
+        crypto_memzero(temp_key, sizeof(temp_key));
+        noise_handshake->state = NOISE_HANDSHAKE_STATE_NONE;
+        return -1;
+    }
+
+    /* payload */
+    if (noise_decrypt_and_hash(out_payload,
+                               msg + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_MAC_SIZE,
+                               payload_length + CRYPTO_MAC_SIZE, temp_key,
+                               noise_handshake->hash) != (int)payload_length) {
+        crypto_memzero(temp_key, sizeof(temp_key));
+        noise_handshake->state = NOISE_HANDSHAKE_STATE_NONE;
+        return -1;
+    }
+
+    crypto_memzero(temp_key, sizeof(temp_key));
+    noise_handshake->state = NOISE_HANDSHAKE_STATE_RESPONDER_RECEIVED;
+    return 0;
+}
+
+int noise_ik_write_responder(Noise_Handshake *noise_handshake,
+                             const uint8_t ephemeral_secret[CRYPTO_SECRET_KEY_SIZE],
+                             const uint8_t *payload, size_t payload_length,
+                             uint8_t *out_msg)
+{
+    if (noise_handshake->initiator || noise_handshake->state != NOISE_HANDSHAKE_STATE_RESPONDER_RECEIVED
+            || payload_length == 0 || payload_length >= (size_t)(INT32_MAX - CRYPTO_MAC_SIZE)) {
+        return -1;
+    }
+
+    memcpy(noise_handshake->ephemeral_private, ephemeral_secret, CRYPTO_SECRET_KEY_SIZE);
+    memset(noise_handshake->ephemeral_public, 0, CRYPTO_PUBLIC_KEY_SIZE);
+    crypto_derive_public_key(noise_handshake->ephemeral_public, noise_handshake->ephemeral_private);
+
+    /* e */
+    memcpy(out_msg, noise_handshake->ephemeral_public, CRYPTO_PUBLIC_KEY_SIZE);
+    noise_mix_hash(noise_handshake->hash, noise_handshake->ephemeral_public, CRYPTO_PUBLIC_KEY_SIZE);
+
+    /* ee */
+    uint8_t temp_key[CRYPTO_SHARED_KEY_SIZE];
+
+    if (noise_mix_key(noise_handshake->chaining_key, temp_key,
+                      noise_handshake->ephemeral_private, noise_handshake->remote_ephemeral) != 0) {
+        crypto_memzero(temp_key, sizeof(temp_key));
+        crypto_memzero(noise_handshake->ephemeral_private, CRYPTO_SECRET_KEY_SIZE);
+        noise_handshake->state = NOISE_HANDSHAKE_STATE_NONE;
+        return -1;
+    }
+
+    /* se */
+    if (noise_mix_key(noise_handshake->chaining_key, temp_key,
+                      noise_handshake->ephemeral_private, noise_handshake->remote_static) != 0) {
+        crypto_memzero(temp_key, sizeof(temp_key));
+        crypto_memzero(noise_handshake->ephemeral_private, CRYPTO_SECRET_KEY_SIZE);
+        noise_handshake->state = NOISE_HANDSHAKE_STATE_NONE;
+        return -1;
+    }
+
+    /* payload */
+    if (noise_encrypt_and_hash(out_msg + CRYPTO_PUBLIC_KEY_SIZE,
+                               payload, payload_length, temp_key, noise_handshake->hash) != 0) {
+        crypto_memzero(temp_key, sizeof(temp_key));
+        crypto_memzero(noise_handshake->ephemeral_private, CRYPTO_SECRET_KEY_SIZE);
+        noise_handshake->state = NOISE_HANDSHAKE_STATE_NONE;
+        return -1;
+    }
+
+    crypto_memzero(temp_key, sizeof(temp_key));
+    noise_handshake->state = NOISE_HANDSHAKE_STATE_COMPLETE;
+    return 0;
+}
+
+int noise_ik_read_responder(Noise_Handshake *noise_handshake,
+                            const uint8_t self_static_secret[CRYPTO_SECRET_KEY_SIZE],
+                            const uint8_t *msg, size_t msg_length,
+                            uint8_t *out_payload, size_t payload_length)
+{
+    if (!noise_handshake->initiator || noise_handshake->state != NOISE_HANDSHAKE_STATE_INITIATOR_SENT
+            || payload_length == 0 || payload_length >= (size_t)(INT32_MAX - CRYPTO_MAC_SIZE)
+            || msg_length != payload_length + NOISE_IK_RESPONDER_OVERHEAD) {
+        return -1;
+    }
+
+    /* e */
+    memcpy(noise_handshake->remote_ephemeral, msg, CRYPTO_PUBLIC_KEY_SIZE);
+    noise_mix_hash(noise_handshake->hash, noise_handshake->remote_ephemeral, CRYPTO_PUBLIC_KEY_SIZE);
+
+    /* ee */
+    uint8_t temp_key[CRYPTO_SHARED_KEY_SIZE];
+
+    if (noise_mix_key(noise_handshake->chaining_key, temp_key,
+                      noise_handshake->ephemeral_private, noise_handshake->remote_ephemeral) != 0) {
+        crypto_memzero(temp_key, sizeof(temp_key));
+        noise_handshake->state = NOISE_HANDSHAKE_STATE_NONE;
+        return -1;
+    }
+
+    /* se */
+    if (noise_mix_key(noise_handshake->chaining_key, temp_key,
+                      self_static_secret, noise_handshake->remote_ephemeral) != 0) {
+        crypto_memzero(temp_key, sizeof(temp_key));
+        noise_handshake->state = NOISE_HANDSHAKE_STATE_NONE;
+        return -1;
+    }
+
+    /* payload */
+    if (noise_decrypt_and_hash(out_payload, msg + CRYPTO_PUBLIC_KEY_SIZE,
+                               payload_length + CRYPTO_MAC_SIZE, temp_key,
+                               noise_handshake->hash) != (int)payload_length) {
+        crypto_memzero(temp_key, sizeof(temp_key));
+        noise_handshake->state = NOISE_HANDSHAKE_STATE_NONE;
+        return -1;
+    }
+
+    crypto_memzero(temp_key, sizeof(temp_key));
+    noise_handshake->state = NOISE_HANDSHAKE_STATE_COMPLETE;
+    return 0;
+}
+
+bool noise_split(const Noise_Handshake *noise_handshake,
+                 uint8_t send_key[CRYPTO_SYMMETRIC_KEY_SIZE],
+                 uint8_t recv_key[CRYPTO_SYMMETRIC_KEY_SIZE])
+{
+    if (noise_handshake->state != NOISE_HANDSHAKE_STATE_COMPLETE) {
+        return false;
+    }
+
+    if (noise_handshake->initiator) {
+        return noise_hkdf(send_key, CRYPTO_SYMMETRIC_KEY_SIZE, recv_key, CRYPTO_SYMMETRIC_KEY_SIZE,
+                          nullptr, 0, noise_handshake->chaining_key);
+    }
+
+    return noise_hkdf(recv_key, CRYPTO_SYMMETRIC_KEY_SIZE, send_key, CRYPTO_SYMMETRIC_KEY_SIZE,
+                      nullptr, 0, noise_handshake->chaining_key);
 }

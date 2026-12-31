@@ -16,7 +16,7 @@ const Ev_Funcs FakeEvent::kFuncs = {
         int32_t timeout_ms) {
         return static_cast<FakeEvent *>(self)->wait(ready, ready_events, max_ready);
     },
-    [](void *self) {},
+    [](void *self) { },
 };
 
 Ev *FakeEvent::create(FakeNetworkStack &net, const Memory *mem)
@@ -91,18 +91,24 @@ int32_t FakeEvent::wait(Ev_Watch **ready, Ev_Events *ready_events, uint32_t max_
             ? static_cast<const FakeTcpSocket *>(sock)
             : nullptr;
 
-        if (sock == nullptr
-            || (tcp_sock != nullptr
-                && (tcp_sock->state() == FakeTcpSocket::CLOSED
-                    || tcp_sock->state() == FakeTcpSocket::CLOSE_WAIT))) {
-            // Like epoll's EPOLLRDHUP: a peer that hung up is an error.
+        if (sock == nullptr) {
             events |= EV_ERROR;
         } else {
-            if ((w.events & EV_READ) != 0 && sock->is_readable()) {
+            const bool tcp_closed = tcp_sock != nullptr
+                && (tcp_sock->state() == FakeTcpSocket::CLOSED
+                    || tcp_sock->state() == FakeTcpSocket::CLOSE_WAIT);
+
+            if (tcp_closed) {
+                // Like epoll's EPOLLRDHUP: a peer that hung up is an error.
+                events |= EV_ERROR;
+            }
+
+            if ((w.events & EV_READ) != 0
+                && (tcp_closed ? sock->recv_buffer_size() > 0 : sock->is_readable())) {
                 events |= EV_READ;
             }
 
-            if ((w.events & EV_WRITE) != 0 && sock->is_writable()) {
+            if (!tcp_closed && (w.events & EV_WRITE) != 0 && sock->is_writable()) {
                 events |= EV_WRITE;
             }
         }

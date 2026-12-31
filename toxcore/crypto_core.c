@@ -415,7 +415,8 @@ int32_t encrypt_data_symmetric_aead(const uint8_t shared_key[CRYPTO_SHARED_KEY_S
                                     const uint8_t *ad, size_t ad_length)
 {
     if (plain_length == 0 || plain_length >= INT32_MAX - CRYPTO_MAC_SIZE
-            || shared_key == nullptr || nonce == nullptr || plain == nullptr || encrypted == nullptr) {
+            || shared_key == nullptr || nonce == nullptr || plain == nullptr || encrypted == nullptr
+            || (ad == nullptr && ad_length > 0)) {
         return -1;
     }
 
@@ -437,7 +438,8 @@ int32_t decrypt_data_symmetric_aead(const uint8_t shared_key[CRYPTO_SHARED_KEY_S
                                     const uint8_t *ad, size_t ad_length)
 {
     if (encrypted_length <= CRYPTO_MAC_SIZE || encrypted_length >= INT32_MAX
-            || shared_key == nullptr || nonce == nullptr || encrypted == nullptr || plain == nullptr) {
+            || shared_key == nullptr || nonce == nullptr || encrypted == nullptr || plain == nullptr
+            || (ad == nullptr && ad_length > 0)) {
         return -1;
     }
 
@@ -458,7 +460,8 @@ int32_t encrypt_data_symmetric_xaead(const uint8_t shared_key[CRYPTO_SHARED_KEY_
                                      const uint8_t *ad, size_t ad_length)
 {
     if (plain_length == 0 || plain_length >= INT32_MAX - CRYPTO_MAC_SIZE
-            || shared_key == nullptr || nonce == nullptr || plain == nullptr || encrypted == nullptr) {
+            || shared_key == nullptr || nonce == nullptr || plain == nullptr || encrypted == nullptr
+            || (ad == nullptr && ad_length > 0)) {
         return -1;
     }
 
@@ -480,7 +483,8 @@ int32_t decrypt_data_symmetric_xaead(const uint8_t shared_key[CRYPTO_SHARED_KEY_
                                      const uint8_t *ad, size_t ad_length)
 {
     if (encrypted_length <= CRYPTO_MAC_SIZE || encrypted_length >= INT32_MAX
-            || shared_key == nullptr || nonce == nullptr || encrypted == nullptr || plain == nullptr) {
+            || shared_key == nullptr || nonce == nullptr || encrypted == nullptr || plain == nullptr
+            || (ad == nullptr && ad_length > 0)) {
         return -1;
     }
 

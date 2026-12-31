@@ -9,10 +9,13 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <random>
 #include <vector>
 
 #include "../testing/support/public/simulated_environment.hh"
+#include "../testing/support/public/simulation.hh"
+#include "../testing/support/public/tox_network.hh"
 #include "DHT_test_util.hh"
 #include "attributes.h"
 #include "crypto_core.h"
@@ -73,8 +76,13 @@ public:
     {
         return nc_get_self_public_key(net_crypto_.get());
     }
+    const std::uint8_t *_Nonnull real_secret_key() const
+    {
+        return nc_get_self_secret_key(net_crypto_.get());
+    }
     int dht_computation_count() const { return dht_wrapper_.dht_computation_count(); }
     const Memory *_Nonnull get_memory() const { return &dht_wrapper_.node().c_memory; }
+    const Random *_Nonnull get_random() const { return &dht_wrapper_.node().c_random; }
 
     IP_Port get_ip_port() const { return dht_wrapper_.get_ip_port(); }
 
@@ -130,9 +138,13 @@ public:
     }
 
     const Messages &received(int conn_id) const { return connections_.at(conn_id).received_data; }
+    const Messages &received_lossy(int conn_id) const
+    {
+        return connections_.at(conn_id).received_lossy_data;
+    }
 
     // Helper to get the ID assigned to a peer by Public Key (for the acceptor side)
-    int get_connection_id_by_pk(const std::uint8_t *pk) { return last_accepted_id_; }
+    int get_connection_id_by_pk(const std::uint8_t * /*pk*/) { return last_accepted_id_; }
 
     bool is_noise_enabled(int conn_id) const
     {
@@ -147,6 +159,7 @@ private:
     struct ConnectionState {
         bool connected = false;
         Messages received_data;
+        Messages received_lossy_data;
     };
 
     // We map connection IDs to state. connection IDs are small ints.
@@ -165,6 +178,8 @@ private:
             net_crypto_.get(), id, &TestNode::static_connection_status_cb, this, id);
         connection_data_handler(
             net_crypto_.get(), id, &TestNode::static_connection_data_cb, this, id);
+        connection_lossy_data_handler(
+            net_crypto_.get(), id, &TestNode::static_connection_lossy_data_cb, this, id);
     }
 
     // -- Static Callbacks --
@@ -181,7 +196,7 @@ private:
     }
 
     static int static_connection_status_cb(
-        void *_Nonnull object, int id, bool status, void *_Nullable userdata)
+        void *_Nonnull object, int id, bool status, void *_Nullable /*userdata*/)
     {
         auto *self = static_cast<TestNode *>(object);
         if (id < static_cast<int>(self->connections_.size())) {
@@ -191,11 +206,21 @@ private:
     }
 
     static int static_connection_data_cb(void *_Nonnull object, int id,
-        const std::uint8_t *_Nonnull data, std::uint16_t length, void *_Nullable userdata)
+        const std::uint8_t *_Nonnull data, std::uint16_t length, void *_Nullable /*userdata*/)
     {
         auto *self = static_cast<TestNode *>(object);
         if (id < static_cast<int>(self->connections_.size())) {
             self->connections_[id].received_data.emplace_back(data, data + length);
+        }
+        return 0;
+    }
+
+    static int static_connection_lossy_data_cb(void *_Nonnull object, int id,
+        const std::uint8_t *_Nonnull data, std::uint16_t length, void *_Nullable /*userdata*/)
+    {
+        auto *self = static_cast<TestNode *>(object);
+        if (id < static_cast<int>(self->connections_.size())) {
+            self->connections_[id].received_lossy_data.emplace_back(data, data + length);
         }
         return 0;
     }
@@ -1831,9 +1856,9 @@ INSTANTIATE_TEST_SUITE_P(AllCompatiblePairs, NetCryptoReconnectTest,
         ModePair{CRYPTO_HANDSHAKE_MODE_NOISE_BOTH, CRYPTO_HANDSHAKE_MODE_NOISE_ONLY},
         // Both BOTH
         ModePair{CRYPTO_HANDSHAKE_MODE_NOISE_BOTH, CRYPTO_HANDSHAKE_MODE_NOISE_BOTH},
+        // BOTH initiating one-way to legacy-only (falls back after half the retry budget)
+        ModePair{CRYPTO_HANDSHAKE_MODE_NOISE_BOTH, CRYPTO_HANDSHAKE_MODE_LEGACY_ONLY},
         // Legacy-only initiating to BOTH (BOTH accepts legacy)
-        // Note: BOTH initiating to legacy-only requires both sides to initiate
-        // for the fallback to trigger; see NoiseToLegacyFallback for that case.
         ModePair{CRYPTO_HANDSHAKE_MODE_LEGACY_ONLY, CRYPTO_HANDSHAKE_MODE_NOISE_BOTH},
         // Both legacy-only
         ModePair{CRYPTO_HANDSHAKE_MODE_LEGACY_ONLY, CRYPTO_HANDSHAKE_MODE_LEGACY_ONLY}),
@@ -2333,5 +2358,833 @@ TEST_P(NetCryptoRestartTest, NoticesNewDhtKey)
 }
 
 INSTANTIATE_TEST_SUITE_P(HigherKey, NetCryptoRestartTest, ::testing::Bool());
+
+// --- Additional Noise IK Security & Protocol Regression Tests ---
+
+constexpr std::uint8_t kNoiseVersion = 0x01;
+constexpr std::size_t kNoisePrologueLen = 1 + kCookieLength;
+constexpr std::size_t kNoiseInitiatorLen = 1 + kNoisePrologueLen + CRYPTO_PUBLIC_KEY_SIZE
+    + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_MAC_SIZE + kCookieLength + CRYPTO_MAC_SIZE;
+constexpr std::size_t kNoiseResponderLen
+    = 1 + 1 + CRYPTO_PUBLIC_KEY_SIZE + kCookieLength + CRYPTO_MAC_SIZE;
+
+// Request a cookie from `victim` (using `requester_dht_pk`/`requester_dht_sk` and
+// `requester_addr`) for `claimed_id_pk`.
+std::vector<std::uint8_t> request_cookie_from(SimulatedEnvironment &env, NetCryptoNode &victim,
+    const IP_Port &requester_addr, const std::uint8_t requester_dht_pk[CRYPTO_PUBLIC_KEY_SIZE],
+    const std::uint8_t requester_dht_sk[CRYPTO_SECRET_KEY_SIZE],
+    const std::uint8_t claimed_id_pk[CRYPTO_PUBLIC_KEY_SIZE], std::uint64_t req_num)
+{
+    struct CaptureState {
+        bool active = true;
+        IP_Port victim_addr{};
+        IP_Port requester_addr{};
+        std::uint64_t req_num = 0;
+        std::uint8_t shared_key[CRYPTO_SHARED_KEY_SIZE] = {};
+        const Memory *mem = nullptr;
+        std::vector<std::uint8_t> cookie;
+    };
+
+    auto state = std::make_shared<CaptureState>();
+    state->victim_addr = victim.get_ip_port();
+    state->requester_addr = requester_addr;
+    state->req_num = req_num;
+    state->mem = victim.get_memory();
+    EXPECT_EQ(encrypt_precompute(victim.dht_public_key(), requester_dht_sk, state->shared_key), 0);
+
+    env.simulation().net().add_filter([state](Packet &p) {
+        if (state->active && state->cookie.empty() && ipport_equal(&p.from, &state->victim_addr)
+            && ipport_equal(&p.to, &state->requester_addr)
+            && p.data.size() == COOKIE_RESPONSE_LENGTH && p.data[0] == NET_PACKET_COOKIE_RESPONSE) {
+            const std::vector<std::uint8_t> plain = open(
+                state->mem, state->shared_key, p.data, 1, COOKIE_LENGTH + sizeof(std::uint64_t));
+            std::uint64_t got_num = 0;
+            std::memcpy(&got_num, plain.data() + COOKIE_LENGTH, sizeof(got_num));
+            if (got_num == state->req_num) {
+                state->cookie.assign(plain.begin(), plain.begin() + COOKIE_LENGTH);
+            }
+            return false;
+        }
+        return true;
+    });
+
+    std::vector<std::uint8_t> req_plain(COOKIE_REQUEST_PLAIN_LENGTH, 0);
+    std::memcpy(req_plain.data(), claimed_id_pk, CRYPTO_PUBLIC_KEY_SIZE);
+    std::memcpy(req_plain.data() + CRYPTO_PUBLIC_KEY_SIZE * 2, &req_num, sizeof(req_num));
+
+    std::vector<std::uint8_t> head = {NET_PACKET_COOKIE_REQUEST};
+    head.insert(head.end(), requester_dht_pk, requester_dht_pk + CRYPTO_PUBLIC_KEY_SIZE);
+
+    Packet req{};
+    req.from = requester_addr;
+    req.to = state->victim_addr;
+    req.data = seal(state->mem, state->shared_key, head, req_plain);
+    env.simulation().net().send_packet(req);
+
+    for (int i = 0; i < 20 && state->cookie.empty(); ++i) {
+        victim.poll();
+        env.advance_time(10);
+    }
+    state->active = false;
+    return state->cookie;
+}
+
+// Craft a 162-byte Noise responder packet exploiting an all-zero initiator
+// ephemeral secret ([clamp(0)]*G), using zero secret keys of Bob.
+std::vector<std::uint8_t> craft_forged_zero_ephemeral_responder(const Random *rng,
+    const std::uint8_t alice_id_pk[CRYPTO_PUBLIC_KEY_SIZE],
+    const std::uint8_t bob_id_pk[CRYPTO_PUBLIC_KEY_SIZE],
+    const std::uint8_t alice_cookie[COOKIE_LENGTH],
+    std::uint8_t out_mallory_send_key[CRYPTO_SYMMETRIC_KEY_SIZE],
+    std::uint8_t out_mallory_recv_key[CRYPTO_SYMMETRIC_KEY_SIZE])
+{
+    Noise_Handshake nh = {};
+    EXPECT_EQ(noise_handshake_init(&nh, alice_id_pk, bob_id_pk, true, nullptr, 0), 0);
+
+    std::uint8_t e_m_pk[CRYPTO_PUBLIC_KEY_SIZE];
+    std::uint8_t e_m_sk[CRYPTO_SECRET_KEY_SIZE];
+    crypto_new_keypair(rng, e_m_pk, e_m_sk);
+
+    const std::uint8_t zero_sk[CRYPTO_SECRET_KEY_SIZE] = {};
+    std::uint8_t zero_pk[CRYPTO_PUBLIC_KEY_SIZE] = {};
+    crypto_derive_public_key(zero_pk, zero_sk);
+
+    std::vector<std::uint8_t> pkt(kNoiseResponderLen, 0);
+    pkt[0] = NET_PACKET_CRYPTO_NOISE_HS;
+    pkt[1] = kNoiseVersion;
+    std::memcpy(pkt.data() + 2, e_m_pk, CRYPTO_PUBLIC_KEY_SIZE);
+
+    noise_mix_hash(nh.hash, e_m_pk, CRYPTO_PUBLIC_KEY_SIZE);
+
+    std::uint8_t temp_key[CRYPTO_SHARED_KEY_SIZE];
+    EXPECT_EQ(noise_mix_key(nh.chaining_key, temp_key, e_m_sk, zero_pk), 0);
+    EXPECT_EQ(noise_mix_key(nh.chaining_key, temp_key, e_m_sk, alice_id_pk), 0);
+    EXPECT_EQ(noise_encrypt_and_hash(pkt.data() + 2 + CRYPTO_PUBLIC_KEY_SIZE, alice_cookie,
+                  COOKIE_LENGTH, temp_key, nh.hash),
+        0);
+
+    EXPECT_TRUE(noise_hkdf(out_mallory_recv_key, CRYPTO_SYMMETRIC_KEY_SIZE, out_mallory_send_key,
+        CRYPTO_SYMMETRIC_KEY_SIZE, nullptr, 0, nh.chaining_key));
+    return pkt;
+}
+
+// Build an encrypted Noise transport packet (NET_PACKET_CRYPTO_DATA).
+std::vector<std::uint8_t> build_noise_transport_packet(
+    const std::uint8_t send_key[CRYPTO_SYMMETRIC_KEY_SIZE],
+    std::uint8_t send_nonce[CRYPTO_NONCE_SIZE], std::uint32_t buffer_start, std::uint32_t num,
+    const std::vector<std::uint8_t> &payload)
+{
+    std::vector<std::uint8_t> plain(sizeof(std::uint32_t) * 2 + payload.size());
+    const std::uint32_t bs_net = net_htonl(buffer_start);
+    const std::uint32_t num_net = net_htonl(num);
+    std::memcpy(plain.data(), &bs_net, sizeof(bs_net));
+    std::memcpy(plain.data() + sizeof(std::uint32_t), &num_net, sizeof(num_net));
+    std::memcpy(plain.data() + sizeof(std::uint32_t) * 2, payload.data(), payload.size());
+
+    std::vector<std::uint8_t> pkt(1 + sizeof(std::uint16_t) + plain.size() + CRYPTO_MAC_SIZE);
+    pkt[0] = NET_PACKET_CRYPTO_DATA;
+    std::memcpy(pkt.data() + 1, send_nonce + (CRYPTO_NONCE_SIZE - sizeof(std::uint16_t)),
+        sizeof(std::uint16_t));
+
+    const int enc_len = encrypt_data_symmetric_xaead(send_key, send_nonce, plain.data(),
+        plain.size(), pkt.data() + 1 + sizeof(std::uint16_t), nullptr, 0);
+    EXPECT_EQ(enc_len, static_cast<int>(plain.size() + CRYPTO_MAC_SIZE));
+
+    increment_nonce(send_nonce);
+    return pkt;
+}
+
+// Craft a 322-byte Noise initiator packet (-> e, es, s, ss) using the Noise IK API.
+std::vector<std::uint8_t> craft_noise_initiator_packet(const Random *rng,
+    const std::uint8_t sender_id_pk[CRYPTO_PUBLIC_KEY_SIZE],
+    const std::uint8_t sender_id_sk[CRYPTO_SECRET_KEY_SIZE],
+    const std::uint8_t recipient_id_pk[CRYPTO_PUBLIC_KEY_SIZE],
+    const std::uint8_t responder_cookie[COOKIE_LENGTH],
+    const std::uint8_t payload_cookie[COOKIE_LENGTH])
+{
+    std::vector<std::uint8_t> pkt(kNoiseInitiatorLen, 0);
+    pkt[0] = NET_PACKET_CRYPTO_NOISE_HS;
+    pkt[1] = kNoiseVersion;
+    std::memcpy(pkt.data() + 2, responder_cookie, COOKIE_LENGTH);
+
+    Noise_Handshake nh = {};
+    EXPECT_EQ(noise_handshake_init(
+                  &nh, sender_id_pk, recipient_id_pk, true, pkt.data() + 1, kNoisePrologueLen),
+        0);
+
+    std::uint8_t e_sk[CRYPTO_SECRET_KEY_SIZE];
+    random_bytes(rng, e_sk, sizeof(e_sk));
+    EXPECT_EQ(noise_ik_write_initiator(&nh, sender_id_pk, sender_id_sk, e_sk, payload_cookie,
+                  COOKIE_LENGTH, pkt.data() + 1 + kNoisePrologueLen),
+        0);
+    return pkt;
+}
+
+// High-level peer impersonation regression test (Noise IK):
+// While Alice is in CRYPTO_CONN_COOKIE_REQUESTING (before Msg 1 has been sent and
+// while her ephemeral_private is all zeros), an attacker without Bob's static secret
+// key must NOT be able to forge a 162-byte Noise responder packet — neither from a
+// new port (to hijack Bob's DHT key) nor from Bob's known address (to impersonate
+// offline Bob and inject encrypted transport data).
+TEST_F(NetCryptoTest, ForgedNoiseResponderBeforeInitiatorSentIsRejected)
+{
+    NetCryptoNode alice(env, 33445, CRYPTO_HANDSHAKE_MODE_NOISE_ONLY);
+    NetCryptoNode bob(env, 33446, CRYPTO_HANDSHAKE_MODE_NOISE_ONLY);
+    NetCryptoNode mallory(env, 33447, CRYPTO_HANDSHAKE_MODE_NOISE_ONLY);
+
+    const IP_Port alice_addr = alice.get_ip_port();
+    const IP_Port bob_addr = bob.get_ip_port();
+    const IP_Port mallory_addr = mallory.get_ip_port();
+
+    // Bob is completely offline; nothing sent to Bob ever reaches him.
+    env.simulation().net().add_filter(
+        [bob_addr](Packet &p) { return !ipport_equal(&p.to, &bob_addr); });
+
+    const int alice_conn_id = alice.connect_to(bob);
+    ASSERT_NE(alice_conn_id, -1);
+
+    bool dht_pk_changed = false;
+    ASSERT_EQ(nc_dht_pk_callback(
+                  alice.get_net_crypto(), alice_conn_id,
+                  [](void *_Nonnull obj, std::int32_t, const std::uint8_t *_Nonnull,
+                      void *_Nullable) { *static_cast<bool *>(obj) = true; },
+                  &dht_pk_changed, 0),
+        0);
+
+    // Let Alice send COOKIE_REQUEST while staying in CRYPTO_CONN_COOKIE_REQUESTING.
+    for (int i = 0; i < 5; ++i) {
+        alice.poll();
+        env.advance_time(10);
+    }
+
+    // Vector 1: Mallory gets an Alice-signed cookie for (bob_id_pk, mallory_dht_pk)
+    // and sends a forged 162-byte responder packet from Bob's IP on a different port
+    // (targeting handle_noise_reply_from_new_port -> dht_pk_callback hijack).
+    const std::vector<std::uint8_t> hijack_cookie = request_cookie_from(env, alice, mallory_addr,
+        mallory.dht_public_key(), mallory.dht_secret_key(), bob.real_public_key(), 0x1337ULL);
+    ASSERT_EQ(hijack_cookie.size(), static_cast<std::size_t>(COOKIE_LENGTH));
+
+    std::uint8_t dummy_send_key[CRYPTO_SYMMETRIC_KEY_SIZE];
+    std::uint8_t dummy_recv_key[CRYPTO_SYMMETRIC_KEY_SIZE];
+    Packet spoofed_new_port{};
+    spoofed_new_port.from = bob_addr;
+    spoofed_new_port.from.port = net_htons(net_ntohs(bob_addr.port) + 77);
+    spoofed_new_port.to = alice_addr;
+    spoofed_new_port.data
+        = craft_forged_zero_ephemeral_responder(mallory.get_random(), alice.real_public_key(),
+            bob.real_public_key(), hijack_cookie.data(), dummy_send_key, dummy_recv_key);
+    env.simulation().net().send_packet(spoofed_new_port);
+
+    for (int i = 0; i < 10; ++i) {
+        alice.poll();
+        env.advance_time(10);
+    }
+    EXPECT_FALSE(dht_pk_changed)
+        << "Forged responder packet during COOKIE_REQUESTING hijacked Bob's DHT key";
+    EXPECT_FALSE(alice.is_connected(alice_conn_id));
+
+    // Vector 2: Even with a cookie matching Bob's DHT key (e.g., if Mallory already
+    // became the target DHT key) sent from Bob's exact known address, Alice MUST
+    // reject the forged responder packet and subsequent encrypted transport data.
+    const std::vector<std::uint8_t> bob_dht_cookie = request_cookie_from(env, alice, mallory_addr,
+        bob.dht_public_key(), bob.dht_secret_key(), bob.real_public_key(), 0x1338ULL);
+    ASSERT_EQ(bob_dht_cookie.size(), static_cast<std::size_t>(COOKIE_LENGTH));
+
+    std::uint8_t mallory_send_key[CRYPTO_SYMMETRIC_KEY_SIZE];
+    std::uint8_t mallory_recv_key[CRYPTO_SYMMETRIC_KEY_SIZE];
+    Packet forged_same_port{};
+    forged_same_port.from = bob_addr;
+    forged_same_port.to = alice_addr;
+    forged_same_port.data
+        = craft_forged_zero_ephemeral_responder(mallory.get_random(), alice.real_public_key(),
+            bob.real_public_key(), bob_dht_cookie.data(), mallory_send_key, mallory_recv_key);
+    env.simulation().net().send_packet(forged_same_port);
+
+    for (int i = 0; i < 5; ++i) {
+        alice.poll();
+        env.advance_time(10);
+    }
+
+    std::uint8_t mallory_nonce[CRYPTO_NONCE_SIZE] = {};
+    Packet forged_data{};
+    forged_data.from = bob_addr;
+    forged_data.to = alice_addr;
+    forged_data.data = build_noise_transport_packet(
+        mallory_send_key, mallory_nonce, 0, 0, {160, 'F', 'o', 'r', 'g', 'e', 'd'});
+    env.simulation().net().send_packet(forged_data);
+
+    for (int i = 0; i < 10; ++i) {
+        alice.poll();
+        env.advance_time(10);
+    }
+
+    EXPECT_FALSE(alice.is_connected(alice_conn_id))
+        << "Alice established connection to offline Bob from forged Noise responder packet";
+    EXPECT_TRUE(alice.received(alice_conn_id).empty())
+        << "Alice accepted forged encrypted message as offline Bob";
+}
+
+// Default NOISE_BOTH initiator must fall back to legacy after half the retry
+// budget when initiating one-way to a LEGACY_ONLY peer.
+TEST_F(NetCryptoTest, NoiseBothOneWayInitiatorFallsBackToLegacy)
+{
+    NetCryptoNode alice(env, 33445, CRYPTO_HANDSHAKE_MODE_NOISE_BOTH);
+    NetCryptoNode bob(env, 33446, CRYPTO_HANDSHAKE_MODE_LEGACY_ONLY);
+
+    const int alice_conn_id = alice.connect_to(bob);
+    ASSERT_NE(alice_conn_id, -1);
+
+    int bob_conn_id = -1;
+    ASSERT_TRUE(wait_for_connection(env, alice, alice_conn_id, bob, bob_conn_id, 10000))
+        << "NOISE_BOTH one-way initiator should fall back to legacy and connect";
+
+    EXPECT_FALSE(alice.is_noise_enabled(alice_conn_id));
+    EXPECT_FALSE(bob.is_noise_enabled(bob_conn_id));
+
+    const std::vector<std::uint8_t> msg_ab = {160, 'F', 'b', 'k', '1'};
+    const std::vector<std::uint8_t> msg_ba = {160, 'F', 'b', 'k', '2'};
+    EXPECT_TRUE(exchange_data(env, alice, alice_conn_id, bob, bob_conn_id, msg_ab));
+    EXPECT_TRUE(exchange_data(env, bob, bob_conn_id, alice, alice_conn_id, msg_ba));
+}
+
+// NOISE_ONLY initiator must NEVER fall back to legacy when talking one-way to a
+// LEGACY_ONLY peer.
+TEST_F(NetCryptoTest, NoiseOnlyOneWayInitiatorNeverFallsBackToLegacy)
+{
+    int legacy_hs_sent = 0;
+
+    NetCryptoNode alice(env, 33445, CRYPTO_HANDSHAKE_MODE_NOISE_ONLY);
+    NetCryptoNode bob(env, 33446, CRYPTO_HANDSHAKE_MODE_LEGACY_ONLY);
+
+    const IP_Port alice_addr = alice.get_ip_port();
+    env.simulation().net().add_filter([&legacy_hs_sent, alice_addr](Packet &p) {
+        if (ipport_equal(&p.from, &alice_addr) && !p.data.empty()
+            && p.data[0] == NET_PACKET_CRYPTO_HS) {
+            ++legacy_hs_sent;
+        }
+        return true;
+    });
+
+    const int alice_conn_id = alice.connect_to(bob);
+    ASSERT_NE(alice_conn_id, -1);
+
+    const auto start = env.clock().current_time_ms();
+    while ((env.clock().current_time_ms() - start) < 12000) {
+        alice.poll();
+        bob.poll();
+        env.advance_time(50);
+    }
+
+    EXPECT_FALSE(alice.is_connected(alice_conn_id));
+    EXPECT_EQ(bob.get_connection_id_by_pk(alice.real_public_key()), -1);
+    EXPECT_EQ(legacy_hs_sent, 0) << "NOISE_ONLY must never send legacy handshake packets";
+}
+
+// Packet type byte confusion (0x1c rewritten to 0x1a) must be rejected on existing
+// NOISE_ONLY connections.
+TEST_F(NetCryptoTest, NoiseOnlyRejectsRewrittenLegacyTypeByte)
+{
+    int rewritten = 0;
+
+    NetCryptoNode alice(env, 33445, CRYPTO_HANDSHAKE_MODE_NOISE_ONLY);
+    NetCryptoNode bob(env, 33446, CRYPTO_HANDSHAKE_MODE_NOISE_ONLY);
+
+    env.simulation().net().add_filter([&rewritten](Packet &p) {
+        if (!p.data.empty() && p.data[0] == NET_PACKET_CRYPTO_NOISE_HS) {
+            p.data[0] = NET_PACKET_CRYPTO_HS;
+            ++rewritten;
+        }
+        return true;
+    });
+
+    const int alice_conn_id = alice.connect_to(bob);
+    const int bob_conn_id = bob.connect_to(alice);
+    ASSERT_NE(alice_conn_id, -1);
+    ASSERT_NE(bob_conn_id, -1);
+
+    const auto start = env.clock().current_time_ms();
+    while ((env.clock().current_time_ms() - start) < 12000) {
+        alice.poll();
+        bob.poll();
+        env.advance_time(50);
+    }
+
+    ASSERT_GT(rewritten, 0);
+    EXPECT_FALSE(alice.is_connected(alice_conn_id));
+    EXPECT_FALSE(bob.is_connected(bob_conn_id));
+}
+
+// Packet type byte confusion (0x1a rewritten to 0x1c) must be rejected on existing
+// LEGACY_ONLY connections.
+TEST_F(NetCryptoTest, LegacyOnlyRejectsRewrittenNoiseTypeByte)
+{
+    int rewritten = 0;
+
+    NetCryptoNode alice(env, 33445, CRYPTO_HANDSHAKE_MODE_LEGACY_ONLY);
+    NetCryptoNode bob(env, 33446, CRYPTO_HANDSHAKE_MODE_LEGACY_ONLY);
+
+    env.simulation().net().add_filter([&rewritten](Packet &p) {
+        if (!p.data.empty() && p.data[0] == NET_PACKET_CRYPTO_HS) {
+            p.data[0] = NET_PACKET_CRYPTO_NOISE_HS;
+            ++rewritten;
+        }
+        return true;
+    });
+
+    const int alice_conn_id = alice.connect_to(bob);
+    const int bob_conn_id = bob.connect_to(alice);
+    ASSERT_NE(alice_conn_id, -1);
+    ASSERT_NE(bob_conn_id, -1);
+
+    const auto start = env.clock().current_time_ms();
+    while ((env.clock().current_time_ms() - start) < 12000) {
+        alice.poll();
+        bob.poll();
+        env.advance_time(50);
+    }
+
+    ASSERT_GT(rewritten, 0);
+    EXPECT_FALSE(alice.is_connected(alice_conn_id));
+    EXPECT_FALSE(bob.is_connected(bob_conn_id));
+}
+
+// A Noise initiator packet echoing our own cookie must not overwrite our in-flight
+// Noise_Handshake before create_send_handshake() rejects it, so the real responder
+// reply still completes the handshake.
+TEST_F(NetCryptoTest, OwnCookieInitiatorDoesNotCorruptInFlightNoiseHandshake)
+{
+    std::vector<std::uint8_t> captured_alice_cookie;
+    std::optional<Packet> held_responder_hs;
+    bool inject_phase = false;
+    bool injected = false;
+
+    NetCryptoNode node_a(env, 33445, CRYPTO_HANDSHAKE_MODE_NOISE_ONLY);
+    NetCryptoNode node_b(env, 33446, CRYPTO_HANDSHAKE_MODE_NOISE_ONLY);
+
+    // Ensure Alice has the lower identity key so she takes the simultaneous-open
+    // responder-switch path in noise_respond_to_initiator().
+    const bool a_lower
+        = std::memcmp(node_a.real_public_key(), node_b.real_public_key(), CRYPTO_PUBLIC_KEY_SIZE)
+        < 0;
+    NetCryptoNode &alice = a_lower ? node_a : node_b;
+    NetCryptoNode &bob = a_lower ? node_b : node_a;
+
+    const IP_Port alice_addr = alice.get_ip_port();
+    const IP_Port bob_addr = bob.get_ip_port();
+
+    // First obtain a fresh Alice-signed cookie for (bob_id_pk, bob_dht_pk).
+    captured_alice_cookie = request_cookie_from(env, alice, bob_addr, bob.dht_public_key(),
+        bob.dht_secret_key(), bob.real_public_key(), 0x4242ULL);
+    ASSERT_EQ(captured_alice_cookie.size(), static_cast<std::size_t>(COOKIE_LENGTH));
+
+    // Hold Bob's genuine 162-byte responder reply to Alice while we inject one
+    // 322-byte initiator packet echoing Alice's own cookie as its encrypted payload.
+    env.simulation().net().add_filter([&held_responder_hs, &inject_phase, bob_addr, alice_addr](
+                                          Packet &p) {
+        if (!inject_phase && ipport_equal(&p.from, &bob_addr) && ipport_equal(&p.to, &alice_addr)
+            && p.data.size() == kNoiseResponderLen && p.data[0] == NET_PACKET_CRYPTO_NOISE_HS) {
+            held_responder_hs = p;
+            inject_phase = true;
+            return false;
+        }
+        return true;
+    });
+
+    const int alice_conn_id = alice.connect_to(bob);
+    ASSERT_NE(alice_conn_id, -1);
+
+    const auto wait_start = env.clock().current_time_ms();
+    while (!held_responder_hs.has_value() && (env.clock().current_time_ms() - wait_start) < 5000) {
+        alice.poll();
+        bob.poll();
+        env.advance_time(10);
+    }
+    ASSERT_TRUE(held_responder_hs.has_value()) << "Did not capture Bob's genuine responder reply";
+
+    // Inject valid initiator packet whose inner payload is Alice's own cookie.
+    Packet bad_init{};
+    bad_init.from = bob_addr;
+    bad_init.to = alice_addr;
+    bad_init.data = craft_noise_initiator_packet(bob.get_random(), bob.real_public_key(),
+        bob.real_secret_key(), alice.real_public_key(), captured_alice_cookie.data(),
+        captured_alice_cookie.data());
+    env.simulation().net().send_packet(bad_init);
+    injected = true;
+
+    for (int i = 0; i < 5; ++i) {
+        alice.poll();
+        env.advance_time(10);
+    }
+
+    // Release Bob's genuine responder reply and verify the in-flight handshake
+    // completes immediately (well before the 8s retry timeout).
+    env.simulation().net().send_packet(*held_responder_hs);
+
+    int bob_conn_id = -1;
+    ASSERT_TRUE(injected);
+    ASSERT_TRUE(wait_for_connection(env, alice, alice_conn_id, bob, bob_conn_id, 2000))
+        << "Own-cookie initiator packet corrupted Alice's in-flight Noise_Handshake";
+    EXPECT_TRUE(alice.is_noise_enabled(alice_conn_id));
+    EXPECT_TRUE(bob.is_noise_enabled(bob_conn_id));
+
+    const std::vector<std::uint8_t> message = {160, 'O', 'K'};
+    EXPECT_TRUE(exchange_data(env, alice, alice_conn_id, bob, bob_conn_id, message));
+}
+
+// A Noise responder reply carrying a different peer DHT key in the echoed cookie
+// must trigger dht_pk_callback without committing scratch into conn->noise_handshake.
+TEST_F(NetCryptoTest, NoiseResponderWithDifferentDhtKeyDoesNotCorruptState)
+{
+    std::vector<std::uint8_t> captured_init_hs;
+    std::optional<Packet> held_real_reply;
+
+    NetCryptoNode alice(env, 33445, CRYPTO_HANDSHAKE_MODE_NOISE_ONLY);
+    NetCryptoNode bob(env, 33446, CRYPTO_HANDSHAKE_MODE_NOISE_ONLY);
+    NetCryptoNode other_dht(env, 33447, CRYPTO_HANDSHAKE_MODE_NOISE_ONLY);
+
+    const IP_Port alice_addr = alice.get_ip_port();
+    const IP_Port bob_addr = bob.get_ip_port();
+
+    // Obtain an Alice-signed cookie for (bob_id_pk, other_dht_pk).
+    const std::vector<std::uint8_t> alt_cookie
+        = request_cookie_from(env, alice, other_dht.get_ip_port(), other_dht.dht_public_key(),
+            other_dht.dht_secret_key(), bob.real_public_key(), 0x7777ULL);
+    ASSERT_EQ(alt_cookie.size(), static_cast<std::size_t>(COOKIE_LENGTH));
+
+    // Capture Alice's initiator HS and hold Bob's real responder reply.
+    env.simulation().net().add_filter(
+        [&captured_init_hs, &held_real_reply, alice_addr, bob_addr](Packet &p) {
+            if (captured_init_hs.empty() && ipport_equal(&p.from, &alice_addr)
+                && ipport_equal(&p.to, &bob_addr) && p.data.size() == kNoiseInitiatorLen
+                && p.data[0] == NET_PACKET_CRYPTO_NOISE_HS) {
+                captured_init_hs = p.data;
+            }
+            if (!held_real_reply.has_value() && ipport_equal(&p.from, &bob_addr)
+                && ipport_equal(&p.to, &alice_addr) && p.data.size() == kNoiseResponderLen
+                && p.data[0] == NET_PACKET_CRYPTO_NOISE_HS) {
+                held_real_reply = p;
+                return false;
+            }
+            return true;
+        });
+
+    const int alice_conn_id = alice.connect_to(bob);
+    ASSERT_NE(alice_conn_id, -1);
+
+    std::vector<std::uint8_t> observed_new_dht_pk;
+    ASSERT_EQ(nc_dht_pk_callback(
+                  alice.get_net_crypto(), alice_conn_id,
+                  [](void *_Nonnull obj, std::int32_t, const std::uint8_t *_Nonnull key,
+                      void *_Nullable) {
+                      static_cast<std::vector<std::uint8_t> *>(obj)->assign(
+                          key, key + CRYPTO_PUBLIC_KEY_SIZE);
+                  },
+                  &observed_new_dht_pk, 0),
+        0);
+
+    const auto start = env.clock().current_time_ms();
+    while ((!held_real_reply.has_value() || captured_init_hs.empty())
+        && (env.clock().current_time_ms() - start) < 5000) {
+        alice.poll();
+        bob.poll();
+        env.advance_time(10);
+    }
+    ASSERT_FALSE(captured_init_hs.empty());
+    ASSERT_TRUE(held_real_reply.has_value());
+
+    // Build an authentic responder reply to Alice's Msg 1 using Bob's real identity
+    // key, but echoing `alt_cookie` (which carries other_dht's DHT key).
+    Noise_Handshake resp_hs = {};
+    ASSERT_EQ(noise_handshake_init(&resp_hs, bob.real_public_key(), nullptr, false,
+                  captured_init_hs.data() + 1, kNoisePrologueLen),
+        0);
+    std::uint8_t orig_payload[COOKIE_LENGTH];
+    ASSERT_EQ(noise_ik_read_initiator(&resp_hs, bob.real_secret_key(),
+                  captured_init_hs.data() + 1 + kNoisePrologueLen,
+                  kNoiseInitiatorLen - (1 + kNoisePrologueLen), orig_payload, sizeof(orig_payload)),
+        0);
+
+    std::vector<std::uint8_t> alt_reply(kNoiseResponderLen, 0);
+    alt_reply[0] = NET_PACKET_CRYPTO_NOISE_HS;
+    alt_reply[1] = kNoiseVersion;
+    std::uint8_t resp_e_sk[CRYPTO_SECRET_KEY_SIZE];
+    random_bytes(bob.get_random(), resp_e_sk, sizeof(resp_e_sk));
+    ASSERT_EQ(noise_ik_write_responder(
+                  &resp_hs, resp_e_sk, alt_cookie.data(), COOKIE_LENGTH, alt_reply.data() + 2),
+        0);
+
+    Packet alt_pkt{};
+    alt_pkt.from = bob_addr;
+    alt_pkt.to = alice_addr;
+    alt_pkt.data = std::move(alt_reply);
+    env.simulation().net().send_packet(alt_pkt);
+
+    for (int i = 0; i < 5; ++i) {
+        alice.poll();
+        env.advance_time(10);
+    }
+
+    EXPECT_THAT(observed_new_dht_pk,
+        ::testing::ElementsAreArray(other_dht.dht_public_key(), CRYPTO_PUBLIC_KEY_SIZE));
+    EXPECT_FALSE(alice.is_connected(alice_conn_id));
+
+    // Because scratch was NOT committed on DHT-key mismatch, releasing Bob's real
+    // responder reply must still complete Alice's in-flight handshake!
+    env.simulation().net().send_packet(*held_real_reply);
+
+    int bob_conn_id = -1;
+    ASSERT_TRUE(wait_for_connection(env, alice, alice_conn_id, bob, bob_conn_id, 2000))
+        << "DHT-mismatch responder reply corrupted Alice's in-flight Noise_Handshake";
+}
+
+// send_lossy_cryptpacket() must reject sends until the connection reaches
+// CRYPTO_CONN_ESTABLISHED, preventing transmission under uninitialized keys.
+TEST_F(NetCryptoTest, SendLossyPacketRejectedBeforeEstablished)
+{
+    bool drop_noise_hs = true;
+    bool drop_cookie_resp = true;
+
+    NetCryptoNode alice(env, 33445, CRYPTO_HANDSHAKE_MODE_NOISE_ONLY);
+    NetCryptoNode bob(env, 33446, CRYPTO_HANDSHAKE_MODE_NOISE_ONLY);
+
+    env.simulation().net().add_filter([&drop_cookie_resp, &drop_noise_hs](Packet &p) {
+        if (p.data.empty()) {
+            return true;
+        }
+        if (drop_cookie_resp && p.data[0] == NET_PACKET_COOKIE_RESPONSE) {
+            return false;
+        }
+        if (drop_noise_hs && p.data[0] == NET_PACKET_CRYPTO_NOISE_HS) {
+            return false;
+        }
+        return true;
+    });
+
+    const int alice_conn_id = alice.connect_to(bob);
+    ASSERT_NE(alice_conn_id, -1);
+
+    const std::vector<std::uint8_t> lossy_msg = {PACKET_ID_RANGE_LOSSY_CUSTOM_START, 'A', 'V'};
+
+    // Phase 1: CRYPTO_CONN_COOKIE_REQUESTING -> must reject.
+    for (int i = 0; i < 5; ++i) {
+        alice.poll();
+        bob.poll();
+        env.advance_time(10);
+    }
+    EXPECT_EQ(send_lossy_cryptpacket(
+                  alice.get_net_crypto(), alice_conn_id, lossy_msg.data(), lossy_msg.size()),
+        -1);
+
+    // Phase 2: CRYPTO_CONN_HANDSHAKE_SENT -> must reject.
+    drop_cookie_resp = false;
+    for (int i = 0; i < 120; ++i) {
+        alice.poll();
+        bob.poll();
+        env.advance_time(10);
+    }
+    EXPECT_FALSE(alice.is_connected(alice_conn_id));
+    EXPECT_EQ(send_lossy_cryptpacket(
+                  alice.get_net_crypto(), alice_conn_id, lossy_msg.data(), lossy_msg.size()),
+        -1);
+
+    // Phase 3: CRYPTO_CONN_ESTABLISHED -> must succeed and deliver to Bob.
+    drop_noise_hs = false;
+    int bob_conn_id = -1;
+    ASSERT_TRUE(wait_for_connection(env, alice, alice_conn_id, bob, bob_conn_id, 5000));
+    ASSERT_EQ(send_lossy_cryptpacket(
+                  alice.get_net_crypto(), alice_conn_id, lossy_msg.data(), lossy_msg.size()),
+        0);
+
+    for (int i = 0; i < 50 && bob.received_lossy(bob_conn_id).empty(); ++i) {
+        alice.poll();
+        bob.poll();
+        env.advance_time(10);
+    }
+    EXPECT_THAT(bob.received_lossy(bob_conn_id), ::testing::ElementsAre(lossy_msg));
+}
+
+// A Noise responder reply arriving over an unassociated TCP relay (via
+// tcp_oob_callback) must be matched to the initiating connection and complete
+// the handshake in NOISE_ONLY mode.
+TEST(NetCryptoTcpOobTest, NoiseResponderReplyOverTcpOobConnects)
+{
+    Simulation sim(44444);
+    sim.net().set_latency(10);
+
+    auto make_peer = [&](Tox_Handshake_Mode mode, bool udp_enabled, std::uint16_t tcp_port) {
+        std::unique_ptr<Tox_Options, decltype(&tox_options_free)> opts(
+            tox_options_new(nullptr), tox_options_free);
+        tox_options_default(opts.get());
+        tox_options_set_ipv6_enabled(opts.get(), false);
+        tox_options_set_local_discovery_enabled(opts.get(), false);
+        tox_options_set_udp_enabled(opts.get(), udp_enabled);
+        tox_options_set_tcp_port(opts.get(), tcp_port);
+        tox_options_set_handshake_mode(opts.get(), mode);
+        auto node = sim.create_node();
+        auto tox = node->create_tox(opts.get());
+        EXPECT_NE(tox, nullptr);
+        return std::make_pair(std::move(node), std::move(tox));
+    };
+
+    auto add_relay
+        = [](Tox *tox, const SimulatedNode &relay_node, const Tox *relay_tox, std::uint16_t port) {
+              std::uint8_t dht_id[TOX_PUBLIC_KEY_SIZE];
+              tox_self_get_dht_id(relay_tox, dht_id);
+              char ip_str[TOX_INET_ADDRSTRLEN];
+              ip_parse_addr(&relay_node.ip, ip_str, sizeof(ip_str));
+              ASSERT_TRUE(tox_add_tcp_relay(tox, ip_str, port, dht_id, nullptr));
+          };
+
+    // 4-node DHT cluster for reliable onion announce/search.
+    std::vector<std::pair<std::unique_ptr<SimulatedNode>, SimulatedNode::ToxPtr>> dht;
+    for (int i = 0; i < 4; ++i) {
+        dht.push_back(make_peer(TOX_HANDSHAKE_MODE_NOISE_AND_LEGACY, true, 0));
+    }
+    for (std::size_t i = 1; i < dht.size(); ++i) {
+        ASSERT_TRUE(bootstrap(dht[i].second.get(), *dht[0].first, dht[0].second.get()));
+        if (i > 1) {
+            ASSERT_TRUE(bootstrap(dht[i].second.get(), *dht[i - 1].first, dht[i - 1].second.get()));
+        }
+    }
+
+    constexpr std::uint16_t kRelay1Port = 33811;
+    constexpr std::uint16_t kRelay2Port = 33812;
+    auto relay1 = make_peer(TOX_HANDSHAKE_MODE_NOISE_AND_LEGACY, true, kRelay1Port);
+    auto relay2 = make_peer(TOX_HANDSHAKE_MODE_NOISE_AND_LEGACY, true, kRelay2Port);
+    ASSERT_TRUE(bootstrap(relay1.second.get(), *dht[0].first, dht[0].second.get()));
+    ASSERT_TRUE(bootstrap(relay2.second.get(), *dht[0].first, dht[0].second.get()));
+
+    // Two TCP-only NOISE_ONLY peers; pick higher PK as Alice (initiator).
+    auto peer_a = make_peer(TOX_HANDSHAKE_MODE_NOISE_ONLY, false, 0);
+    auto peer_b = make_peer(TOX_HANDSHAKE_MODE_NOISE_ONLY, false, 0);
+    std::uint8_t pk_a[TOX_PUBLIC_KEY_SIZE];
+    std::uint8_t pk_b[TOX_PUBLIC_KEY_SIZE];
+    tox_self_get_public_key(peer_a.second.get(), pk_a);
+    tox_self_get_public_key(peer_b.second.get(), pk_b);
+    const bool a_higher = std::memcmp(pk_a, pk_b, TOX_PUBLIC_KEY_SIZE) > 0;
+    auto &alice = a_higher ? peer_a : peer_b;
+    auto &bob = a_higher ? peer_b : peer_a;
+
+    ASSERT_TRUE(bootstrap(alice.second.get(), *dht[0].first, dht[0].second.get()));
+    ASSERT_TRUE(bootstrap(bob.second.get(), *dht[0].first, dht[0].second.get()));
+    add_relay(alice.second.get(), *relay2.first, relay2.second.get(), kRelay2Port);
+    add_relay(bob.second.get(), *relay1.first, relay1.second.get(), kRelay1Port);
+
+    struct FilterState {
+        IP alice_ip{};
+        IP bob_ip{};
+        IP relay1_ip{};
+        IP relay2_ip{};
+        bool drop_relay1 = false;
+        bool hold_bob_to_relay2 = true;
+        bool relay1_cut = false;
+        std::vector<Packet> held_bob_relay2;
+        int alice_large_to_relay1 = 0;
+    };
+    auto fs = std::make_shared<FilterState>();
+    fs->alice_ip = alice.first->ip;
+    fs->bob_ip = bob.first->ip;
+    fs->relay1_ip = relay1.first->ip;
+    fs->relay2_ip = relay2.first->ip;
+
+    sim.net().add_filter([fs](Packet &p) {
+        if (!p.is_tcp
+            && ((ip_equal(&p.from.ip, &fs->alice_ip) && ip_equal(&p.to.ip, &fs->bob_ip))
+                || (ip_equal(&p.from.ip, &fs->bob_ip) && ip_equal(&p.to.ip, &fs->alice_ip)))) {
+            return false;
+        }
+        if (fs->hold_bob_to_relay2 && p.is_tcp && ip_equal(&p.from.ip, &fs->bob_ip)
+            && ip_equal(&p.to.ip, &fs->relay2_ip)) {
+            fs->held_bob_relay2.push_back(p);
+            return false;
+        }
+        if (fs->drop_relay1
+            && (ip_equal(&p.from.ip, &fs->relay1_ip) || ip_equal(&p.to.ip, &fs->relay1_ip))) {
+            return false;
+        }
+        if (p.is_tcp && p.data.size() >= 240) {
+            if (ip_equal(&p.from.ip, &fs->alice_ip) && ip_equal(&p.to.ip, &fs->relay1_ip)) {
+                ++fs->alice_large_to_relay1;
+            }
+            if (fs->alice_large_to_relay1 > 0 && ip_equal(&p.from.ip, &fs->relay1_ip)
+                && ip_equal(&p.to.ip, &fs->bob_ip)) {
+                fs->drop_relay1 = true;
+                fs->hold_bob_to_relay2 = false;
+                fs->relay1_cut = true;
+                return true;
+            }
+        }
+        return true;
+    });
+
+    auto tick_all = [&]() {
+        for (auto &d : dht) {
+            tox_iterate(d.second.get(), nullptr);
+        }
+        tox_iterate(relay1.second.get(), nullptr);
+        tox_iterate(relay2.second.get(), nullptr);
+        tox_iterate(alice.second.get(), nullptr);
+        tox_iterate(bob.second.get(), nullptr);
+    };
+
+    sim.run_until(
+        [&]() {
+            tick_all();
+            bool dht_ok = true;
+            for (const auto &d : dht) {
+                if (tox_self_get_connection_status(d.second.get()) == TOX_CONNECTION_NONE) {
+                    dht_ok = false;
+                    break;
+                }
+            }
+            return dht_ok
+                && tox_self_get_connection_status(alice.second.get()) != TOX_CONNECTION_NONE
+                && tox_self_get_connection_status(bob.second.get()) != TOX_CONNECTION_NONE;
+        },
+        20000);
+    for (int i = 0; i < 60; ++i) {
+        tick_all();
+        sim.advance_time(50);
+    }
+
+    std::uint8_t alice_pk[TOX_PUBLIC_KEY_SIZE];
+    std::uint8_t bob_pk[TOX_PUBLIC_KEY_SIZE];
+    tox_self_get_public_key(alice.second.get(), alice_pk);
+    tox_self_get_public_key(bob.second.get(), bob_pk);
+    const std::uint32_t f_bob = tox_friend_add_norequest(alice.second.get(), bob_pk, nullptr);
+    const std::uint32_t f_alice = tox_friend_add_norequest(bob.second.get(), alice_pk, nullptr);
+    ASSERT_NE(f_bob, UINT32_MAX);
+    ASSERT_NE(f_alice, UINT32_MAX);
+
+    sim.run_until(
+        [&]() {
+            tick_all();
+            return fs->relay1_cut;
+        },
+        25000);
+    ASSERT_TRUE(fs->relay1_cut) << "Relay1 did not forward Alice's initiator HS to Bob";
+
+    for (auto &hp : fs->held_bob_relay2) {
+        sim.net().send_packet(hp);
+    }
+    fs->held_bob_relay2.clear();
+
+    // Bob's responder reply now arrives at Alice via Relay2 -> tcp_oob_callback.
+    // Must complete within 6s (before the 8s handshake retry timeout).
+    sim.run_until(
+        [&]() {
+            tick_all();
+            return tox_friend_get_connection_status(alice.second.get(), f_bob, nullptr)
+                != TOX_CONNECTION_NONE
+                && tox_friend_get_connection_status(bob.second.get(), f_alice, nullptr)
+                != TOX_CONNECTION_NONE;
+        },
+        6000);
+
+    EXPECT_NE(
+        tox_friend_get_connection_status(alice.second.get(), f_bob, nullptr), TOX_CONNECTION_NONE);
+    EXPECT_NE(
+        tox_friend_get_connection_status(bob.second.get(), f_alice, nullptr), TOX_CONNECTION_NONE);
+}
 
 }  // namespace

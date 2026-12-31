@@ -31,6 +31,11 @@
 /** Ping newly announced nodes to ping per TIME_TO_PING seconds*/
 #define TIME_TO_PING 2
 
+typedef struct Friend_Ping_Entry {
+    uint8_t  public_key[CRYPTO_PUBLIC_KEY_SIZE];
+    uint64_t timestamp;
+} Friend_Ping_Entry;
+
 struct Ping {
     const Mono_Time *_Nonnull mono_time;
     const Logger *_Nonnull log;
@@ -39,9 +44,10 @@ struct Ping {
     DHT *_Nonnull dht;
     Networking_Core *_Nonnull net;
 
-    Ping_Array  *_Nonnull ping_array;
-    Node_format to_ping[MAX_TO_PING];
-    uint64_t    last_to_ping;
+    Ping_Array        *_Nonnull ping_array;
+    Node_format       to_ping[MAX_TO_PING];
+    Friend_Ping_Entry friend_pings[MAX_TO_PING];
+    uint64_t          last_to_ping;
 };
 
 #define PING_PLAIN_SIZE (1 + sizeof(uint64_t))
@@ -269,6 +275,42 @@ static bool in_list(const Client_data *_Nonnull list, uint16_t length, const Mon
     return false;
 }
 
+static bool needs_friend_ping(const Ping *_Nonnull ping, const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE], const IP_Port *_Nonnull ip_port)
+{
+    return dht_friend_has_ip_port(ping->dht, public_key, ip_port) == 0;
+}
+
+/** @brief Rate-limit direct friend ping-backs to prevent amplification on replayed packets.
+ *
+ * Allows at most one ping per friend per TIME_TO_PING seconds, and at most MAX_TO_PING
+ * direct friend pings per TIME_TO_PING seconds overall.
+ */
+static bool can_ping_friend_now(Ping *_Nonnull ping, const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE])
+{
+    int free_slot = -1;
+
+    for (unsigned int i = 0; i < MAX_TO_PING; ++i) {
+        const bool active = ping->friend_pings[i].timestamp != 0
+                            && !mono_time_is_timeout(ping->mono_time, ping->friend_pings[i].timestamp, TIME_TO_PING);
+
+        if (active && pk_equal(ping->friend_pings[i].public_key, public_key)) {
+            return false;
+        }
+
+        if (!active && free_slot == -1) {
+            free_slot = (int)i;
+        }
+    }
+
+    if (free_slot == -1) {
+        return false;
+    }
+
+    memcpy(ping->friend_pings[free_slot].public_key, public_key, CRYPTO_PUBLIC_KEY_SIZE);
+    ping->friend_pings[free_slot].timestamp = mono_time_get(ping->mono_time);
+    return true;
+}
+
 /** @brief Add nodes to the to_ping list.
  * All nodes in this list are pinged every TIME_TO_PING seconds
  * and are then removed from the list.
@@ -285,11 +327,13 @@ int32_t ping_add(Ping *ping, const uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE], c
         return -1;
     }
 
-    IP_Port temp;
+    // We're looking for this friend (or they moved to a new address). It doesn't matter if they
+    // fit in our close list, but rate-limit direct ping-backs to prevent amplification.
+    if (needs_friend_ping(ping, public_key, ip_port)) {
+        if (can_ping_friend_now(ping, public_key)) {
+            ping_send_request(ping, ip_port, public_key);
+        }
 
-    // We're looking for this friend. It doesn't matter if they fit in our close list.
-    if (dht_getfriendip(ping->dht, public_key, &temp) == 0) {
-        ping_send_request(ping, ip_port, public_key);
         return -1;
     }
 
@@ -340,11 +384,10 @@ void ping_iterate(Ping *ping)
             break;
         }
 
-        if (!node_addable_to_close_list(ping->dht, ping->to_ping[i].public_key, &ping->to_ping[i].ip_port)) {
-            continue;
+        if (node_addable_to_close_list(ping->dht, ping->to_ping[i].public_key, &ping->to_ping[i].ip_port)) {
+            ping_send_request(ping, &ping->to_ping[i].ip_port, ping->to_ping[i].public_key);
         }
 
-        ping_send_request(ping, &ping->to_ping[i].ip_port, ping->to_ping[i].public_key);
         ip_reset(&ping->to_ping[i].ip_port.ip);
     }
 

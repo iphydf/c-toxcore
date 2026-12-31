@@ -122,24 +122,25 @@
  * form at the end of this header, and called with its 0.3.0 arguments, the
  * 0.3.0 function, whose symbol ends in `_0_3` until then.
  */
+#define TOX_COMPAT_EXPAND_(x) x
 #define TOX_COMPAT_PICK_(_1, _2, _3, _4, _5, _6, _7, _8, NAME, ...) NAME
-#define tox_get_savedata(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , , , tox_get_savedata_0_3, , tox_get_savedata, )(__VA_ARGS__)
-#define tox_self_get_name(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , , , tox_self_get_name_0_3, , tox_self_get_name, )(__VA_ARGS__)
-#define tox_self_get_status_message(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , , , tox_self_get_status_message_0_3, , tox_self_get_status_message, )(__VA_ARGS__)
-#define tox_self_get_friend_list(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , , , tox_self_get_friend_list_0_3, , tox_self_get_friend_list, )(__VA_ARGS__)
-#define tox_friend_get_name(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , , tox_friend_get_name_0_3, tox_friend_get_name, , , )(__VA_ARGS__)
-#define tox_friend_get_status_message(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , , tox_friend_get_status_message_0_3, tox_friend_get_status_message, , , )(__VA_ARGS__)
-#define tox_conference_peer_get_name(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , tox_conference_peer_get_name_0_3, tox_conference_peer_get_name, , , , )(__VA_ARGS__)
-#define tox_conference_offline_peer_get_name(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , tox_conference_offline_peer_get_name_0_3, tox_conference_offline_peer_get_name, , , , )(__VA_ARGS__)
-#define tox_conference_get_title(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , , tox_conference_get_title_0_3, tox_conference_get_title, , , )(__VA_ARGS__)
-#define tox_conference_get_chatlist(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , , , tox_conference_get_chatlist_0_3, , tox_conference_get_chatlist, )(__VA_ARGS__)
-#define tox_group_self_get_name(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , , tox_group_self_get_name_0_3, tox_group_self_get_name, , , )(__VA_ARGS__)
-#define tox_group_peer_get_name(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , tox_group_peer_get_name_0_3, tox_group_peer_get_name, , , , )(__VA_ARGS__)
-#define tox_group_get_topic(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , , tox_group_get_topic_0_3, tox_group_get_topic, , , )(__VA_ARGS__)
-#define tox_group_get_name(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , , tox_group_get_name_0_3, tox_group_get_name, , , )(__VA_ARGS__)
-#define tox_group_get_group_list(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , , , tox_group_get_group_list_0_3, , tox_group_get_group_list, )(__VA_ARGS__)
-#define tox_group_get_password(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , , tox_group_get_password_0_3, tox_group_get_password, , , )(__VA_ARGS__)
-#define tox_conference_get_id(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , , , tox_conference_get_id_0_3, tox_conference_get_id, , )(__VA_ARGS__)
+#define tox_get_savedata(...) TOX_COMPAT_EXPAND_(TOX_COMPAT_PICK_(__VA_ARGS__, , , , , tox_get_savedata_0_3, , tox_get_savedata, ))(__VA_ARGS__)
+#define tox_self_get_name(...) TOX_COMPAT_EXPAND_(TOX_COMPAT_PICK_(__VA_ARGS__, , , , , tox_self_get_name_0_3, , tox_self_get_name, ))(__VA_ARGS__)
+#define tox_self_get_status_message(...) TOX_COMPAT_EXPAND_(TOX_COMPAT_PICK_(__VA_ARGS__, , , , , tox_self_get_status_message_0_3, , tox_self_get_status_message, ))(__VA_ARGS__)
+#define tox_self_get_friend_list(...) TOX_COMPAT_EXPAND_(TOX_COMPAT_PICK_(__VA_ARGS__, , , , , tox_self_get_friend_list_0_3, , tox_self_get_friend_list, ))(__VA_ARGS__)
+#define tox_friend_get_name(...) TOX_COMPAT_EXPAND_(TOX_COMPAT_PICK_(__VA_ARGS__, , , , tox_friend_get_name_0_3, tox_friend_get_name, , , ))(__VA_ARGS__)
+#define tox_friend_get_status_message(...) TOX_COMPAT_EXPAND_(TOX_COMPAT_PICK_(__VA_ARGS__, , , , tox_friend_get_status_message_0_3, tox_friend_get_status_message, , , ))(__VA_ARGS__)
+#define tox_conference_peer_get_name(...) TOX_COMPAT_EXPAND_(TOX_COMPAT_PICK_(__VA_ARGS__, , , tox_conference_peer_get_name_0_3, tox_conference_peer_get_name, , , , ))(__VA_ARGS__)
+#define tox_conference_offline_peer_get_name(...) TOX_COMPAT_EXPAND_(TOX_COMPAT_PICK_(__VA_ARGS__, , , tox_conference_offline_peer_get_name_0_3, tox_conference_offline_peer_get_name, , , , ))(__VA_ARGS__)
+#define tox_conference_get_title(...) TOX_COMPAT_EXPAND_(TOX_COMPAT_PICK_(__VA_ARGS__, , , , tox_conference_get_title_0_3, tox_conference_get_title, , , ))(__VA_ARGS__)
+#define tox_conference_get_chatlist(...) TOX_COMPAT_EXPAND_(TOX_COMPAT_PICK_(__VA_ARGS__, , , , , tox_conference_get_chatlist_0_3, , tox_conference_get_chatlist, ))(__VA_ARGS__)
+#define tox_group_self_get_name(...) TOX_COMPAT_EXPAND_(TOX_COMPAT_PICK_(__VA_ARGS__, , , , tox_group_self_get_name_0_3, tox_group_self_get_name, , , ))(__VA_ARGS__)
+#define tox_group_peer_get_name(...) TOX_COMPAT_EXPAND_(TOX_COMPAT_PICK_(__VA_ARGS__, , , tox_group_peer_get_name_0_3, tox_group_peer_get_name, , , , ))(__VA_ARGS__)
+#define tox_group_get_topic(...) TOX_COMPAT_EXPAND_(TOX_COMPAT_PICK_(__VA_ARGS__, , , , tox_group_get_topic_0_3, tox_group_get_topic, , , ))(__VA_ARGS__)
+#define tox_group_get_name(...) TOX_COMPAT_EXPAND_(TOX_COMPAT_PICK_(__VA_ARGS__, , , , tox_group_get_name_0_3, tox_group_get_name, , , ))(__VA_ARGS__)
+#define tox_group_get_group_list(...) TOX_COMPAT_EXPAND_(TOX_COMPAT_PICK_(__VA_ARGS__, , , , , tox_group_get_group_list_0_3, , tox_group_get_group_list, ))(__VA_ARGS__)
+#define tox_group_get_password(...) TOX_COMPAT_EXPAND_(TOX_COMPAT_PICK_(__VA_ARGS__, , , , tox_group_get_password_0_3, tox_group_get_password, , , ))(__VA_ARGS__)
+#define tox_conference_get_id(...) TOX_COMPAT_EXPAND_(TOX_COMPAT_PICK_(__VA_ARGS__, , , , , tox_conference_get_id_0_3, tox_conference_get_id, , ))(__VA_ARGS__)
 
 #endif
 //!TOKSTYLE+

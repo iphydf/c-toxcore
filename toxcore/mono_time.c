@@ -127,11 +127,18 @@ Mono_Time *mono_time_new(const Memory *mem, mono_time_current_time_cb *current_t
     mono_time->cur_time = 0;
 #ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
     // Maximum reproducibility. Never return time = 0.
-    mono_time->base_time = 1000000000;
+    mono_time->base_time = UINT64_C(1000000000);
 #else
-    // Never return time = 0 in case time() returns 0 (e.g. on microcontrollers
-    // without battery-powered RTC or ones where NTP didn't initialise it yet).
-    mono_time->base_time = max_u64(1, (uint64_t)time(nullptr)) * UINT64_C(1000) - current_time_monotonic(mono_time);
+    if (current_time_callback != nullptr) {
+        // Custom clock (e.g. tests or Tox_Machine): do not anchor to wall-clock time()
+        // so runs are deterministic and instances created at different simulated times
+        // stay aligned with zero skew. Never return time = 0.
+        mono_time->base_time = UINT64_C(1000000000);
+    } else {
+        // Never return time = 0 in case time() returns 0 (e.g. on microcontrollers
+        // without battery-powered RTC or ones where NTP didn't initialise it yet).
+        mono_time->base_time = max_u64(1, (uint64_t)time(nullptr)) * UINT64_C(1000) - current_time_monotonic(mono_time);
+    }
 #endif /* FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION */
 
     mono_time_update(mono_time);

@@ -35,6 +35,9 @@ struct MockMsi {
     bool refuse_sends = false;
     // Set to hang up in the capabilities callback.
     const Logger *_Nullable hangup_log = nullptr;
+    // Set to start a new call in the end callback.
+    const Logger *_Nullable redial_log = nullptr;
+    int redial_rc = -2;
 
     static int send_packet(void *_Nullable user_data, std::uint32_t friend_number,
         const std::uint8_t *_Nonnull data, std::size_t length)
@@ -69,6 +72,11 @@ struct MockMsi {
         auto *self = static_cast<MockMsi *>(object);
         self->stats.end++;
         self->last_call = call;
+        if (self->redial_log != nullptr) {
+            const Logger *rlog = self->redial_log;
+            self->redial_log = nullptr;
+            self->redial_rc = msi_invite(rlog, call->session, call->friend_number, MSI_CAP_S_AUDIO);
+        }
         return 0;
     }
 
@@ -528,6 +536,58 @@ TEST_F(MsiTest, InvalidPackets)
     // Missing request field
     std::uint8_t no_request[] = {3, 1, 0, 0};
     msi_handle_packet(session, log, friend_number, no_request, sizeof(no_request));
+}
+
+TEST_F(MsiTest, RejectsOversizedPacket)
+{
+    const std::uint32_t friend_number = 123;
+    ASSERT_EQ(msi_invite(log, session, friend_number, MSI_CAP_S_AUDIO), 0);
+    mock.sent_packets.clear();
+
+    // A 65540-byte malformed packet whose lower 16 bits (4) would look like a valid REQU_POP.
+    std::vector<std::uint8_t> oversized(65536 + 4, 0xFF);
+    oversized[0] = 1;  // ID_REQUEST
+    oversized[1] = 1;
+    oversized[2] = 2;  // REQU_POP
+    oversized[3] = 0;  // end byte at offset 3 (last byte is 0xFF)
+
+    msi_handle_packet(session, log, friend_number, oversized.data(), oversized.size());
+
+    EXPECT_EQ(mock.stats.end, 0);
+    EXPECT_EQ(mock.stats.error, 0);
+    EXPECT_NE(find_call(friend_number), nullptr);
+}
+
+TEST_F(MsiTest, ErrorPopOnCrossedCallDoesNotSendExtraPop)
+{
+    ASSERT_EQ(msi_invite(log, session, 123, MSI_CAP_S_AUDIO), 0);
+    const std::vector<std::uint8_t> invite = {1, 1, 0, 3, 1, MSI_CAP_S_VIDEO, 0};
+    msi_handle_packet(session, log, 123, invite.data(), invite.size());
+    mock.sent_packets.clear();
+
+    // Error pop while crossed must invoke error callback without sending an extra REQU_POP.
+    const std::vector<std::uint8_t> error_pop = {1, 1, 2, 2, 1, 1, 0};
+    msi_handle_packet(session, log, 123, error_pop.data(), error_pop.size());
+    EXPECT_EQ(mock.stats.error, 1);
+    EXPECT_EQ(mock.stats.end, 0);
+    EXPECT_TRUE(mock.sent_packets.empty());
+}
+
+TEST_F(MsiTest, RedialInEndCallbackSucceeds)
+{
+    const std::uint32_t friend_number = 123;
+    ASSERT_EQ(msi_invite(log, session, friend_number, MSI_CAP_S_AUDIO), 0);
+    mock.sent_packets.clear();
+    mock.redial_log = log;
+
+    const std::uint8_t pop_pkt[] = {1, 1, 2, 0};
+    msi_handle_packet(session, log, friend_number, pop_pkt, sizeof(pop_pkt));
+
+    EXPECT_EQ(mock.stats.end, 1);
+    EXPECT_EQ(mock.redial_rc, 0);
+    const MSICall *new_call = find_call(friend_number);
+    ASSERT_NE(new_call, nullptr);
+    EXPECT_EQ(new_call->state, MSI_CALL_REQUESTING);
 }
 
 TEST_F(MsiTest, CallbackFailure)

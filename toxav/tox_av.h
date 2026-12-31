@@ -699,7 +699,7 @@ const char *_Nonnull tox_err_av_send_frame_to_string(Tox_Err_Av_Send_Frame value
  *
  * @thread any
  */
-bool tox_av_audio_send_frame(Tox_Av *_Nonnull av, Tox_Av_Friend_Number friend_number, const int16_t pcm[_Nonnull /*! sample_count * channels */],
+bool tox_av_audio_send_frame(Tox_Av *_Nonnull av, Tox_Av_Friend_Number friend_number, const int16_t pcm[_Nullable /*! sample_count * channels */],
                              uint32_t sample_count, uint8_t channels, uint32_t sampling_rate, Tox_Err_Av_Send_Frame *_Nullable error);
 
 /**
@@ -751,9 +751,9 @@ void tox_av_callback_audio_bit_rate(Tox_Av *_Nonnull av, tox_av_audio_bit_rate_c
  */
 bool tox_av_video_send_frame(
     Tox_Av *_Nonnull av, Tox_Av_Friend_Number friend_number, uint16_t width, uint16_t height,
-    const uint8_t y[_Nonnull /*! width * height */],
-    const uint8_t u[_Nonnull /*! (width/2) * (height/2) */],
-    const uint8_t v[_Nonnull /*! (width/2) * (height/2) */],
+    const uint8_t y[_Nullable /*! width * height */],
+    const uint8_t u[_Nullable /*! (width/2) * (height/2) */],
+    const uint8_t v[_Nullable /*! (width/2) * (height/2) */],
     Tox_Err_Av_Send_Frame *_Nullable error);
 
 /**

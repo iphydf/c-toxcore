@@ -12,6 +12,7 @@
 
 #include "../testing/support/public/simulated_environment.hh"
 #include "../testing/support/public/simulation.hh"
+#include "../testing/support/public/tox_network.hh"
 #include "mem.h"
 #include "tox.h"
 #include "tox_private.h"
@@ -107,21 +108,96 @@ TEST(Group, NewTakesTheLowestFreeNumber)
 {
     tox::test::Simulation sim{1};
     const auto node = sim.create_node();
-    Tox *tox = node->create_tox().release();
+    const auto tox = node->create_tox();
     ASSERT_NE(tox, nullptr);
 
     for (std::uint32_t i = 0; i < 10; ++i) {
-        ASSERT_EQ(tox_conference_new(tox, nullptr), i);
+        ASSERT_EQ(tox_conference_new(tox.get(), nullptr), i);
     }
 
-    ASSERT_TRUE(tox_conference_delete(tox, 7, nullptr));
-    ASSERT_TRUE(tox_conference_delete(tox, 3, nullptr));
+    ASSERT_TRUE(tox_conference_delete(tox.get(), 7, nullptr));
+    ASSERT_TRUE(tox_conference_delete(tox.get(), 3, nullptr));
 
-    EXPECT_EQ(tox_conference_new(tox, nullptr), 3);
-    EXPECT_EQ(tox_conference_new(tox, nullptr), 7);
-    EXPECT_EQ(tox_conference_new(tox, nullptr), 10);
+    EXPECT_EQ(tox_conference_new(tox.get(), nullptr), 3);
+    EXPECT_EQ(tox_conference_new(tox.get(), nullptr), 7);
+    EXPECT_EQ(tox_conference_new(tox.get(), nullptr), 10);
+}
 
-    tox_kill(tox);
+TEST(Group, JoinedPeerUpdatesOwnNameWhenConnected)
+{
+    tox::test::Simulation sim{1};
+    const auto alice_node = sim.create_node();
+    const auto bob_node = sim.create_node();
+    const auto alice = alice_node->create_tox();
+    const auto bob = bob_node->create_tox();
+    ASSERT_NE(alice, nullptr);
+    ASSERT_NE(bob, nullptr);
+    ASSERT_TRUE(tox::test::connect_friends(sim, *alice_node, alice.get(), *bob_node, bob.get()));
+
+    const uint8_t alice_name[] = "Alice";
+    const uint8_t bob_name[] = "Bob";
+    ASSERT_TRUE(tox_self_set_name(alice.get(), alice_name, sizeof(alice_name) - 1, nullptr));
+    ASSERT_TRUE(tox_self_set_name(bob.get(), bob_name, sizeof(bob_name) - 1, nullptr));
+
+    uint32_t bob_conference = UINT32_MAX;
+    bool bob_connected = false;
+    tox_callback_conference_invite(bob.get(),
+        [](Tox *t, uint32_t friend_number, Tox_Conference_Type, const uint8_t *cookie,
+            size_t length, void *ud) {
+            *static_cast<uint32_t *>(ud)
+                = tox_conference_join(t, friend_number, cookie, length, nullptr);
+        });
+    tox_callback_conference_connected(
+        bob.get(), [](Tox *, uint32_t, void *ud) { *static_cast<bool *>(ud) = true; });
+
+    const uint32_t alice_conference = tox_conference_new(alice.get(), nullptr);
+    ASSERT_NE(alice_conference, UINT32_MAX);
+    ASSERT_TRUE(tox_conference_invite(alice.get(), 0, alice_conference, nullptr));
+
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), nullptr);
+            tox_iterate(bob.get(), &bob_conference);
+            return bob_conference != UINT32_MAX;
+        },
+        10000);
+    ASSERT_NE(bob_conference, UINT32_MAX);
+
+    // Change Bob's name before the conference finishes connecting, then let do_groupchats flush it.
+    const uint8_t bob_renamed[] = "Bobby";
+    ASSERT_TRUE(tox_self_set_name(bob.get(), bob_renamed, sizeof(bob_renamed) - 1, nullptr));
+
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), nullptr);
+            tox_iterate(bob.get(), &bob_connected);
+            return bob_connected
+                && tox_conference_peer_count(bob.get(), bob_conference, nullptr) == 2;
+        },
+        10000);
+    ASSERT_TRUE(bob_connected);
+    // One more iteration ensures do_groupchats flushes need_send_name after peer list arrival.
+    sim.advance_time(50);
+    tox_iterate(bob.get(), &bob_connected);
+    tox_iterate(alice.get(), nullptr);
+
+    const uint32_t peer_count = tox_conference_peer_count(bob.get(), bob_conference, nullptr);
+    ASSERT_EQ(peer_count, 2u);
+    uint32_t our_peer = UINT32_MAX;
+    for (uint32_t i = 0; i < peer_count; ++i) {
+        if (tox_conference_peer_number_is_ours(bob.get(), bob_conference, i, nullptr)) {
+            our_peer = i;
+            break;
+        }
+    }
+    ASSERT_NE(our_peer, UINT32_MAX);
+
+    uint8_t peer_name[TOX_MAX_NAME_LENGTH] = {};
+    const auto size
+        = tox_conference_peer_get_name_size(bob.get(), bob_conference, our_peer, nullptr);
+    ASSERT_TRUE(tox_conference_peer_get_name(
+        bob.get(), bob_conference, our_peer, peer_name, sizeof(peer_name), nullptr));
+    EXPECT_EQ(std::string(peer_name, peer_name + size), "Bobby");
 }
 
 }  // namespace

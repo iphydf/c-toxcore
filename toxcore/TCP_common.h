@@ -101,13 +101,15 @@ void wipe_priority_list(TCP_Connection *_Nonnull con);
 
 /**
  * @retval 0 if pending data was sent completely
- * @retval -1 if it wasn't
+ * @retval -1 if it wasn't (would block or partial write)
+ * @retval -2 on fatal socket error
  */
 int send_pending_data_nonpriority(const Logger *_Nonnull logger, TCP_Connection *_Nonnull con);
 
 /**
  * @retval 0 if pending data was sent completely
- * @retval -1 if it wasn't
+ * @retval -1 if it wasn't (would block or partial write)
+ * @retval -2 on fatal socket error
  */
 int send_pending_data(const Logger *_Nonnull logger, TCP_Connection *_Nonnull con);
 
@@ -125,8 +127,9 @@ int write_packet_tcp_secure_connection(const Logger *_Nonnull logger, TCP_Connec
  * more arrives. Until all of it is there, each call must ask for the same
  * length.
  *
- * return length on success
- * return -1 on failure/not enough data yet.
+ * @return length on success.
+ * @retval -1 if not enough data has arrived yet.
+ * @retval -2 on connection closed (EOF) or fatal error.
  */
 int read_tcp_packet(const Logger *_Nonnull logger, TCP_Connection *_Nonnull con, uint8_t *_Nonnull data, uint16_t length);
 

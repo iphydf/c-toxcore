@@ -1,8 +1,10 @@
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 #include "av_test_support.hh"
@@ -387,18 +389,16 @@ TEST_F(ToxAvHangUpTest, InTheVideoCallback)
     hang_up.wanted = true;
     std::vector<uint8_t> y, u, v;
     fill_video_frame(320, 240, 0, y, u, v);
-    ASSERT_TRUE(
-        tox_av_video_send_frame(alice, 0, 320, 240, y.data(), u.data(), v.data(), nullptr));
+    ASSERT_TRUE(tox_av_video_send_frame(alice, 0, 320, 240, y.data(), u.data(), v.data(), nullptr));
     step();
     check_hung_up();
 }
 
 TEST_F(ToxAvHangUpTest, InTheBitRateCallbacks)
 {
-    const auto on_bit_rate
-        = [](Tox_Av *av, uint32_t friend_number, uint32_t, void *user_data) {
-              HangUp::now(av, friend_number, user_data);
-          };
+    const auto on_bit_rate = [](Tox_Av *av, uint32_t friend_number, uint32_t, void *user_data) {
+        HangUp::now(av, friend_number, user_data);
+    };
     // Alice lost half of the bytes.
     const std::vector<uint8_t> loss = {BWC_PACKET_ID, 0, 0, 1, 0, 0, 0, 1, 0};
 
@@ -611,4 +611,233 @@ TEST_F(ToxAvTest, AnyFriendNumberWorks)
     Tox_Err_Av_Call call_err;
     EXPECT_TRUE(tox_av_call(alice, friend_number, 48, 0, &call_err));
     EXPECT_EQ(call_err, TOX_ERR_AV_CALL_OK);
+}
+
+TEST_F(ToxAvTest, IterationIntervalDropsImmediatelyWhenCallStarts)
+{
+    EXPECT_EQ(tox_av_iteration_interval(alice), 1000u);
+    ASSERT_TRUE(tox_av_call(alice, 0, 48, 0, nullptr));
+    EXPECT_LE(tox_av_iteration_interval(alice), 20u);
+    EXPECT_LE(tox_av_audio_iteration_interval(alice), 20u);
+    EXPECT_LE(tox_av_video_iteration_interval(alice), 20u);
+}
+
+TEST_F(ToxAvTest, NullFramePointersReturnNullError)
+{
+    const std::uint8_t plane[4] = {0};
+    Tox_Err_Av_Send_Frame err;
+
+    // Connected friend, not in a call.
+    EXPECT_FALSE(tox_av_audio_send_frame(alice, 0, nullptr, 960, 1, 48000, &err));
+    EXPECT_EQ(err, TOX_ERR_AV_SEND_FRAME_NULL);
+    EXPECT_FALSE(tox_av_video_send_frame(alice, 0, 2, 2, nullptr, plane, plane, &err));
+    EXPECT_EQ(err, TOX_ERR_AV_SEND_FRAME_NULL);
+    EXPECT_FALSE(tox_av_video_send_frame(alice, 0, 2, 2, plane, nullptr, plane, &err));
+    EXPECT_EQ(err, TOX_ERR_AV_SEND_FRAME_NULL);
+    EXPECT_FALSE(tox_av_video_send_frame(alice, 0, 2, 2, plane, plane, nullptr, &err));
+    EXPECT_EQ(err, TOX_ERR_AV_SEND_FRAME_NULL);
+
+    // Disconnected friend.
+    ASSERT_TRUE(tox_av_friend_connection_status(alice, 0, false, nullptr));
+    EXPECT_FALSE(tox_av_audio_send_frame(alice, 0, nullptr, 960, 1, 48000, &err));
+    EXPECT_EQ(err, TOX_ERR_AV_SEND_FRAME_NULL);
+    EXPECT_FALSE(tox_av_video_send_frame(alice, 0, 2, 2, nullptr, plane, plane, &err));
+    EXPECT_EQ(err, TOX_ERR_AV_SEND_FRAME_NULL);
+}
+
+TEST_F(ToxAvTest, OversizedPacketsAreIgnored)
+{
+    ASSERT_TRUE(tox_av_call(alice, 0, 48, 1000, nullptr));
+    step();
+    ASSERT_TRUE(tox_av_answer(bob, 0, 48, 1000, nullptr));
+    step();
+
+    // Malformed 65541-byte MSI packet whose (length - 1) mod 65536 == 4 would look like REQU_POP.
+    std::vector<std::uint8_t> oversized_msi(65536 + 1 + 4, 0xFF);
+    oversized_msi[0] = 0x45;  // MSI packet ID
+    oversized_msi[1] = 1;  // ID_REQUEST
+    oversized_msi[2] = 1;
+    oversized_msi[3] = 2;  // REQU_POP
+    oversized_msi[4] = 0;
+
+    Tox_Err_Av_Receive_Packet recv_err;
+    EXPECT_TRUE(tox_av_receive_packet(
+        bob, 0, oversized_msi.data(), static_cast<uint32_t>(oversized_msi.size()), &recv_err));
+    EXPECT_EQ(recv_err, TOX_ERR_AV_RECEIVE_PACKET_OK);
+    EXPECT_NE(bob_state, TOX_AV_FRIEND_CALL_STATE_FINISHED);
+
+    // Oversized RTP packets must also be ignored without harming the active call.
+    std::vector<std::uint8_t> oversized_rtp(65536, 0);
+    oversized_rtp[0] = 0xC1;  // RTP Video packet ID
+    EXPECT_TRUE(tox_av_receive_packet(
+        bob, 0, oversized_rtp.data(), static_cast<uint32_t>(oversized_rtp.size()), &recv_err));
+    EXPECT_EQ(recv_err, TOX_ERR_AV_RECEIVE_PACKET_OK);
+
+    std::vector<int16_t> pcm(960);
+    fill_audio_frame(48000, 1, 0, 960, pcm);
+    Tox_Err_Av_Send_Frame send_err;
+    EXPECT_TRUE(tox_av_audio_send_frame(bob, 0, pcm.data(), 960, 1, 48000, &send_err));
+    EXPECT_EQ(send_err, TOX_ERR_AV_SEND_FRAME_OK);
+}
+
+TEST_F(ToxAvTest, AnsweringOutgoingRingingCallFailsWithoutMutatingCall)
+{
+    struct BwcObs {
+        int video_cbs = 0;
+        uint32_t last_video_br = 0;
+    } obs;
+
+    tox_av_callback_video_bit_rate(
+        alice,
+        [](Tox_Av *, uint32_t, uint32_t br, void *ud) {
+            auto *o = static_cast<BwcObs *>(ud);
+            ++o->video_cbs;
+            o->last_video_br = br;
+        },
+        &obs);
+
+    ASSERT_TRUE(tox_av_call(alice, 0, 48, 500, nullptr));
+
+    Tox_Err_Av_Answer answer_err;
+    EXPECT_FALSE(tox_av_answer(alice, 0, 64, 1000, &answer_err));
+    EXPECT_EQ(answer_err, TOX_ERR_AV_ANSWER_FRIEND_NOT_CALLING);
+
+    // BWC must not be active while the outgoing call is still ringing.
+    const std::vector<std::uint8_t> loss = {BWC_PACKET_ID, 0, 0, 1, 0, 0, 0, 1, 0};
+    ASSERT_TRUE(tox_av_receive_packet(alice, 0, loss.data(), loss.size(), nullptr));
+    EXPECT_EQ(obs.video_cbs, 0);
+
+    // Once Bob actually answers, Alice's original 500 kbps bitrate must still be intact.
+    step();
+    ASSERT_TRUE(tox_av_answer(bob, 0, 48, 500, nullptr));
+    step();
+    ASSERT_TRUE(tox_av_receive_packet(alice, 0, loss.data(), loss.size(), nullptr));
+    EXPECT_EQ(obs.video_cbs, 1);
+    EXPECT_EQ(obs.last_video_br, 250u);
+}
+
+TEST_F(ToxAvTest, RedialingInFinishedCallbackSucceeds)
+{
+    ASSERT_TRUE(tox_av_call(alice, 0, 48, 0, nullptr));
+    step();
+    ASSERT_TRUE(tox_av_answer(bob, 0, 48, 0, nullptr));
+    step();
+
+    struct RedialCtx {
+        bool attempted = false;
+        bool ok = false;
+        Tox_Err_Av_Call err = TOX_ERR_AV_CALL_MALLOC;
+    } ctx;
+
+    tox_av_callback_call_state(
+        alice,
+        [](Tox_Av *av, uint32_t friend_number, uint32_t state, void *ud) {
+            auto *c = static_cast<RedialCtx *>(ud);
+            if (state == TOX_AV_FRIEND_CALL_STATE_FINISHED && !c->attempted) {
+                c->attempted = true;
+                c->ok = tox_av_call(av, friend_number, 48, 0, &c->err);
+            }
+        },
+        &ctx);
+
+    bob_invited = false;
+    ASSERT_TRUE(tox_av_call_control(bob, 0, TOX_AV_CALL_CONTROL_CANCEL, nullptr));
+    step();
+
+    EXPECT_TRUE(ctx.attempted);
+    EXPECT_TRUE(ctx.ok);
+    EXPECT_EQ(ctx.err, TOX_ERR_AV_CALL_OK);
+    ASSERT_TRUE(bob_invited);
+
+    // Bob can answer the new call and Alice can send audio on it.
+    Tox_Err_Av_Answer ans_err;
+    ASSERT_TRUE(tox_av_answer(bob, 0, 48, 0, &ans_err));
+    ASSERT_EQ(ans_err, TOX_ERR_AV_ANSWER_OK);
+    step();
+
+    std::vector<int16_t> pcm(960);
+    fill_audio_frame(48000, 1, 0, 960, pcm);
+    Tox_Err_Av_Send_Frame send_err;
+    EXPECT_TRUE(tox_av_audio_send_frame(alice, 0, pcm.data(), 960, 1, 48000, &send_err));
+    EXPECT_EQ(send_err, TOX_ERR_AV_SEND_FRAME_OK);
+}
+
+TEST_F(ToxAvTest, ConcurrentBitRateUpdateAndFrameSend)
+{
+    ASSERT_TRUE(tox_av_call(alice, 0, 48, 500, nullptr));
+    step();
+    ASSERT_TRUE(tox_av_answer(bob, 0, 48, 500, nullptr));
+    step();
+
+    // Discard outgoing media packets so the test exercises concurrent bitrate updates and sends.
+    tox_av_callback_send_lossy_packet(
+        alice, [](Tox_Av *, uint32_t, const uint8_t *, uint32_t, void *) { return true; }, nullptr);
+
+    std::vector<int16_t> pcm(960);
+    fill_audio_frame(48000, 1, 0, 960, pcm);
+    std::vector<uint8_t> y, u, v;
+    fill_video_frame(64, 64, 0, y, u, v);
+    ASSERT_TRUE(tox_av_video_send_frame(alice, 0, 64, 64, y.data(), u.data(), v.data(), nullptr));
+
+    std::atomic<bool> stop{false};
+    std::thread audio_sender([&]() {
+        while (!stop.load(std::memory_order_relaxed)) {
+            tox_av_audio_send_frame(alice, 0, pcm.data(), 960, 1, 48000, nullptr);
+        }
+    });
+    std::thread video_sender([&]() {
+        while (!stop.load(std::memory_order_relaxed)) {
+            tox_av_video_send_frame(alice, 0, 64, 64, y.data(), u.data(), v.data(), nullptr);
+        }
+    });
+
+    for (int i = 0; i < 400; ++i) {
+        ASSERT_TRUE(tox_av_audio_set_bit_rate(alice, 0, (i % 2 == 0) ? 32u : 64u, nullptr));
+        ASSERT_TRUE(tox_av_video_set_bit_rate(alice, 0, (i % 2 == 0) ? 400u : 800u, nullptr));
+    }
+
+    stop.store(true, std::memory_order_relaxed);
+    audio_sender.join();
+    video_sender.join();
+}
+
+TEST_F(ToxAvTest, ConcurrentRtpReceiveAndEndedCallCleanup)
+{
+    constexpr uint32_t kNumFriends = 64;
+    constexpr uint32_t kProbeFriend = 999;
+
+    for (uint32_t f = 1; f < kNumFriends; ++f) {
+        ASSERT_TRUE(tox_av_friend_connection_status(bob, f, true, nullptr));
+    }
+    ASSERT_TRUE(tox_av_friend_connection_status(bob, kProbeFriend, true, nullptr));
+
+    // Drop outgoing invites during the race loop.
+    tox_av_callback_send_lossless_packet(
+        bob, [](Tox_Av *, uint32_t, const uint8_t *, uint32_t, void *) { return true; }, nullptr);
+
+    std::vector<std::uint8_t> rtp_pkt(96, 0);
+    rtp_pkt[0] = 0xC1;  // RTP Video packet ID
+
+    std::atomic<bool> stop{false};
+    std::thread iter_thread([&]() {
+        while (!stop.load(std::memory_order_relaxed)) {
+            tox_av_video_iterate(bob);
+        }
+    });
+
+    for (int round = 0; round < 30; ++round) {
+        for (uint32_t f = 0; f < kNumFriends; ++f) {
+            ASSERT_TRUE(tox_av_call(bob, f, 48, 500, nullptr));
+        }
+        for (uint32_t f = 0; f < kNumFriends; ++f) {
+            ASSERT_TRUE(tox_av_call_control(bob, f, TOX_AV_CALL_CONTROL_CANCEL, nullptr));
+        }
+        for (int i = 0; i < 32; ++i) {
+            tox_av_receive_packet(
+                bob, kProbeFriend, rtp_pkt.data(), static_cast<uint32_t>(rtp_pkt.size()), nullptr);
+        }
+    }
+
+    stop.store(true, std::memory_order_relaxed);
+    iter_thread.join();
 }

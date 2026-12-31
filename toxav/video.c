@@ -73,6 +73,9 @@ static void video_queue_clear(struct VideoQueue *_Nonnull q)
         free(q->messages[i]);
         q->messages[i] = nullptr;
     }
+
+    q->next_read = 0;
+    q->next_write = 0;
 }
 
 struct VCSession {

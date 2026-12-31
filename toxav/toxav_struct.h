@@ -40,6 +40,8 @@ struct ToxAVCall {
     /** The mutexes and maybe some of the audio and video sessions exist. */
     bool prepared;
     bool active;
+    /** This call was started by the friend and hasn't been answered yet. */
+    bool incoming;
     /**
      * The call is over. A callback may still be running, so we free the call in
      * the next iteration. Only set this with both `mutex` and `toxav_call_mutex`.

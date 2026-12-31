@@ -585,16 +585,6 @@ static Toxav_Err_Send_Frame legacy_err_send_frame(Tox_Err_Av_Send_Frame error)
 bool toxav_audio_send_frame(ToxAV *av, Tox_Friend_Number friend_number, const int16_t *pcm, size_t sample_count,
                             uint8_t channels, uint32_t sampling_rate, Toxav_Err_Send_Frame *error)
 {
-    if (pcm == nullptr) {
-        SET_ERROR_PARAMETER(error, TOXAV_ERR_SEND_FRAME_NULL);
-        return false;
-    }
-
-    if (!tox_friend_exists(av->tox, friend_number)) {
-        SET_ERROR_PARAMETER(error, TOXAV_ERR_SEND_FRAME_FRIEND_NOT_FOUND);
-        return false;
-    }
-
     if (sample_count > UINT32_MAX) {
         SET_ERROR_PARAMETER(error, TOXAV_ERR_SEND_FRAME_INVALID);
         return false;
@@ -602,6 +592,13 @@ bool toxav_audio_send_frame(ToxAV *av, Tox_Friend_Number friend_number, const in
 
     Tox_Err_Av_Send_Frame av_error;
     const bool ok = tox_av_audio_send_frame(av->av, friend_number, pcm, (uint32_t)sample_count, channels, sampling_rate, &av_error);
+
+    // Tox doesn't connect friends that don't exist.
+    if (av_error == TOX_ERR_AV_SEND_FRAME_FRIEND_NOT_FOUND && !tox_friend_exists(av->tox, friend_number)) {
+        SET_ERROR_PARAMETER(error, TOXAV_ERR_SEND_FRAME_FRIEND_NOT_FOUND);
+        return false;
+    }
+
     SET_ERROR_PARAMETER(error, legacy_err_send_frame(av_error));
     return ok;
 }
@@ -609,18 +606,15 @@ bool toxav_audio_send_frame(ToxAV *av, Tox_Friend_Number friend_number, const in
 bool toxav_video_send_frame(ToxAV *av, Tox_Friend_Number friend_number, uint16_t width, uint16_t height,
                             const uint8_t *y, const uint8_t *u, const uint8_t *v, Toxav_Err_Send_Frame *error)
 {
-    if (y == nullptr || u == nullptr || v == nullptr) {
-        SET_ERROR_PARAMETER(error, TOXAV_ERR_SEND_FRAME_NULL);
-        return false;
-    }
+    Tox_Err_Av_Send_Frame av_error;
+    const bool ok = tox_av_video_send_frame(av->av, friend_number, width, height, y, u, v, &av_error);
 
-    if (!tox_friend_exists(av->tox, friend_number)) {
+    // Tox doesn't connect friends that don't exist.
+    if (av_error == TOX_ERR_AV_SEND_FRAME_FRIEND_NOT_FOUND && !tox_friend_exists(av->tox, friend_number)) {
         SET_ERROR_PARAMETER(error, TOXAV_ERR_SEND_FRAME_FRIEND_NOT_FOUND);
         return false;
     }
 
-    Tox_Err_Av_Send_Frame av_error;
-    const bool ok = tox_av_video_send_frame(av->av, friend_number, width, height, y, u, v, &av_error);
     SET_ERROR_PARAMETER(error, legacy_err_send_frame(av_error));
     return ok;
 }

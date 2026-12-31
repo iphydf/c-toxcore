@@ -368,20 +368,23 @@ std::unique_ptr<FakeSocket> FakeTcpSocket::accept(IP_Port *_Nullable addr)
         return nullptr;
     }
 
-    if (packet_source_) {
+    auto it = std::find_if(pending_connections_.begin(), pending_connections_.end(),
+        [](const std::unique_ptr<FakeTcpSocket> &s) { return s->state() == ESTABLISHED; });
+
+    if (it == pending_connections_.end() && packet_source_) {
         std::vector<uint8_t> data;
         IP_Port from;
         if (packet_source_(data, from)) {
             auto client = create_connected(universe_, from, local_port_);
             client->set_ip(ip_);
-            client->recv_buffer_.assign(data.begin(), data.end());
+            const std::size_t n = std::min(data.size(), kMaxBufferSize);
+            client->recv_buffer_.assign(data.begin(), data.begin() + n);
+            client->read_since_poll_ = !client->recv_buffer_.empty();
             client->packet_source_ = packet_source_;
             pending_connections_.push_back(std::move(client));
+            it = std::prev(pending_connections_.end());
         }
     }
-
-    auto it = std::find_if(pending_connections_.begin(), pending_connections_.end(),
-        [](const std::unique_ptr<FakeTcpSocket> &s) { return s->state() == ESTABLISHED; });
 
     if (it == pending_connections_.end()) {
         errno = EWOULDBLOCK;
@@ -432,10 +435,16 @@ int FakeTcpSocket::send(const uint8_t *_Nonnull buf, std::size_t len)
 
 void FakeTcpSocket::receive_from_source()
 {
+    if (state_ != ESTABLISHED || !packet_source_ || recv_buffer_.size() >= kMaxBufferSize) {
+        return;
+    }
+
     std::vector<uint8_t> data;
     IP_Port from;
-    if (state_ == ESTABLISHED && packet_source_ && packet_source_(data, from)) {
-        recv_buffer_.insert(recv_buffer_.end(), data.begin(), data.end());
+    if (packet_source_(data, from)) {
+        const std::size_t space = kMaxBufferSize - recv_buffer_.size();
+        const std::size_t n = std::min(data.size(), space);
+        recv_buffer_.insert(recv_buffer_.end(), data.begin(), data.begin() + n);
     }
 }
 
@@ -464,13 +473,19 @@ int FakeTcpSocket::recv(uint8_t *_Nonnull buf, std::size_t len)
         buf[i] = recv_buffer_.front();
         recv_buffer_.pop_front();
     }
+    if (actual > 0) {
+        read_since_poll_ = true;
+    }
     return actual;
 }
 
 std::size_t FakeTcpSocket::recv_buffer_size()
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    receive_from_source();
+    if (recv_buffer_.empty() || !read_since_poll_) {
+        receive_from_source();
+    }
+    read_since_poll_ = false;
     return recv_buffer_.size();
 }
 

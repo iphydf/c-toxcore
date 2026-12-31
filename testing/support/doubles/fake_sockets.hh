@@ -175,6 +175,7 @@ private:
     State state_ = CLOSED;
     IP_Port remote_addr_;
     std::deque<uint8_t> recv_buffer_;
+    bool read_since_poll_ = false;
     std::deque<std::unique_ptr<FakeTcpSocket>> pending_connections_;
     int backlog_ = 0;
 

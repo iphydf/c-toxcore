@@ -530,7 +530,7 @@ Tox_Group_State *tox_group_get_state(const Tox *tox, uint32_t group_number, Tox_
         return nullptr;
     }
 
-    const bool has_settings = chat->shared_state.version > 0;
+    const bool has_settings = chat->signed_state.version > 0;
     GC_State *gc_state = has_settings ? gc_get_state(chat) : nullptr;
     tox_unlock(tox);
 
@@ -692,7 +692,7 @@ uint32_t tox_group_join_as(Tox *tox, const uint8_t chat_id[TOX_GROUP_CHAT_ID_SIZ
 {
     assert(tox != nullptr);
 
-    if (password_length > TOX_GROUP_MAX_PASSWORD_SIZE) {
+    if (password_length > TOX_GROUP_MAX_PASSWORD_LENGTH) {
         SET_ERROR_PARAMETER(error, TOX_ERR_GROUP_JOIN_AS_PASSWORD);
         return UINT32_MAX;
     }

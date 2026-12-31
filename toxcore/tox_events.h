@@ -24,7 +24,7 @@
 #ifndef DOXYGEN_IGNORE
 
 /* Compatibility with the 0.2 API: see the start of tox.h. */
-#define tox_events_get_bytes(...) TOX_COMPAT_PICK_(__VA_ARGS__, , , , , tox_events_get_bytes_0_3, , tox_events_get_bytes, )(__VA_ARGS__)
+#define tox_events_get_bytes(...) TOX_COMPAT_EXPAND_(TOX_COMPAT_PICK_(__VA_ARGS__, , , , , tox_events_get_bytes_0_3, , tox_events_get_bytes, ))(__VA_ARGS__)
 
 #endif
 //!TOKSTYLE+

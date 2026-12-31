@@ -215,6 +215,16 @@ static bool should_ignore_connect_error(int err)
     return err == EWOULDBLOCK || err == EINPROGRESS;
 }
 
+static bool should_ignore_peek_error(int err)
+{
+#if defined(EAGAIN) && EAGAIN != EWOULDBLOCK
+    if (err == EAGAIN) {
+        return true;
+    }
+#endif /* defined(EAGAIN) && EAGAIN != EWOULDBLOCK */
+    return should_ignore_connect_error(err) || err == EINTR;
+}
+
 static bool is_socket_lost(int err)
 {
     return err == ENOTCONN;
@@ -252,6 +262,11 @@ static bool should_ignore_recv_error(int err)
 static bool should_ignore_connect_error(int err)
 {
     return err == WSAEWOULDBLOCK || err == WSAEINPROGRESS;
+}
+
+static bool should_ignore_peek_error(int err)
+{
+    return should_ignore_connect_error(err) || err == WSAEINTR;
 }
 
 static bool is_socket_lost(int err)
@@ -367,6 +382,11 @@ bool net_should_ignore_connect_error(int err)
     return should_ignore_connect_error(err);
 }
 
+bool net_should_ignore_tcp_error(int err)
+{
+    return should_ignore_peek_error(err);
+}
+
 bool net_is_socket_lost(int err)
 {
     return is_socket_lost(err);
@@ -427,7 +447,7 @@ static int sys_recvbuf(void *_Nullable obj, Socket sock)
         uint8_t byte;
         const int res = recv(net_socket_to_native(sock), (char *)&byte, sizeof(byte), MSG_PEEK);
 
-        if (res == 0 || (res < 0 && !should_ignore_connect_error(net_error()))) {
+        if (res == 0 || (res < 0 && !should_ignore_peek_error(net_error()))) {
             return -1;
         }
     }
@@ -956,6 +976,7 @@ static const char *_Nonnull net_strerror_r(int error, char *_Nonnull tmp, size_t
 #endif /* GNU */
 char *net_strerror(int error, Net_Strerror *buf)
 {
+    const int saved_errno = errno;
     errno = 0;
 
     const char *retstr = net_strerror_r(error, buf->data, NET_STRERROR_SIZE);
@@ -963,6 +984,7 @@ char *net_strerror(int error, Net_Strerror *buf)
     assert(retstr_len < NET_STRERROR_SIZE);
     buf->size = (uint16_t)retstr_len;
 
+    errno = saved_errno;
     return buf->data;
 }
 #endif /* OS_WIN32 */

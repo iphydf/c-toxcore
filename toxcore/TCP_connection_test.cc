@@ -189,6 +189,65 @@ TEST_F(TcpFriends, OnlyLosesTheFriendWeKill)
     EXPECT_EQ(tcp_connection_to_online_tcp_relays(bob, id_for_bob), 0);
 }
 
+TEST_F(TcpFriends, DelayedRoutingResponseForUnboundFriendSendsDisconnect)
+{
+    Tox *relay2 = create_tox(true, kRelayPort);
+    const IP_Port relay2_ip_port = {nodes_.back()->ip, net_htons(kRelayPort)};
+    uint8_t relay2_pk[TOX_PUBLIC_KEY_SIZE];
+    tox_self_get_dht_id(relay2, relay2_pk);
+
+    TCP_Connections *us = create_client();
+    const IP us_ip = nodes_.back()->ip;
+    ASSERT_EQ(add_tcp_relay_global(us, &relay2_ip_port, relay2_pk), 0);
+
+    TCP_Connections *bob = create_client();
+    run_for(2000);
+    ASSERT_EQ(tcp_connected_relays_count(us), 2u);
+    ASSERT_EQ(tcp_connected_relays_count(bob), 1u);
+
+    // Hold packets from relay1 -> us so relay1's ROUTING_RESPONSE arrives late.
+    struct HoldState {
+        bool hold = true;
+        std::vector<tox::test::Packet> held;
+        IP relay1_ip;
+        IP us_ip;
+    };
+    auto state = std::make_shared<HoldState>(HoldState{true, {}, relay_ip_port_.ip, us_ip});
+    sim_.net().add_filter([state](const tox::test::Packet &p) {
+        if (state->hold && p.is_tcp && !p.data.empty() && ip_equal(&p.from.ip, &state->relay1_ip)
+            && ip_equal(&p.to.ip, &state->us_ip)) {
+            state->held.push_back(p);
+            return false;
+        }
+        return true;
+    });
+
+    const int bob_on_r1 = add_friend(us, bob);
+    ASSERT_NE(bob_on_r1, -1);
+    run_for(300);
+    ASSERT_FALSE(state->held.empty());
+
+    // Kill bob on relay1 and recreate a connection to bob bound ONLY to relay2.
+    ASSERT_EQ(kill_tcp_connection_to(us, bob_on_r1), 0);
+    const int bob_on_r2 = new_tcp_connection_to(us, tcp_connections_public_key(bob), 1);
+    ASSERT_NE(bob_on_r2, -1);
+    ASSERT_EQ(add_tcp_relay_connection(us, bob_on_r2, &relay2_ip_port, relay2_pk), 0);
+
+    // Deliver the delayed ROUTING_RESPONSE from relay1.
+    state->hold = false;
+    for (const auto &pkt : state->held) {
+        sim_.net().send_packet(pkt);
+    }
+    state->held.clear();
+    run_for(500);
+
+    // Bob routes to us on relay1; us must have disconnected so relay1 reports 0 online.
+    const int us_on_bob = add_friend(bob, us);
+    ASSERT_NE(us_on_bob, -1);
+    run_for(1000);
+    EXPECT_EQ(tcp_connection_to_online_tcp_relays(bob, us_on_bob), 0u);
+}
+
 using namespace tox::test;
 
 class PhoneNetworkStack : public FakeNetworkStack {
@@ -381,6 +440,136 @@ TEST_F(TcpRelayTest, ForgetsARelayThatAlwaysClosesTheConnection)
         run(1000);
     }
     EXPECT_LT(phone_network_.num_tries, 10);
+}
+
+TEST_F(TcpRelayTest, ReconnectAndDropWithinSameSecondDoesNotKillRelay)
+{
+    // Work cleanly past TCP_CONNECTION_TIMEOUT, then align to an integer second boundary.
+    run((TCP_CONNECTION_TIMEOUT + 1) * 1000);
+    const std::uint64_t rem = env_.fake_clock().current_time_ms() % 1000;
+    if (rem != 0) {
+        run(1000 - rem);
+    }
+    const std::uint64_t drop_sec = env_.fake_clock().current_time_s();
+
+    // Drop #1: reconnects within the same second.
+    restart_relay();
+    for (int i = 0; i < 15 && tcp_connected_relays_count(tcp_c_) == 0; ++i) {
+        run(50);
+    }
+    ASSERT_EQ(tcp_connected_relays_count(tcp_c_), 1u);
+    ASSERT_EQ(env_.fake_clock().current_time_s(), drop_sec);
+
+    // Drop #2 inside the exact same second must not spin num_quick_losses and kill the relay.
+    restart_relay();
+    run(3000);
+    EXPECT_EQ(tcp_connected_relays_count(tcp_c_), 1u);
+}
+
+TEST_F(TcpRelayTest, DropAfterWorkingClearsOnlineStateAndReconnectsPromptly)
+{
+    // Drop #1 and reconnect cleanly.
+    restart_relay();
+    run(1000);
+    ASSERT_EQ(tcp_connected_relays_count(tcp_c_), 1u);
+
+    // Relay works cleanly past TCP_CONNECTION_TIMEOUT (10s).
+    run((TCP_CONNECTION_TIMEOUT + 1) * 1000);
+    ASSERT_EQ(tcp_connected_relays_count(tcp_c_), 1u);
+
+    // Drop #2 with relay online: must reconnect within 2s (no stale try_interval backoff).
+    const int tries_before = phone_network_.num_tries;
+    restart_relay();
+    run(2000);
+    EXPECT_GT(phone_network_.num_tries, tries_before);
+    EXPECT_EQ(tcp_connected_relays_count(tcp_c_), 1u);
+
+    // Work cleanly for another 11s, then stop relay completely: online count must drop to 0 at
+    // once.
+    run((TCP_CONNECTION_TIMEOUT + 1) * 1000);
+    stop_relay();
+    run(1000);
+    EXPECT_EQ(tcp_connected_relays_count(tcp_c_), 0u);
+}
+
+TEST(TCP_connection, HasNonLanConnectedRelayScansAllRelaysDeterministically)
+{
+    tox::test::Simulation sim{12345};
+    constexpr uint16_t kTestRelayPort = 443;
+
+    std::vector<std::unique_ptr<tox::test::SimulatedNode>> nodes;
+    std::vector<tox::test::SimulatedNode::ToxPtr> toxes;
+    auto create_tox = [&](bool udp_enabled, uint16_t tcp_port, const IP *custom_ip = nullptr) {
+        std::unique_ptr<Tox_Options, decltype(&tox_options_free)> opts(
+            tox_options_new(nullptr), tox_options_free);
+        tox_options_set_ipv6_enabled(opts.get(), false);
+        tox_options_set_udp_enabled(opts.get(), udp_enabled);
+        tox_options_set_local_discovery_enabled(opts.get(), false);
+        tox_options_set_tcp_port(opts.get(), tcp_port);
+        nodes.push_back(custom_ip != nullptr ? sim.create_node(*custom_ip) : sim.create_node());
+        toxes.push_back(nodes.back()->create_tox(opts.get()));
+        return toxes.back().get();
+    };
+
+    // 5 LAN relays + 1 WAN relay (> NUM_ONION_TCP_CONNECTIONS = 3).
+    constexpr uint32_t kNumLanRelays = 5;
+    for (uint32_t i = 0; i < kNumLanRelays; ++i) {
+        const IP lan_ip = tox::test::make_ip(0xC0A80010 + i);
+        ASSERT_NE(create_tox(false, kTestRelayPort, &lan_ip), nullptr);
+    }
+    ASSERT_NE(create_tox(false, kTestRelayPort), nullptr);  // WAN relay at index kNumLanRelays.
+
+    const IP client_ip = tox::test::make_ip(0xC0A80002);
+    Tox *client = create_tox(false, 0, &client_ip);
+    ASSERT_NE(client, nullptr);
+    TCP_Connections *tcp_c = nc_get_tcp_c(client->m->net_crypto);
+
+    // Bind all relays to a peer connection so they don't get culled on the first tick before
+    // tcp_keep_relay() marks them as kept.
+    uint8_t dummy_peer_pk[CRYPTO_PUBLIC_KEY_SIZE];
+    random_bytes(&nodes.back()->c_random, dummy_peer_pk, sizeof(dummy_peer_pk));
+    const int peer_conn = new_tcp_connection_to(tcp_c, dummy_peer_pk, 0);
+    ASSERT_NE(peer_conn, -1);
+
+    // Connect only the 5 LAN relays first (keeping all 5 alive via tcp_keep_relay).
+    std::vector<std::array<uint8_t, TOX_PUBLIC_KEY_SIZE>> relay_pks(kNumLanRelays + 1);
+    for (uint32_t i = 0; i <= kNumLanRelays; ++i) {
+        tox_self_get_dht_id(toxes[i].get(), relay_pks[i].data());
+    }
+    for (uint32_t i = 0; i < kNumLanRelays; ++i) {
+        const IP_Port ipp = {nodes[i]->ip, net_htons(kTestRelayPort)};
+        ASSERT_EQ(add_tcp_relay_global(tcp_c, &ipp, relay_pks[i].data()), 0);
+        ASSERT_EQ(add_tcp_relay_connection(tcp_c, peer_conn, &ipp, relay_pks[i].data()), 0);
+    }
+
+    auto run_keeping_relays = [&](uint64_t ms, uint32_t keep_count) {
+        sim.run_until(
+            [&]() {
+                for (const auto &t : toxes) {
+                    tox_iterate(t.get(), nullptr);
+                }
+                for (uint32_t i = 0; i < keep_count; ++i) {
+                    tcp_keep_relay(tcp_c, relay_pks[i].data());
+                }
+                return false;
+            },
+            ms);
+    };
+
+    run_keeping_relays(2000, kNumLanRelays);
+    ASSERT_EQ(tcp_connected_relays_count(tcp_c), kNumLanRelays);
+    EXPECT_FALSE(tcp_has_non_lan_connected_relay(tcp_c));
+
+    // Add the single WAN relay: deterministic scan must always return true.
+    const IP_Port wan_ipp = {nodes[kNumLanRelays]->ip, net_htons(kTestRelayPort)};
+    ASSERT_EQ(add_tcp_relay_global(tcp_c, &wan_ipp, relay_pks[kNumLanRelays].data()), 0);
+    ASSERT_EQ(
+        add_tcp_relay_connection(tcp_c, peer_conn, &wan_ipp, relay_pks[kNumLanRelays].data()), 0);
+    run_keeping_relays(2000, kNumLanRelays + 1);
+    ASSERT_EQ(tcp_connected_relays_count(tcp_c), kNumLanRelays + 1);
+    for (int i = 0; i < 20; ++i) {
+        EXPECT_TRUE(tcp_has_non_lan_connected_relay(tcp_c));
+    }
 }
 
 }  // namespace

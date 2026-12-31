@@ -28,6 +28,26 @@ extern "C" {
  */
 #define CRYPTO_NOISE_BLAKE2B_HASH_SIZE  64
 
+/**
+ * @brief Overhead added to the payload in a Noise IK initiator message (-> e, es, s, ss).
+ */
+#define NOISE_IK_INITIATOR_OVERHEAD (CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_MAC_SIZE + CRYPTO_MAC_SIZE)
+
+/**
+ * @brief Overhead added to the payload in a Noise IK responder message (<- e, ee, se).
+ */
+#define NOISE_IK_RESPONDER_OVERHEAD (CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_MAC_SIZE)
+
+/** @brief State machine for a Noise IK handshake. */
+typedef enum Noise_Handshake_State {
+    NOISE_HANDSHAKE_STATE_NONE = 0,           /* Uninitialized, zeroed, or failed. */
+    NOISE_HANDSHAKE_STATE_INITIATOR_READY,    /* Initialized as initiator; Msg 1 not yet written. */
+    NOISE_HANDSHAKE_STATE_INITIATOR_SENT,     /* Initiator Msg 1 (-> e, es, s, ss) written; awaiting Msg 2. */
+    NOISE_HANDSHAKE_STATE_RESPONDER_READY,    /* Initialized as responder; awaiting Msg 1. */
+    NOISE_HANDSHAKE_STATE_RESPONDER_RECEIVED, /* Responder processed Msg 1; ready to write Msg 2. */
+    NOISE_HANDSHAKE_STATE_COMPLETE,           /* Both Msg 1 and Msg 2 processed; ready for Split(). */
+} Noise_Handshake_State;
+
 /** @brief NoiseIK handshake state. */
 typedef struct Noise_Handshake {
     uint8_t ephemeral_private[CRYPTO_SECRET_KEY_SIZE];
@@ -39,6 +59,7 @@ typedef struct Noise_Handshake {
     uint8_t hash[CRYPTO_NOISE_BLAKE2B_HASH_SIZE];
     uint8_t chaining_key[CRYPTO_NOISE_BLAKE2B_HASH_SIZE];
 
+    Noise_Handshake_State state;
     bool initiator;
 } Noise_Handshake;
 
@@ -159,6 +180,110 @@ int noise_handshake_init(Noise_Handshake *_Nonnull noise_handshake,
                          const uint8_t self_id_public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE],
                          const uint8_t peer_id_public_key[_Nullable CRYPTO_PUBLIC_KEY_SIZE], bool initiator,
                          const uint8_t *_Nullable prologue, size_t prologue_length);
+
+/**
+ * @brief Write the Noise IK initiator message (-> e, es, s, ss) and encrypt @p payload.
+ *
+ * Requires `noise_handshake->state == NOISE_HANDSHAKE_STATE_INITIATOR_READY`.
+ * Advances `noise_handshake->state` to `NOISE_HANDSHAKE_STATE_INITIATOR_SENT` on success,
+ * or resets it to `NOISE_HANDSHAKE_STATE_NONE` if an internal crypto step fails.
+ *
+ * @param noise_handshake Initialized initiator handshake state.
+ * @param self_static_public Local static identity public key.
+ * @param self_static_secret Local static identity secret key.
+ * @param ephemeral_secret Fresh random ephemeral secret key for this handshake.
+ * @param payload Non-empty handshake payload to encrypt.
+ * @param payload_length Length of @p payload in bytes (must be > 0).
+ * @param out_msg Output buffer of size `payload_length + NOISE_IK_INITIATOR_OVERHEAD`.
+ *
+ * @retval -1 on failure.
+ * @retval 0 on success.
+ */
+int noise_ik_write_initiator(Noise_Handshake *_Nonnull noise_handshake,
+                             const uint8_t self_static_public[_Nonnull CRYPTO_PUBLIC_KEY_SIZE],
+                             const uint8_t self_static_secret[_Nonnull CRYPTO_SECRET_KEY_SIZE],
+                             const uint8_t ephemeral_secret[_Nonnull CRYPTO_SECRET_KEY_SIZE],
+                             const uint8_t *_Nonnull payload, size_t payload_length,
+                             uint8_t *_Nonnull out_msg);
+
+/**
+ * @brief Read the Noise IK initiator message (-> e, es, s, ss) and decrypt its payload.
+ *
+ * Requires `noise_handshake->state == NOISE_HANDSHAKE_STATE_RESPONDER_READY`.
+ * Populates `noise_handshake->remote_ephemeral`, `noise_handshake->remote_static`,
+ * and advances `noise_handshake->state` to `NOISE_HANDSHAKE_STATE_RESPONDER_RECEIVED` on success.
+ *
+ * @param noise_handshake Initialized responder handshake state.
+ * @param self_static_secret Local static identity secret key.
+ * @param msg Initiator handshake message bytes (after any outer prologue).
+ * @param msg_length Length of @p msg in bytes; must equal `payload_length + NOISE_IK_INITIATOR_OVERHEAD`.
+ * @param out_payload Output buffer of size @p payload_length.
+ * @param payload_length Expected plaintext payload length in bytes (must be > 0).
+ *
+ * @retval -1 on failure.
+ * @retval 0 on success.
+ */
+int noise_ik_read_initiator(Noise_Handshake *_Nonnull noise_handshake,
+                            const uint8_t self_static_secret[_Nonnull CRYPTO_SECRET_KEY_SIZE],
+                            const uint8_t *_Nonnull msg, size_t msg_length,
+                            uint8_t *_Nonnull out_payload, size_t payload_length);
+
+/**
+ * @brief Write the Noise IK responder message (<- e, ee, se) and encrypt @p payload.
+ *
+ * Requires `noise_handshake->state == NOISE_HANDSHAKE_STATE_RESPONDER_RECEIVED`.
+ * Advances `noise_handshake->state` to `NOISE_HANDSHAKE_STATE_COMPLETE` on success.
+ *
+ * @param noise_handshake Responder handshake state after `noise_ik_read_initiator()`.
+ * @param ephemeral_secret Fresh random ephemeral secret key for this reply.
+ * @param payload Non-empty handshake payload to encrypt.
+ * @param payload_length Length of @p payload in bytes (must be > 0).
+ * @param out_msg Output buffer of size `payload_length + NOISE_IK_RESPONDER_OVERHEAD`.
+ *
+ * @retval -1 on failure.
+ * @retval 0 on success.
+ */
+int noise_ik_write_responder(Noise_Handshake *_Nonnull noise_handshake,
+                             const uint8_t ephemeral_secret[_Nonnull CRYPTO_SECRET_KEY_SIZE],
+                             const uint8_t *_Nonnull payload, size_t payload_length,
+                             uint8_t *_Nonnull out_msg);
+
+/**
+ * @brief Read the Noise IK responder message (<- e, ee, se) and decrypt its payload.
+ *
+ * Requires `noise_handshake->state == NOISE_HANDSHAKE_STATE_INITIATOR_SENT`, guaranteeing that
+ * Msg 1 (`-> e, es, s, ss`) has executed before Msg 2 (`<- e, ee, se`) is accepted.
+ * Advances `noise_handshake->state` to `NOISE_HANDSHAKE_STATE_COMPLETE` on success.
+ *
+ * @param noise_handshake Initiator handshake state after `noise_ik_write_initiator()`.
+ * @param self_static_secret Local static identity secret key.
+ * @param msg Responder handshake message bytes (after any outer framing).
+ * @param msg_length Length of @p msg in bytes; must equal `payload_length + NOISE_IK_RESPONDER_OVERHEAD`.
+ * @param out_payload Output buffer of size @p payload_length.
+ * @param payload_length Expected plaintext payload length in bytes (must be > 0).
+ *
+ * @retval -1 on failure.
+ * @retval 0 on success.
+ */
+int noise_ik_read_responder(Noise_Handshake *_Nonnull noise_handshake,
+                            const uint8_t self_static_secret[_Nonnull CRYPTO_SECRET_KEY_SIZE],
+                            const uint8_t *_Nonnull msg, size_t msg_length,
+                            uint8_t *_Nonnull out_payload, size_t payload_length);
+
+/**
+ * @brief Noise Split(): derive directional transport keys from a completed handshake.
+ *
+ * Requires `noise_handshake->state == NOISE_HANDSHAKE_STATE_COMPLETE`.
+ *
+ * @param noise_handshake Completed handshake state.
+ * @param send_key Output buffer for the transport send key.
+ * @param recv_key Output buffer for the transport receive key.
+ *
+ * @return false if the handshake is not complete or HKDF fails, true on success.
+ */
+bool noise_split(const Noise_Handshake *_Nonnull noise_handshake,
+                 uint8_t send_key[_Nonnull CRYPTO_SYMMETRIC_KEY_SIZE],
+                 uint8_t recv_key[_Nonnull CRYPTO_SYMMETRIC_KEY_SIZE]);
 
 #ifdef __cplusplus
 } /* extern "C" */

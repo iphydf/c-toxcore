@@ -479,6 +479,245 @@ TEST(Noise, HandshakeInitInitiatorRequiresPeerKey)
     EXPECT_EQ(
         noise_handshake_init(&handshake, self_pk.data(), nullptr, true, prologue, sizeof(prologue)),
         -1);
+    EXPECT_EQ(handshake.state, NOISE_HANDSHAKE_STATE_NONE);
+}
+
+TEST(Noise, IKStateMachineTestVectors)
+{
+    uint8_t init_static_pub[CRYPTO_PUBLIC_KEY_SIZE];
+    crypto_derive_public_key(init_static_pub, tv_init_static);
+
+    uint8_t resp_static_pub[CRYPTO_PUBLIC_KEY_SIZE];
+    crypto_derive_public_key(resp_static_pub, tv_resp_static);
+    ASSERT_EQ(memcmp(resp_static_pub, tv_init_remote_static, CRYPTO_PUBLIC_KEY_SIZE), 0);
+
+    // Initiator: initialize and write Msg 1 (-> e, es, s, ss)
+    Noise_Handshake hs_init = {};
+    ASSERT_EQ(noise_handshake_init(&hs_init, init_static_pub, tv_init_remote_static, true,
+                  tv_prologue, sizeof(tv_prologue)),
+        0);
+    EXPECT_EQ(hs_init.state, NOISE_HANDSHAKE_STATE_INITIATOR_READY);
+
+    uint8_t msg1[sizeof(tv_init_payload_hs) + NOISE_IK_INITIATOR_OVERHEAD];
+    ASSERT_EQ(noise_ik_write_initiator(&hs_init, init_static_pub, tv_init_static, tv_init_ephemeral,
+                  tv_init_payload_hs, sizeof(tv_init_payload_hs), msg1),
+        0);
+    EXPECT_EQ(hs_init.state, NOISE_HANDSHAKE_STATE_INITIATOR_SENT);
+    EXPECT_EQ(memcmp(msg1, tv_init_ephemeral_public, CRYPTO_PUBLIC_KEY_SIZE), 0);
+    EXPECT_EQ(memcmp(msg1 + CRYPTO_PUBLIC_KEY_SIZE, tv_init_encrypted_static_public,
+                  sizeof(tv_init_encrypted_static_public)),
+        0);
+    EXPECT_EQ(memcmp(msg1 + CRYPTO_PUBLIC_KEY_SIZE + sizeof(tv_init_encrypted_static_public),
+                  tv_init_payload_hs_encrypted, sizeof(tv_init_payload_hs_encrypted)),
+        0);
+
+    // Responder: initialize, read Msg 1, and write Msg 2 (<- e, ee, se)
+    Noise_Handshake hs_resp = {};
+    ASSERT_EQ(noise_handshake_init(
+                  &hs_resp, resp_static_pub, nullptr, false, tv_prologue, sizeof(tv_prologue)),
+        0);
+    EXPECT_EQ(hs_resp.state, NOISE_HANDSHAKE_STATE_RESPONDER_READY);
+
+    uint8_t init_payload_out[sizeof(tv_init_payload_hs)];
+    ASSERT_EQ(noise_ik_read_initiator(&hs_resp, tv_resp_static, msg1, sizeof(msg1),
+                  init_payload_out, sizeof(init_payload_out)),
+        0);
+    EXPECT_EQ(hs_resp.state, NOISE_HANDSHAKE_STATE_RESPONDER_RECEIVED);
+    EXPECT_EQ(memcmp(hs_resp.remote_static, init_static_pub, CRYPTO_PUBLIC_KEY_SIZE), 0);
+    EXPECT_EQ(memcmp(init_payload_out, tv_init_payload_hs, sizeof(tv_init_payload_hs)), 0);
+
+    uint8_t msg2[sizeof(tv_resp_payload_hs) + NOISE_IK_RESPONDER_OVERHEAD];
+    ASSERT_EQ(noise_ik_write_responder(&hs_resp, tv_resp_ephemeral, tv_resp_payload_hs,
+                  sizeof(tv_resp_payload_hs), msg2),
+        0);
+    EXPECT_EQ(hs_resp.state, NOISE_HANDSHAKE_STATE_COMPLETE);
+    EXPECT_EQ(memcmp(msg2, tv_resp_ephemeral_public, CRYPTO_PUBLIC_KEY_SIZE), 0);
+    EXPECT_EQ(memcmp(msg2 + CRYPTO_PUBLIC_KEY_SIZE, tv_resp_payload_hs_encrypted,
+                  sizeof(tv_resp_payload_hs_encrypted)),
+        0);
+
+    // Initiator: read Msg 2
+    uint8_t resp_payload_out[sizeof(tv_resp_payload_hs)];
+    ASSERT_EQ(noise_ik_read_responder(&hs_init, tv_init_static, msg2, sizeof(msg2),
+                  resp_payload_out, sizeof(resp_payload_out)),
+        0);
+    EXPECT_EQ(hs_init.state, NOISE_HANDSHAKE_STATE_COMPLETE);
+    EXPECT_EQ(memcmp(resp_payload_out, tv_resp_payload_hs, sizeof(tv_resp_payload_hs)), 0);
+
+    // Handshake hashes and Split() transport keys match test vectors
+    EXPECT_EQ(memcmp(hs_init.hash, tv_handshake_hash, CRYPTO_NOISE_BLAKE2B_HASH_SIZE), 0);
+    EXPECT_EQ(memcmp(hs_resp.hash, tv_handshake_hash, CRYPTO_NOISE_BLAKE2B_HASH_SIZE), 0);
+
+    uint8_t init_send[CRYPTO_SYMMETRIC_KEY_SIZE];
+    uint8_t init_recv[CRYPTO_SYMMETRIC_KEY_SIZE];
+    uint8_t resp_send[CRYPTO_SYMMETRIC_KEY_SIZE];
+    uint8_t resp_recv[CRYPTO_SYMMETRIC_KEY_SIZE];
+    ASSERT_TRUE(noise_split(&hs_init, init_send, init_recv));
+    ASSERT_TRUE(noise_split(&hs_resp, resp_send, resp_recv));
+    EXPECT_EQ(memcmp(init_send, resp_recv, CRYPTO_SYMMETRIC_KEY_SIZE), 0);
+    EXPECT_EQ(memcmp(init_recv, resp_send, CRYPTO_SYMMETRIC_KEY_SIZE), 0);
+    EXPECT_NE(memcmp(init_send, init_recv, CRYPTO_SYMMETRIC_KEY_SIZE), 0);
+}
+
+TEST(Noise, IKStateMachineRejectsOutOfOrderMessages)
+{
+    SimulatedEnvironment env{12345};
+    auto c_rng = env.fake_random().c_random();
+
+    PublicKey alice_pk;
+    SecretKey alice_sk;
+    PublicKey bob_pk;
+    SecretKey bob_sk;
+    crypto_new_keypair(&c_rng, alice_pk.data(), alice_sk.data());
+    crypto_new_keypair(&c_rng, bob_pk.data(), bob_sk.data());
+
+    uint8_t send_key[CRYPTO_SYMMETRIC_KEY_SIZE];
+    uint8_t recv_key[CRYPTO_SYMMETRIC_KEY_SIZE];
+    const uint8_t payload[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    uint8_t out_payload[sizeof(payload)];
+
+    // Zeroed handshake (NOISE_HANDSHAKE_STATE_NONE): all operations must fail.
+    Noise_Handshake hs_none = {};
+    uint8_t dummy_msg2[sizeof(payload) + NOISE_IK_RESPONDER_OVERHEAD] = {};
+    EXPECT_EQ(noise_ik_read_responder(&hs_none, alice_sk.data(), dummy_msg2, sizeof(dummy_msg2),
+                  out_payload, sizeof(out_payload)),
+        -1);
+    EXPECT_FALSE(noise_split(&hs_none, send_key, recv_key));
+
+    // Craft a responder Msg 2 exploiting an all-zero initiator ephemeral secret
+    // ([clamp(0)]*G) against an initiator that has only called noise_handshake_init().
+    Noise_Handshake forged_peer = {};
+    ASSERT_EQ(
+        noise_handshake_init(&forged_peer, alice_pk.data(), bob_pk.data(), true, nullptr, 0), 0);
+    PublicKey mallory_e_pk;
+    SecretKey mallory_e_sk;
+    crypto_new_keypair(&c_rng, mallory_e_pk.data(), mallory_e_sk.data());
+    uint8_t zero_sk[CRYPTO_SECRET_KEY_SIZE] = {};
+    uint8_t zero_pk[CRYPTO_PUBLIC_KEY_SIZE] = {};
+    crypto_derive_public_key(zero_pk, zero_sk);
+
+    uint8_t forged_msg2[sizeof(payload) + NOISE_IK_RESPONDER_OVERHEAD];
+    memcpy(forged_msg2, mallory_e_pk.data(), CRYPTO_PUBLIC_KEY_SIZE);
+    noise_mix_hash(forged_peer.hash, mallory_e_pk.data(), CRYPTO_PUBLIC_KEY_SIZE);
+    uint8_t temp_key[CRYPTO_SHARED_KEY_SIZE];
+    ASSERT_EQ(noise_mix_key(forged_peer.chaining_key, temp_key, mallory_e_sk.data(), zero_pk), 0);
+    ASSERT_EQ(
+        noise_mix_key(forged_peer.chaining_key, temp_key, mallory_e_sk.data(), alice_pk.data()), 0);
+    ASSERT_EQ(noise_encrypt_and_hash(forged_msg2 + CRYPTO_PUBLIC_KEY_SIZE, payload, sizeof(payload),
+                  temp_key, forged_peer.hash),
+        0);
+
+    // Initiator in NOISE_HANDSHAKE_STATE_INITIATOR_READY (before Msg 1) MUST reject Msg 2 and Split().
+    Noise_Handshake hs_init = {};
+    ASSERT_EQ(noise_handshake_init(&hs_init, alice_pk.data(), bob_pk.data(), true, nullptr, 0), 0);
+    ASSERT_EQ(hs_init.state, NOISE_HANDSHAKE_STATE_INITIATOR_READY);
+    EXPECT_EQ(noise_ik_read_responder(&hs_init, alice_sk.data(), forged_msg2, sizeof(forged_msg2),
+                  out_payload, sizeof(out_payload)),
+        -1);
+    EXPECT_EQ(hs_init.state, NOISE_HANDSHAKE_STATE_INITIATOR_READY);
+    EXPECT_FALSE(noise_split(&hs_init, send_key, recv_key));
+
+    // Responder in NOISE_HANDSHAKE_STATE_RESPONDER_READY (before Msg 1) MUST reject WriteMsg2 and Split().
+    Noise_Handshake hs_resp = {};
+    ASSERT_EQ(noise_handshake_init(&hs_resp, bob_pk.data(), nullptr, false, nullptr, 0), 0);
+    ASSERT_EQ(hs_resp.state, NOISE_HANDSHAKE_STATE_RESPONDER_READY);
+    uint8_t msg2_buf[sizeof(payload) + NOISE_IK_RESPONDER_OVERHEAD];
+    EXPECT_EQ(
+        noise_ik_write_responder(&hs_resp, mallory_e_sk.data(), payload, sizeof(payload), msg2_buf),
+        -1);
+    EXPECT_EQ(hs_resp.state, NOISE_HANDSHAKE_STATE_RESPONDER_READY);
+    EXPECT_FALSE(noise_split(&hs_resp, send_key, recv_key));
+
+    // Complete Msg 1 and verify Split() is still rejected in INITIATOR_SENT and RESPONDER_RECEIVED.
+    uint8_t init_e_sk[CRYPTO_SECRET_KEY_SIZE];
+    random_bytes(&c_rng, init_e_sk, sizeof(init_e_sk));
+    uint8_t msg1[sizeof(payload) + NOISE_IK_INITIATOR_OVERHEAD];
+    ASSERT_EQ(noise_ik_write_initiator(&hs_init, alice_pk.data(), alice_sk.data(), init_e_sk,
+                  payload, sizeof(payload), msg1),
+        0);
+    EXPECT_EQ(hs_init.state, NOISE_HANDSHAKE_STATE_INITIATOR_SENT);
+    EXPECT_FALSE(noise_split(&hs_init, send_key, recv_key));
+    // Writing Msg 1 a second time must be rejected.
+    EXPECT_EQ(noise_ik_write_initiator(&hs_init, alice_pk.data(), alice_sk.data(), init_e_sk,
+                  payload, sizeof(payload), msg1),
+        -1);
+
+    ASSERT_EQ(noise_ik_read_initiator(
+                  &hs_resp, bob_sk.data(), msg1, sizeof(msg1), out_payload, sizeof(out_payload)),
+        0);
+    EXPECT_EQ(hs_resp.state, NOISE_HANDSHAKE_STATE_RESPONDER_RECEIVED);
+    EXPECT_FALSE(noise_split(&hs_resp, send_key, recv_key));
+
+    // Complete Msg 2; reading Msg 2 a second time must be rejected.
+    ASSERT_EQ(
+        noise_ik_write_responder(&hs_resp, mallory_e_sk.data(), payload, sizeof(payload), msg2_buf),
+        0);
+    ASSERT_EQ(noise_ik_read_responder(&hs_init, alice_sk.data(), msg2_buf, sizeof(msg2_buf),
+                  out_payload, sizeof(out_payload)),
+        0);
+    EXPECT_EQ(hs_init.state, NOISE_HANDSHAKE_STATE_COMPLETE);
+    EXPECT_EQ(noise_ik_read_responder(&hs_init, alice_sk.data(), msg2_buf, sizeof(msg2_buf),
+                  out_payload, sizeof(out_payload)),
+        -1);
+    EXPECT_TRUE(noise_split(&hs_init, send_key, recv_key));
+}
+
+TEST(Noise, HandshakeInitRejectsNullPrologueWithNonZeroLength)
+{
+    SimulatedEnvironment env{12345};
+    auto c_rng = env.fake_random().c_random();
+    Noise_Handshake handshake;
+    PublicKey self_pk;
+    SecretKey self_sk;
+    PublicKey peer_pk;
+    SecretKey peer_sk;
+    crypto_new_keypair(&c_rng, self_pk.data(), self_sk.data());
+    crypto_new_keypair(&c_rng, peer_pk.data(), peer_sk.data());
+
+    EXPECT_EQ(
+        noise_handshake_init(&handshake, self_pk.data(), peer_pk.data(), true, nullptr, 1), -1);
+    EXPECT_EQ(handshake.state, NOISE_HANDSHAKE_STATE_NONE);
+
+    EXPECT_EQ(noise_handshake_init(&handshake, self_pk.data(), nullptr, false, nullptr, 4), -1);
+    EXPECT_EQ(handshake.state, NOISE_HANDSHAKE_STATE_NONE);
+
+    // Null prologue with zero length is valid.
+    EXPECT_EQ(
+        noise_handshake_init(&handshake, self_pk.data(), peer_pk.data(), true, nullptr, 0), 0);
+    EXPECT_EQ(handshake.state, NOISE_HANDSHAKE_STATE_INITIATOR_READY);
+}
+
+TEST(Noise, AeadRejectsNullAdWithNonZeroLength)
+{
+    SimulatedEnvironment env{12345};
+    auto c_rng = env.fake_random().c_random();
+
+    uint8_t key[CRYPTO_SHARED_KEY_SIZE];
+    new_symmetric_key(&c_rng, key);
+    uint8_t aead_nonce[CRYPTO_NOISE_NONCE_SIZE] = {};
+    uint8_t xaead_nonce[CRYPTO_NONCE_SIZE] = {};
+
+    const uint8_t plain[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    uint8_t enc[sizeof(plain) + CRYPTO_MAC_SIZE];
+    uint8_t dec[sizeof(plain)];
+
+    EXPECT_EQ(
+        encrypt_data_symmetric_aead(key, aead_nonce, plain, sizeof(plain), enc, nullptr, 1), -1);
+    EXPECT_EQ(
+        encrypt_data_symmetric_xaead(key, xaead_nonce, plain, sizeof(plain), enc, nullptr, 1), -1);
+
+    ASSERT_EQ(encrypt_data_symmetric_aead(key, aead_nonce, plain, sizeof(plain), enc, nullptr, 0),
+        static_cast<int>(sizeof(enc)));
+    EXPECT_EQ(decrypt_data_symmetric_aead(key, aead_nonce, enc, sizeof(enc), dec, nullptr, 1), -1);
+    EXPECT_EQ(decrypt_data_symmetric_aead(key, aead_nonce, enc, sizeof(enc), dec, nullptr, 0),
+        static_cast<int>(sizeof(plain)));
+
+    ASSERT_EQ(encrypt_data_symmetric_xaead(key, xaead_nonce, plain, sizeof(plain), enc, nullptr, 0),
+        static_cast<int>(sizeof(enc)));
+    EXPECT_EQ(
+        decrypt_data_symmetric_xaead(key, xaead_nonce, enc, sizeof(enc), dec, nullptr, 1), -1);
+    EXPECT_EQ(decrypt_data_symmetric_xaead(key, xaead_nonce, enc, sizeof(enc), dec, nullptr, 0),
+        static_cast<int>(sizeof(plain)));
 }
 
 }  // namespace

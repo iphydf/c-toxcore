@@ -32,7 +32,7 @@ extern "C" {
 #define GCC_MAX_TCP_SHARED_RELAYS 3
 
 /** Marks a peer for deletion. If gconn is null or already marked for deletion this function has no effect. */
-void gcc_mark_for_deletion(GC_Connection *_Nonnull gconn, TCP_Connections *_Nonnull tcp_conn, Group_Exit_Type type,
+void gcc_mark_for_deletion(GC_Connection *_Nonnull gconn, TCP_Connections *_Nullable tcp_conn, Group_Exit_Type type,
                            const uint8_t *_Nullable part_message, uint16_t length);
 /** @brief Decides if message need to be put in recv_array or immediately handled.
  *
@@ -147,11 +147,13 @@ bool gcc_set_direct_source(const Mono_Time *_Nonnull mono_time, GC_Connection *_
  * We keep using the current one until `gcc_start_next_session`.
  *
  * @param ipp The address of the request, or NULL if it came over TCP.
+ * @param tcp_relay Optional TCP relay advertised with the request.
  *
  * @return true on success.
  */
-bool gcc_make_next_session(GC_Connection *_Nonnull gconn, const uint8_t sender_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE], uint8_t handshake_type,
-                           const IP_Port *_Nullable ipp);
+bool gcc_make_next_session(const Random *_Nonnull rng, GC_Connection *_Nonnull gconn,
+                           const uint8_t sender_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE], uint8_t handshake_type,
+                           const IP_Port *_Nullable ipp, const Node_format *_Nullable tcp_relay);
 
 /** @brief Replace the current session with the next one. */
 void gcc_start_next_session(const Memory *_Nonnull mem, GC_Connection *_Nonnull gconn);

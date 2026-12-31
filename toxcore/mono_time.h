@@ -63,13 +63,17 @@ void mono_time_update(Mono_Time *_Nonnull mono_time);
 
 /** @brief Return current monotonic time in milliseconds (ms).
  *
- * The starting point is UNIX epoch as measured by `time()` in `mono_time_new()`.
+ * When using the default clock, the starting point is UNIX epoch as measured by
+ * `time()` in `mono_time_new()`. When a custom `current_time_callback` is
+ * supplied, a fixed deterministic non-zero epoch is used instead.
  */
 uint64_t mono_time_get_ms(const Mono_Time *_Nonnull mono_time);
 
 /** @brief Return a monotonically increasing time in seconds.
  *
- * The starting point is UNIX epoch as measured by `time()` in `mono_time_new()`.
+ * When using the default clock, the starting point is UNIX epoch as measured by
+ * `time()` in `mono_time_new()`. When a custom `current_time_callback` is
+ * supplied, a fixed deterministic non-zero epoch is used instead.
  */
 uint64_t mono_time_get(const Mono_Time *_Nonnull mono_time);
 

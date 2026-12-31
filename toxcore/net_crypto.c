@@ -84,6 +84,8 @@ typedef struct Crypto_Connection {
 
     bool noise_handshake_enabled; /* False after falling back to the legacy handshake. */
     bool legacy_ephemeral_keys_set;
+    bool peer_cookie_set;
+    uint8_t peer_cookie[COOKIE_LENGTH]; /* Saved peer cookie for NOISE_BOTH legacy fallback. */
     Noise_Handshake *_Nullable noise_handshake; /* Freed after Split(). */
     uint8_t send_key[CRYPTO_SHARED_KEY_SIZE]; /* Noise transport key for sent packets. */
     uint8_t recv_key[CRYPTO_SHARED_KEY_SIZE]; /* Noise transport key for received packets. */
@@ -215,25 +217,26 @@ static void noise_handshake_free(const Memory *_Nonnull mem, Noise_Handshake *_N
  * Standard Split() keys are for the handshake cipher (ChaChaPoly, 12-byte
  * nonce). We use them with XChaCha20-Poly1305 (24-byte nonce) instead, to keep
  * the packet format, which only sends 2 bytes of the nonce.
+ *
+ * @return false if the handshake is missing or not complete, true on success.
  */
-static void noise_split_and_cleanup(const Memory *_Nonnull mem, Crypto_Connection *_Nonnull conn)
+static bool noise_split_and_cleanup(const Memory *_Nonnull mem, Crypto_Connection *_Nonnull conn)
 {
     if (conn->noise_handshake == nullptr) {
-        return;
+        return false;
     }
 
-    if (conn->noise_handshake->initiator) {
-        noise_hkdf(conn->send_key, CRYPTO_SYMMETRIC_KEY_SIZE, conn->recv_key, CRYPTO_SYMMETRIC_KEY_SIZE,
-                   nullptr, 0, conn->noise_handshake->chaining_key);
-    } else {
-        noise_hkdf(conn->recv_key, CRYPTO_SYMMETRIC_KEY_SIZE, conn->send_key, CRYPTO_SYMMETRIC_KEY_SIZE,
-                   nullptr, 0, conn->noise_handshake->chaining_key);
+    if (!noise_split(conn->noise_handshake, conn->send_key, conn->recv_key)) {
+        return false;
     }
 
     memset(conn->send_nonce, 0, CRYPTO_NONCE_SIZE);
     memset(conn->recv_nonce, 0, CRYPTO_NONCE_SIZE);
 
+    crypto_memzero(conn->peer_cookie, COOKIE_LENGTH);
+    conn->peer_cookie_set = false;
     noise_handshake_free(mem, &conn->noise_handshake);
+    return true;
 }
 
 /** @brief Compares our key with the peer's when both of us sent an initiator packet.
@@ -630,6 +633,10 @@ static int create_noise_initiator_handshake(const Net_Crypto *_Nonnull c, uint8_
 {
     LOGGER_DEBUG(c->log, "Noise: initiator");
 
+    if (!noise_handshake->initiator || noise_handshake->state != NOISE_HANDSHAKE_STATE_INITIATOR_READY) {
+        return -1;
+    }
+
     packet[0] = NET_PACKET_CRYPTO_NOISE_HS;
     packet[1] = NOISE_PROTOCOL_VERSION;
     memcpy(packet + 2, peer_cookie, COOKIE_LENGTH);
@@ -644,57 +651,31 @@ static int create_noise_initiator_handshake(const Net_Crypto *_Nonnull c, uint8_
         return -1;
     }
 
-    crypto_new_keypair(c->rng, noise_handshake->ephemeral_public, noise_handshake->ephemeral_private);
-
-    uint8_t *const hs = packet + 1 + NOISE_HANDSHAKE_PROLOGUE_LENGTH;
-
-    /* e */
-    memcpy(hs, noise_handshake->ephemeral_public, CRYPTO_PUBLIC_KEY_SIZE);
-    noise_mix_hash(noise_handshake->hash, noise_handshake->ephemeral_public, CRYPTO_PUBLIC_KEY_SIZE);
-
-    /* es */
-    uint8_t noise_handshake_temp_key[CRYPTO_SHARED_KEY_SIZE];
-
-    if (noise_mix_key(noise_handshake->chaining_key, noise_handshake_temp_key, noise_handshake->ephemeral_private, noise_handshake->remote_static) != 0) {
-        return -1;
-    }
-
-    /* s */
-    if (noise_encrypt_and_hash(hs + CRYPTO_PUBLIC_KEY_SIZE, c->self_id_public_key, CRYPTO_PUBLIC_KEY_SIZE, noise_handshake_temp_key,
-                               noise_handshake->hash) != 0) {
-        crypto_memzero(noise_handshake_temp_key, CRYPTO_SHARED_KEY_SIZE);
-        return -1;
-    }
-
-    /* ss */
-    if (noise_mix_key(noise_handshake->chaining_key, noise_handshake_temp_key, c->self_id_secret_key, noise_handshake->remote_static) != 0) {
-        crypto_memzero(noise_handshake_temp_key, CRYPTO_SHARED_KEY_SIZE);
-        return -1;
-    }
-
     /* Our own cookie, for the responder to echo back. */
     uint8_t handshake_payload_plain[NOISE_HANDSHAKE_PAYLOAD_PLAIN_LENGTH_INITIATOR];
-
     uint8_t cookie_plain[COOKIE_DATA_LENGTH];
     memcpy(cookie_plain, noise_handshake->remote_static, CRYPTO_PUBLIC_KEY_SIZE);
     memcpy(cookie_plain + CRYPTO_PUBLIC_KEY_SIZE, peer_dht_public_key, CRYPTO_PUBLIC_KEY_SIZE);
 
     if (create_cookie(c->mem, c->rng, c->mono_time, handshake_payload_plain,
                       cookie_plain, c->cookie_symmetric_key) != 0) {
-        crypto_memzero(noise_handshake_temp_key, CRYPTO_SHARED_KEY_SIZE);
         return -1;
     }
 
-    if (noise_encrypt_and_hash(hs + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_MAC_SIZE,
-                               handshake_payload_plain, sizeof(handshake_payload_plain), noise_handshake_temp_key,
-                               noise_handshake->hash) != 0) {
-        crypto_memzero(noise_handshake_temp_key, CRYPTO_SHARED_KEY_SIZE);
-        crypto_memzero(handshake_payload_plain, NOISE_HANDSHAKE_PAYLOAD_PLAIN_LENGTH_INITIATOR);
+    uint8_t ephemeral_secret[CRYPTO_SECRET_KEY_SIZE];
+    random_bytes(c->rng, ephemeral_secret, sizeof(ephemeral_secret));
+
+    const int res = noise_ik_write_initiator(
+                        noise_handshake, c->self_id_public_key, c->self_id_secret_key, ephemeral_secret,
+                        handshake_payload_plain, sizeof(handshake_payload_plain),
+                        packet + 1 + NOISE_HANDSHAKE_PROLOGUE_LENGTH);
+
+    crypto_memzero(ephemeral_secret, sizeof(ephemeral_secret));
+    crypto_memzero(handshake_payload_plain, sizeof(handshake_payload_plain));
+
+    if (res != 0) {
         return -1;
     }
-
-    crypto_memzero(noise_handshake_temp_key, CRYPTO_SHARED_KEY_SIZE);
-    crypto_memzero(handshake_payload_plain, NOISE_HANDSHAKE_PAYLOAD_PLAIN_LENGTH_INITIATOR);
 
     return NOISE_HANDSHAKE_PACKET_LENGTH_INITIATOR;
 }
@@ -713,42 +694,20 @@ static int create_noise_responder_handshake(const Net_Crypto *_Nonnull c, uint8_
 {
     LOGGER_DEBUG(c->log, "Noise: responder");
 
-    uint8_t *const hs = packet + 2;
+    uint8_t ephemeral_secret[CRYPTO_SECRET_KEY_SIZE];
+    random_bytes(c->rng, ephemeral_secret, sizeof(ephemeral_secret));
 
-    /* e */
-    memcpy(hs, noise_handshake->ephemeral_public, CRYPTO_PUBLIC_KEY_SIZE);
-    noise_mix_hash(noise_handshake->hash, noise_handshake->ephemeral_public, CRYPTO_PUBLIC_KEY_SIZE);
+    const int res = noise_ik_write_responder(
+                        noise_handshake, ephemeral_secret, peer_cookie, COOKIE_LENGTH, packet + 2);
 
-    /* ee */
-    uint8_t noise_handshake_temp_key[CRYPTO_SHARED_KEY_SIZE];
+    crypto_memzero(ephemeral_secret, sizeof(ephemeral_secret));
 
-    if (noise_mix_key(noise_handshake->chaining_key, noise_handshake_temp_key, noise_handshake->ephemeral_private, noise_handshake->remote_ephemeral) != 0) {
-        return -1;
-    }
-
-    /* se: our ephemeral key with the initiator's static key */
-    if (noise_mix_key(noise_handshake->chaining_key, noise_handshake_temp_key, noise_handshake->ephemeral_private, noise_handshake->remote_static) != 0) {
-        crypto_memzero(noise_handshake_temp_key, CRYPTO_SHARED_KEY_SIZE);
-        return -1;
-    }
-
-    /* The initiator's cookie, echoed back. */
-    uint8_t handshake_payload_plain[NOISE_HANDSHAKE_PAYLOAD_PLAIN_LENGTH_RESPONDER];
-    memcpy(handshake_payload_plain, peer_cookie, COOKIE_LENGTH);
-
-    if (noise_encrypt_and_hash(hs + CRYPTO_PUBLIC_KEY_SIZE,
-                               handshake_payload_plain, sizeof(handshake_payload_plain), noise_handshake_temp_key,
-                               noise_handshake->hash) != 0) {
-        crypto_memzero(noise_handshake_temp_key, CRYPTO_SHARED_KEY_SIZE);
-        crypto_memzero(handshake_payload_plain, NOISE_HANDSHAKE_PAYLOAD_PLAIN_LENGTH_RESPONDER);
+    if (res != 0) {
         return -1;
     }
 
     packet[0] = NET_PACKET_CRYPTO_NOISE_HS;
     packet[1] = NOISE_PROTOCOL_VERSION;
-
-    crypto_memzero(noise_handshake_temp_key, CRYPTO_SHARED_KEY_SIZE);
-    crypto_memzero(handshake_payload_plain, NOISE_HANDSHAKE_PAYLOAD_PLAIN_LENGTH_RESPONDER);
 
     return NOISE_HANDSHAKE_PACKET_LENGTH_RESPONDER;
 }
@@ -810,8 +769,8 @@ static bool handle_noise_initiator_handshake(const Net_Crypto *_Nonnull c, uint8
         uint8_t peer_cookie[_Nonnull COOKIE_LENGTH], const uint8_t *_Nonnull packet, uint16_t packet_length,
         Noise_Handshake *_Nonnull noise_handshake)
 {
-    if (packet_length != NOISE_HANDSHAKE_PACKET_LENGTH_INITIATOR) {
-        LOGGER_DEBUG(c->log, "Noise responder: unexpected packet length %u (expected %u)",
+    if (packet_length != NOISE_HANDSHAKE_PACKET_LENGTH_INITIATOR || packet[0] != NET_PACKET_CRYPTO_NOISE_HS) {
+        LOGGER_DEBUG(c->log, "Noise responder: unexpected packet type/length (%u, expected %u)",
                      packet_length, (unsigned int)NOISE_HANDSHAKE_PACKET_LENGTH_INITIATOR);
         return false;
     }
@@ -828,50 +787,21 @@ static bool handle_noise_initiator_handshake(const Net_Crypto *_Nonnull c, uint8
         return false;
     }
 
-    const uint8_t *const hs = packet + 1 + NOISE_HANDSHAKE_PROLOGUE_LENGTH;
-
-    /* e */
-    memcpy(noise_handshake->remote_ephemeral, hs, CRYPTO_PUBLIC_KEY_SIZE);
-    noise_mix_hash(noise_handshake->hash, noise_handshake->remote_ephemeral, CRYPTO_PUBLIC_KEY_SIZE);
-
-    /* es */
-    uint8_t noise_handshake_temp_key[CRYPTO_SHARED_KEY_SIZE];
-
-    if (noise_mix_key(noise_handshake->chaining_key, noise_handshake_temp_key, c->self_id_secret_key, noise_handshake->remote_ephemeral) != 0) {
-        LOGGER_DEBUG(c->log, "responder: Noise MixKey(es) failed");
-        return false;
-    }
-
-    /* s */
-    if (noise_decrypt_and_hash(noise_handshake->remote_static, hs + CRYPTO_PUBLIC_KEY_SIZE, CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_MAC_SIZE,
-                               noise_handshake_temp_key, noise_handshake->hash) != CRYPTO_PUBLIC_KEY_SIZE) {
-        LOGGER_DEBUG(c->log, "responder: failed to decrypt the initiator's static key");
-        crypto_memzero(noise_handshake_temp_key, CRYPTO_SHARED_KEY_SIZE);
-        return false;
-    }
-
-    /* ss */
-    if (noise_mix_key(noise_handshake->chaining_key, noise_handshake_temp_key, c->self_id_secret_key, noise_handshake->remote_static) != 0) {
-        LOGGER_DEBUG(c->log, "responder: Noise MixKey(ss) failed");
-        crypto_memzero(noise_handshake_temp_key, CRYPTO_SHARED_KEY_SIZE);
-        return false;
-    }
-
     uint8_t handshake_payload_plain[NOISE_HANDSHAKE_PAYLOAD_PLAIN_LENGTH_INITIATOR];
+    const size_t msg_len = NOISE_HANDSHAKE_PACKET_LENGTH_INITIATOR - (1 + NOISE_HANDSHAKE_PROLOGUE_LENGTH);
 
-    if (noise_decrypt_and_hash(handshake_payload_plain, hs + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_MAC_SIZE,
-                               sizeof(handshake_payload_plain) + CRYPTO_MAC_SIZE, noise_handshake_temp_key,
-                               noise_handshake->hash) != sizeof(handshake_payload_plain)) {
-        LOGGER_DEBUG(c->log, "responder: failed to decrypt the handshake payload");
-        crypto_memzero(noise_handshake_temp_key, CRYPTO_SHARED_KEY_SIZE);
+    if (noise_ik_read_initiator(noise_handshake, c->self_id_secret_key,
+                                packet + 1 + NOISE_HANDSHAKE_PROLOGUE_LENGTH, msg_len,
+                                handshake_payload_plain, sizeof(handshake_payload_plain)) != 0) {
+        LOGGER_DEBUG(c->log, "responder: failed to process Noise initiator message");
+        crypto_memzero(handshake_payload_plain, sizeof(handshake_payload_plain));
         return false;
     }
-
-    crypto_memzero(noise_handshake_temp_key, CRYPTO_SHARED_KEY_SIZE);
 
     /* The peer's static key must be the one our cookie was made for. */
     if (!pk_equal(cookie_plain, noise_handshake->remote_static)) {
-        crypto_memzero(handshake_payload_plain, NOISE_HANDSHAKE_PAYLOAD_PLAIN_LENGTH_INITIATOR);
+        crypto_memzero(handshake_payload_plain, sizeof(handshake_payload_plain));
+        noise_handshake->state = NOISE_HANDSHAKE_STATE_NONE;
         return false;
     }
 
@@ -881,10 +811,7 @@ static bool handle_noise_initiator_handshake(const Net_Crypto *_Nonnull c, uint8
     /* The cookie also has the peer's DHT key. */
     memcpy(peer_dht_public_key, cookie_plain + CRYPTO_PUBLIC_KEY_SIZE, CRYPTO_PUBLIC_KEY_SIZE);
 
-    crypto_memzero(handshake_payload_plain, NOISE_HANDSHAKE_PAYLOAD_PLAIN_LENGTH_INITIATOR);
-
-    /* Our ephemeral key, for the reply. Only made now that the packet checks out. */
-    crypto_new_keypair(c->rng, noise_handshake->ephemeral_public, noise_handshake->ephemeral_private);
+    crypto_memzero(handshake_payload_plain, sizeof(handshake_payload_plain));
 
     return true;
 }
@@ -901,62 +828,47 @@ static bool handle_noise_initiator_handshake(const Net_Crypto *_Nonnull c, uint8
 static bool handle_noise_responder_handshake(const Net_Crypto *_Nonnull c, uint8_t peer_dht_public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE],
         const uint8_t *_Nonnull packet, uint16_t packet_length, Noise_Handshake *_Nonnull noise_handshake)
 {
-    if (packet_length != NOISE_HANDSHAKE_PACKET_LENGTH_RESPONDER) {
-        LOGGER_DEBUG(c->log, "Noise initiator: unexpected packet length %u (expected %u)",
+    if (packet_length != NOISE_HANDSHAKE_PACKET_LENGTH_RESPONDER || packet[0] != NET_PACKET_CRYPTO_NOISE_HS) {
+        LOGGER_DEBUG(c->log, "Noise initiator: unexpected packet type/length (%u, expected %u)",
                      packet_length, (unsigned int)NOISE_HANDSHAKE_PACKET_LENGTH_RESPONDER);
         return false;
     }
 
-    const uint8_t *const hs = packet + 2;
-
-    memcpy(noise_handshake->remote_ephemeral, hs, CRYPTO_PUBLIC_KEY_SIZE);
-    noise_mix_hash(noise_handshake->hash, noise_handshake->remote_ephemeral, CRYPTO_PUBLIC_KEY_SIZE);
-
-    /* ee */
-    uint8_t noise_handshake_temp_key[CRYPTO_SHARED_KEY_SIZE];
-
-    if (noise_mix_key(noise_handshake->chaining_key, noise_handshake_temp_key, noise_handshake->ephemeral_private, noise_handshake->remote_ephemeral) != 0) {
-        LOGGER_DEBUG(c->log, "initiator: Noise MixKey(ee) failed");
-        return false;
-    }
-
-    /* se: our static key with the responder's ephemeral key */
-    if (noise_mix_key(noise_handshake->chaining_key, noise_handshake_temp_key, c->self_id_secret_key, noise_handshake->remote_ephemeral) != 0) {
-        LOGGER_DEBUG(c->log, "initiator: Noise MixKey(se) failed");
-        crypto_memzero(noise_handshake_temp_key, CRYPTO_SHARED_KEY_SIZE);
+    if (!noise_handshake->initiator || noise_handshake->state != NOISE_HANDSHAKE_STATE_INITIATOR_SENT) {
+        LOGGER_DEBUG(c->log, "Noise initiator: responder packet rejected in state %u", noise_handshake->state);
         return false;
     }
 
     uint8_t handshake_payload_plain[NOISE_HANDSHAKE_PAYLOAD_PLAIN_LENGTH_RESPONDER];
 
-    if (noise_decrypt_and_hash(handshake_payload_plain, hs + CRYPTO_PUBLIC_KEY_SIZE,
-                               sizeof(handshake_payload_plain) + CRYPTO_MAC_SIZE, noise_handshake_temp_key,
-                               noise_handshake->hash) != sizeof(handshake_payload_plain)) {
-        LOGGER_DEBUG(c->log, "initiator: failed to decrypt the handshake payload");
-        crypto_memzero(noise_handshake_temp_key, CRYPTO_SHARED_KEY_SIZE);
+    if (noise_ik_read_responder(noise_handshake, c->self_id_secret_key,
+                                packet + 2, packet_length - 2,
+                                handshake_payload_plain, sizeof(handshake_payload_plain)) != 0) {
+        LOGGER_DEBUG(c->log, "initiator: failed to process Noise responder message");
+        crypto_memzero(handshake_payload_plain, sizeof(handshake_payload_plain));
         return false;
     }
-
-    crypto_memzero(noise_handshake_temp_key, CRYPTO_SHARED_KEY_SIZE);
 
     /* Our cookie, echoed back by the responder. */
     uint8_t cookie_plain[COOKIE_DATA_LENGTH];
 
     if (open_cookie(c->mem, c->mono_time, cookie_plain, handshake_payload_plain, c->cookie_symmetric_key) != 0) {
-        crypto_memzero(handshake_payload_plain, NOISE_HANDSHAKE_PAYLOAD_PLAIN_LENGTH_RESPONDER);
+        crypto_memzero(handshake_payload_plain, sizeof(handshake_payload_plain));
+        noise_handshake->state = NOISE_HANDSHAKE_STATE_NONE;
         return false;
     }
 
     /* The responder must be the peer our cookie was made for. */
     if (!pk_equal(cookie_plain, noise_handshake->remote_static)) {
-        crypto_memzero(handshake_payload_plain, NOISE_HANDSHAKE_PAYLOAD_PLAIN_LENGTH_RESPONDER);
+        crypto_memzero(handshake_payload_plain, sizeof(handshake_payload_plain));
+        noise_handshake->state = NOISE_HANDSHAKE_STATE_NONE;
         return false;
     }
 
     /* The cookie also has the peer's DHT key. */
     memcpy(peer_dht_public_key, cookie_plain + CRYPTO_PUBLIC_KEY_SIZE, CRYPTO_PUBLIC_KEY_SIZE);
 
-    crypto_memzero(handshake_payload_plain, NOISE_HANDSHAKE_PAYLOAD_PLAIN_LENGTH_RESPONDER);
+    crypto_memzero(handshake_payload_plain, sizeof(handshake_payload_plain));
 
     return true;
 }
@@ -978,7 +890,7 @@ static bool handle_legacy_handshake(const Net_Crypto *_Nonnull c, uint8_t recv_n
                                     uint8_t peer_cookie[_Nonnull COOKIE_LENGTH], const uint8_t *_Nonnull packet, uint16_t packet_length,
                                     const uint8_t expected_peer_id_pk[_Nullable CRYPTO_PUBLIC_KEY_SIZE])
 {
-    if (packet_length != HANDSHAKE_PACKET_LENGTH) {
+    if (packet_length != HANDSHAKE_PACKET_LENGTH || packet[0] != NET_PACKET_CRYPTO_HS) {
         return false;
     }
 
@@ -1903,6 +1815,56 @@ static int send_temp_packet(const Net_Crypto *_Nonnull c, int crypt_connection_i
     return 0;
 }
 
+/** @brief Build a Noise handshake packet on a scratch copy and queue it as temp_packet.
+ *
+ * Only commits `*noise_handshake` after own-cookie validation, packet construction,
+ * and `new_temp_packet()` all succeed. Caller must call `send_temp_packet()`.
+ *
+ * @retval -1 on failure (neither `*noise_handshake` nor `conn->temp_packet` is modified).
+ * @retval 0 on success.
+ */
+static int prepare_noise_handshake(const Net_Crypto *_Nonnull c, int crypt_connection_id,
+                                   const uint8_t cookie[_Nonnull COOKIE_LENGTH],
+                                   const uint8_t dht_public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE],
+                                   Noise_Handshake *_Nonnull noise_handshake)
+{
+    if (get_crypto_connection(c, crypt_connection_id) == nullptr) {
+        return -1;
+    }
+
+    // Peers never send us our own cookies.
+    uint8_t cookie_plain[COOKIE_DATA_LENGTH];
+
+    if (open_cookie(c->mem, c->mono_time, cookie_plain, cookie, c->cookie_symmetric_key) == 0) {
+        return -1;
+    }
+
+    Noise_Handshake scratch = *noise_handshake;
+    LOGGER_DEBUG(c->log, "noise_handshake->initiator: %d", scratch.initiator);
+
+    if (scratch.initiator) {
+        uint8_t handshake_packet[NOISE_HANDSHAKE_PACKET_LENGTH_INITIATOR];
+
+        if (create_noise_initiator_handshake(c, handshake_packet, cookie, dht_public_key, &scratch) != sizeof(handshake_packet)
+                || new_temp_packet(c, crypt_connection_id, handshake_packet, sizeof(handshake_packet)) != 0) {
+            crypto_memzero(&scratch, sizeof(scratch));
+            return -1;
+        }
+    } else { /* responder */
+        uint8_t handshake_packet[NOISE_HANDSHAKE_PACKET_LENGTH_RESPONDER];
+
+        if (create_noise_responder_handshake(c, handshake_packet, cookie, &scratch) != sizeof(handshake_packet)
+                || new_temp_packet(c, crypt_connection_id, handshake_packet, sizeof(handshake_packet)) != 0) {
+            crypto_memzero(&scratch, sizeof(scratch));
+            return -1;
+        }
+    }
+
+    *noise_handshake = scratch;
+    crypto_memzero(&scratch, sizeof(scratch));
+    return 0;
+}
+
 /** @brief Create a handshake packet and set it as a temp packet.
  * @param cookie must be COOKIE_LENGTH.
  *
@@ -1918,37 +1880,18 @@ static int create_send_handshake(const Net_Crypto *_Nonnull c, int crypt_connect
         return -1;
     }
 
-    // Peers never send us our own cookies.
-    uint8_t cookie_plain[COOKIE_DATA_LENGTH];
-
-    if (open_cookie(c->mem, c->mono_time, cookie_plain, cookie, c->cookie_symmetric_key) == 0) {
-        return -1;
-    }
-
     if (conn->noise_handshake_enabled && conn->noise_handshake != nullptr) {
-        LOGGER_DEBUG(c->log, "conn->noise_handshake->initiator: %d", conn->noise_handshake->initiator);
-        if (conn->noise_handshake->initiator) {
-            uint8_t handshake_packet[NOISE_HANDSHAKE_PACKET_LENGTH_INITIATOR];
-
-            if (create_noise_initiator_handshake(c, handshake_packet, cookie, dht_public_key, conn->noise_handshake) != sizeof(handshake_packet)) {
-                return -1;
-            }
-
-            if (new_temp_packet(c, crypt_connection_id, handshake_packet, sizeof(handshake_packet)) != 0) {
-                return -1;
-            }
-        } else { /* responder */
-            uint8_t handshake_packet[NOISE_HANDSHAKE_PACKET_LENGTH_RESPONDER];
-
-            if (create_noise_responder_handshake(c, handshake_packet, cookie, conn->noise_handshake) != sizeof(handshake_packet)) {
-                return -1;
-            }
-
-            if (new_temp_packet(c, crypt_connection_id, handshake_packet, sizeof(handshake_packet)) != 0) {
-                return -1;
-            }
+        if (prepare_noise_handshake(c, crypt_connection_id, cookie, dht_public_key, conn->noise_handshake) != 0) {
+            return -1;
         }
     } else if (c->handshake_mode != CRYPTO_HANDSHAKE_MODE_NOISE_ONLY) { /* legacy handshake */
+        // Peers never send us our own cookies.
+        uint8_t cookie_plain[COOKIE_DATA_LENGTH];
+
+        if (open_cookie(c->mem, c->mono_time, cookie_plain, cookie, c->cookie_symmetric_key) == 0) {
+            return -1;
+        }
+
         uint8_t handshake_packet[HANDSHAKE_PACKET_LENGTH];
 
         if (create_legacy_handshake(c, handshake_packet, cookie, conn->send_nonce, conn->ephemeral_public_key,
@@ -1965,6 +1908,40 @@ static int create_send_handshake(const Net_Crypto *_Nonnull c, int crypt_connect
 
     send_temp_packet(c, crypt_connection_id);
     return 0;
+}
+
+/** @brief Send a legacy handshake probe alongside Noise after unanswered Noise tries.
+ *
+ * Keeps `conn->noise_handshake` and `conn->temp_packet` alive so a delayed or
+ * retransmitted Noise reply can still complete a Noise session, while a legacy-only
+ * peer can reply with a legacy handshake and trigger the normal legacy transition.
+ */
+static void send_legacy_handshake_fallback(Net_Crypto *_Nonnull c, int crypt_connection_id)
+{
+    Crypto_Connection *conn = get_crypto_connection(c, crypt_connection_id);
+
+    if (conn == nullptr || !conn->peer_cookie_set) {
+        return;
+    }
+
+    LOGGER_DEBUG(c->log, "Noise initiator received no reply after %u tries; probing legacy handshake",
+                 conn->temp_packet_num_sent);
+
+    if (!conn->legacy_ephemeral_keys_set) {
+        crypto_new_keypair(c->rng, conn->ephemeral_public_key, conn->ephemeral_secret_key);
+        random_nonce(c->rng, conn->send_nonce);
+        conn->legacy_ephemeral_keys_set = true;
+    }
+
+    uint8_t handshake_packet[HANDSHAKE_PACKET_LENGTH];
+
+    if (create_legacy_handshake(c, handshake_packet, conn->peer_cookie, conn->send_nonce,
+                                conn->ephemeral_public_key, conn->peer_id_public_key,
+                                conn->peer_dht_public_key) != sizeof(handshake_packet)) {
+        return;
+    }
+
+    send_packet_to(c, crypt_connection_id, handshake_packet, sizeof(handshake_packet));
 }
 
 /** @brief Send a kill packet.
@@ -2208,6 +2185,10 @@ static int handle_packet_cookie_response(const Net_Crypto *_Nonnull c, int crypt
             if (create_send_handshake(c, crypt_connection_id, cookie, conn->peer_dht_public_key) != 0) {
                 return -1;
             }
+            if (c->handshake_mode == CRYPTO_HANDSHAKE_MODE_NOISE_BOTH) {
+                memcpy(conn->peer_cookie, cookie, COOKIE_LENGTH);
+                conn->peer_cookie_set = true;
+            }
         } else {
             return -1;
         }
@@ -2282,14 +2263,16 @@ static int noise_respond_to_initiator(Net_Crypto *_Nonnull c, int crypt_connecti
         LOGGER_DEBUG(c->log, "simultaneous open: becoming the responder");
     }
 
-    *noise_handshake = scratch;
-    crypto_memzero(&scratch, sizeof(scratch));
-
-    if (create_send_handshake(c, crypt_connection_id, cookie, dht_public_key) != 0) {
+    /* Build and queue the responder packet on scratch before committing, so a
+     * reflected own-cookie or allocation failure leaves conn->noise_handshake intact. */
+    if (prepare_noise_handshake(c, crypt_connection_id, cookie, dht_public_key, &scratch) != 0) {
+        crypto_memzero(&scratch, sizeof(scratch));
         return -1;
     }
 
-    conn->status = CRYPTO_CONN_HANDSHAKE_SENT;
+    *noise_handshake = scratch;
+    crypto_memzero(&scratch, sizeof(scratch));
+    send_temp_packet(c, crypt_connection_id);
     return 0;
 }
 
@@ -2310,26 +2293,45 @@ static int handle_noise_hs(Net_Crypto *_Nonnull c, int crypt_connection_id,
                            uint8_t dht_public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE],
                            uint8_t cookie[_Nonnull COOKIE_LENGTH])
 {
-    if (conn->noise_handshake == nullptr) {
+    if (conn->noise_handshake == nullptr || length == 0) {
         return -1;
     }
 
     /* A legacy packet while Noise is active. Only drop the Noise state once the
-     * packet turns out to be valid. */
+     * packet turns out to be valid and matches the peer's DHT key. */
     if (packet[0] == NET_PACKET_CRYPTO_HS
             && c->handshake_mode == CRYPTO_HANDSHAKE_MODE_NOISE_BOTH) {
         uint8_t peer_id_public_key[CRYPTO_PUBLIC_KEY_SIZE];
-        if (!handle_legacy_handshake(c, conn->recv_nonce, conn->peer_ephemeral_public_key,
+        uint8_t recv_nonce[CRYPTO_NONCE_SIZE];
+        uint8_t peer_ephemeral_pk[CRYPTO_PUBLIC_KEY_SIZE];
+        if (!handle_legacy_handshake(c, recv_nonce, peer_ephemeral_pk,
                                      peer_id_public_key, dht_public_key, cookie,
                                      packet, length, conn->peer_id_public_key)) {
             return -1;
         }
+        if (!pk_equal(dht_public_key, conn->peer_dht_public_key)) {
+            return 0;
+        }
+        uint8_t cookie_plain[COOKIE_DATA_LENGTH];
+        if (open_cookie(c->mem, c->mono_time, cookie_plain, cookie, c->cookie_symmetric_key) == 0) {
+            return -1;
+        }
+        memcpy(conn->recv_nonce, recv_nonce, CRYPTO_NONCE_SIZE);
+        memcpy(conn->peer_ephemeral_public_key, peer_ephemeral_pk, CRYPTO_PUBLIC_KEY_SIZE);
         noise_handshake_free(c->mem, &conn->noise_handshake);
         conn->noise_handshake_enabled = false;
-        crypto_new_keypair(c->rng, conn->ephemeral_public_key, conn->ephemeral_secret_key);
-        random_nonce(c->rng, conn->send_nonce);
-        conn->legacy_ephemeral_keys_set = true;
+        crypto_memzero(conn->peer_cookie, COOKIE_LENGTH);
+        conn->peer_cookie_set = false;
+        if (!conn->legacy_ephemeral_keys_set) {
+            crypto_new_keypair(c->rng, conn->ephemeral_public_key, conn->ephemeral_secret_key);
+            random_nonce(c->rng, conn->send_nonce);
+            conn->legacy_ephemeral_keys_set = true;
+        }
         return 0;
+    }
+
+    if (packet[0] != NET_PACKET_CRYPTO_NOISE_HS) {
+        return -1;
     }
 
     if (length < 2 || packet[1] != NOISE_PROTOCOL_VERSION) {
@@ -2346,9 +2348,12 @@ static int handle_noise_hs(Net_Crypto *_Nonnull c, int crypt_connection_id,
         return -1;
     }
 
-    if (!conn->noise_handshake->initiator) {
+    if (conn->status != CRYPTO_CONN_HANDSHAKE_SENT
+            || !conn->noise_handshake->initiator
+            || conn->noise_handshake->state != NOISE_HANDSHAKE_STATE_INITIATOR_SENT) {
         /* Drop it. Killing the connection here broke real-world connections. */
-        LOGGER_DEBUG(c->log, "responder: dropping a responder packet");
+        LOGGER_DEBUG(c->log, "Noise: dropping unexpected responder packet (status=%u, initiator=%d, state=%u)",
+                     conn->status, conn->noise_handshake->initiator, conn->noise_handshake->state);
         return -1;
     }
 
@@ -2359,6 +2364,12 @@ static int handle_noise_hs(Net_Crypto *_Nonnull c, int crypt_connection_id,
     if (!handle_noise_responder_handshake(c, dht_public_key, packet, length, &scratch)) {
         crypto_memzero(&scratch, sizeof(scratch));
         return -1;
+    }
+
+    /* Do not advance handshake state if the peer's DHT key changed; caller handles callback. */
+    if (!pk_equal(dht_public_key, conn->peer_dht_public_key)) {
+        crypto_memzero(&scratch, sizeof(scratch));
+        return 0;
     }
 
     *conn->noise_handshake = scratch;
@@ -2405,17 +2416,29 @@ static int handle_packet_crypto_hs(Net_Crypto *_Nonnull c, int crypt_connection_
             return -1;
         }
     } else { /* legacy handshake */
+        if (length == 0 || packet[0] != NET_PACKET_CRYPTO_HS) {
+            return -1;
+        }
+
         uint8_t peer_id_public_key[CRYPTO_PUBLIC_KEY_SIZE];
-        if (!handle_legacy_handshake(c, conn->recv_nonce, conn->peer_ephemeral_public_key, peer_id_public_key, dht_public_key, cookie,
+        uint8_t recv_nonce[CRYPTO_NONCE_SIZE];
+        uint8_t peer_ephemeral_pk[CRYPTO_PUBLIC_KEY_SIZE];
+        if (!handle_legacy_handshake(c, recv_nonce, peer_ephemeral_pk, peer_id_public_key, dht_public_key, cookie,
                                      packet, length, conn->peer_id_public_key)) {
             return -1;
+        }
+        if (pk_equal(dht_public_key, conn->peer_dht_public_key)) {
+            memcpy(conn->recv_nonce, recv_nonce, CRYPTO_NONCE_SIZE);
+            memcpy(conn->peer_ephemeral_public_key, peer_ephemeral_pk, CRYPTO_PUBLIC_KEY_SIZE);
         }
     }
 
     if (pk_equal(dht_public_key, conn->peer_dht_public_key)) {
         if (conn->noise_handshake_enabled && conn->noise_handshake != nullptr) {
+            if (!noise_split_and_cleanup(c->mem, conn)) {
+                return -1;
+            }
             conn->status = CRYPTO_CONN_NOT_CONFIRMED;
-            noise_split_and_cleanup(c->mem, conn);
         } else { /* legacy handshake */
             if (encrypt_precompute(conn->peer_ephemeral_public_key, conn->ephemeral_secret_key, conn->shared_key) != 0) {
                 return -1;
@@ -2728,7 +2751,7 @@ static int handle_new_connection_handshake(Net_Crypto *_Nonnull c, const Destina
 
         /* friend_connection looks up the friend by this key. */
         memcpy(n_c.peer_id_public_key, noise_hs->remote_static, CRYPTO_PUBLIC_KEY_SIZE);
-    } else if (c->handshake_mode != CRYPTO_HANDSHAKE_MODE_NOISE_ONLY) { /* legacy handshake */
+    } else if (packet[0] == NET_PACKET_CRYPTO_HS && c->handshake_mode != CRYPTO_HANDSHAKE_MODE_NOISE_ONLY) { /* legacy handshake */
         n_c.noise_handshake = nullptr;
         if (!handle_legacy_handshake(c, n_c.recv_nonce, n_c.peer_ephemeral_public_key, n_c.peer_id_public_key, n_c.peer_dht_public_key,
                                      n_c.peer_cookie, packet, length, nullptr)) {
@@ -2774,19 +2797,25 @@ static int handle_new_connection_handshake(Net_Crypto *_Nonnull c, const Destina
                 }
             }
 
+            /* Prepare on n_c.noise_handshake before overwriting conn->noise_handshake. */
+            if (prepare_noise_handshake(c, crypt_connection_id, n_c.peer_cookie, n_c.peer_dht_public_key,
+                                        n_c.noise_handshake) != 0) {
+                noise_handshake_free(c->mem, &n_c.noise_handshake);
+                mem_delete(c->mem, n_c.peer_cookie);
+                return -1;
+            }
+
             *conn->noise_handshake = *n_c.noise_handshake;
-
             crypto_connection_add_source(c, crypt_connection_id, source);
+            send_temp_packet(c, crypt_connection_id);
 
-            if (create_send_handshake(c, crypt_connection_id, n_c.peer_cookie, n_c.peer_dht_public_key) != 0) {
+            if (!noise_split_and_cleanup(c->mem, conn)) {
                 noise_handshake_free(c->mem, &n_c.noise_handshake);
                 mem_delete(c->mem, n_c.peer_cookie);
                 return -1;
             }
 
             conn->status = CRYPTO_CONN_NOT_CONFIRMED;
-            noise_split_and_cleanup(c->mem, conn);
-
             noise_handshake_free(c->mem, &n_c.noise_handshake);
             mem_delete(c->mem, n_c.peer_cookie);
             return 0;
@@ -2796,8 +2825,15 @@ static int handle_new_connection_handshake(Net_Crypto *_Nonnull c, const Destina
                 return -1;
             }
 
-            conn->noise_handshake_enabled = false;
+            uint8_t cookie_plain[COOKIE_DATA_LENGTH];
+            if (open_cookie(c->mem, c->mono_time, cookie_plain, n_c.peer_cookie, c->cookie_symmetric_key) == 0) {
+                mem_delete(c->mem, n_c.peer_cookie);
+                return -1;
+            }
 
+            conn->noise_handshake_enabled = false;
+            crypto_memzero(conn->peer_cookie, COOKIE_LENGTH);
+            conn->peer_cookie_set = false;
             noise_handshake_free(c->mem, &conn->noise_handshake);
 
             /* Handshake packets can come in quick succession, so only make keys once. */
@@ -2885,13 +2921,12 @@ int accept_crypto_connection(Net_Crypto *c, const New_Connection *n_c)
              * get_crypto_connection and rejects NO_CONNECTION slots. */
             conn->status = CRYPTO_CONN_NOT_CONFIRMED;
 
-            if (create_send_handshake(c, crypt_connection_id, n_c->peer_cookie, n_c->peer_dht_public_key) != 0) {
+            if (create_send_handshake(c, crypt_connection_id, n_c->peer_cookie, n_c->peer_dht_public_key) != 0
+                    || !noise_split_and_cleanup(c->mem, conn)) {
                 kill_tcp_connection_to(c->tcp_c, conn->connection_number_tcp);
                 wipe_crypto_connection(c, crypt_connection_id);
                 return -1;
             }
-
-            noise_split_and_cleanup(c->mem, conn);
         } else {
             kill_tcp_connection_to(c->tcp_c, conn->connection_number_tcp);
             wipe_crypto_connection(c, crypt_connection_id);
@@ -3066,6 +3101,41 @@ static int tcp_data_callback(void *_Nonnull object, int crypt_connection_id, con
     return 0;
 }
 
+/** @brief Handle a Noise responder's reply arriving over an unassociated TCP relay.
+ *
+ * Unlike a legacy handshake, a Noise responder reply carries no plaintext
+ * cookie and can only be decrypted using an initiating connection's handshake
+ * state. Match it against initiating Noise connections for @p public_key.
+ *
+ * @retval 0 if a connection accepted the reply.
+ * @retval -1 otherwise.
+ */
+static int handle_noise_reply_from_tcp_oob(Net_Crypto *_Nonnull c,
+        const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE],
+        TCP_Connections_Number tcp_connections_number,
+        const uint8_t *_Nonnull packet, uint16_t length, void *_Nullable userdata)
+{
+    const Destination source = tcp_connections_number_to_destination(tcp_connections_number);
+
+    for (uint32_t i = 0; i < c->crypto_connections_count; ++i) {
+        const Crypto_Connection *conn = get_crypto_connection(c, i);
+
+        if (conn == nullptr || conn->status != CRYPTO_CONN_HANDSHAKE_SENT
+                || conn->noise_handshake == nullptr || !conn->noise_handshake->initiator
+                || conn->noise_handshake->state != NOISE_HANDSHAKE_STATE_INITIATOR_SENT) {
+            continue;
+        }
+
+        if (pk_equal(conn->peer_dht_public_key, public_key)
+                && handle_packet_connection(c, i, packet, length, false, userdata) == 0) {
+            crypto_connection_add_source(c, i, &source);
+            return 0;
+        }
+    }
+
+    return -1;
+}
+
 static int tcp_oob_callback(void *_Nonnull object, const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE], TCP_Connections_Number tcp_connections_number,
                             const uint8_t *_Nonnull packet, uint16_t length, void *_Nullable userdata)
 {
@@ -3077,6 +3147,10 @@ static int tcp_oob_callback(void *_Nonnull object, const uint8_t public_key[_Non
 
     if (packet[0] == NET_PACKET_COOKIE_REQUEST) {
         return tcp_oob_handle_cookie_request(c, tcp_connections_number, public_key, packet, length);
+    }
+
+    if (packet[0] == NET_PACKET_CRYPTO_NOISE_HS && length == NOISE_HANDSHAKE_PACKET_LENGTH_RESPONDER) {
+        return handle_noise_reply_from_tcp_oob(c, public_key, tcp_connections_number, packet, length, userdata);
     }
 
     if (packet[0] == NET_PACKET_CRYPTO_HS || packet[0] == NET_PACKET_CRYPTO_NOISE_HS) {
@@ -3341,7 +3415,9 @@ static int handle_noise_reply_from_new_port(Net_Crypto *_Nonnull c, const IP_Por
     for (uint32_t i = 0; i < c->crypto_connections_count; ++i) {
         const Crypto_Connection *conn = get_crypto_connection(c, i);
 
-        if (conn == nullptr || conn->noise_handshake == nullptr || !conn->noise_handshake->initiator) {
+        if (conn == nullptr || conn->status != CRYPTO_CONN_HANDSHAKE_SENT
+                || conn->noise_handshake == nullptr || !conn->noise_handshake->initiator
+                || conn->noise_handshake->state != NOISE_HANDSHAKE_STATE_INITIATOR_SENT) {
             continue;
         }
 
@@ -3448,6 +3524,11 @@ static double max_double(double a, double b)
     return a > b ? a : b;
 }
 
+static double min_double(double a, double b)
+{
+    return a < b ? a : b;
+}
+
 /** @brief Return how many packets per second the peer receives.
  *
  * We can't use the number of packets we sent. When many of them get lost, we'd
@@ -3491,7 +3572,8 @@ static void update_packet_send_rate(Crypto_Connection *_Nonnull conn, double pac
     const double max_queue_time = rtt + (in_call ? MAX_SEND_QUEUE_TIME_CALL : MAX_SEND_QUEUE_TIME);
     const uint32_t min_queue_length = in_call ? MIN_QUEUE_LENGTH_CALL : CRYPTO_MIN_QUEUE_LENGTH;
     const bool queue_too_big = conn->packets_unconfirmed > min_queue_length && queue_time > max_queue_time;
-    const bool congestion = conn->last_congestion_event + CONGESTION_EVENT_TIMEOUT >= temp_time;
+    const bool congestion = conn->last_congestion_event != 0
+                            && conn->last_congestion_event + CONGESTION_EVENT_TIMEOUT >= temp_time;
 
     if (queue_too_big || congestion) {
         conn->send_rate_unknown = false;
@@ -3500,7 +3582,9 @@ static void update_packet_send_rate(Crypto_Connection *_Nonnull conn, double pac
         conn->send_rate_unknown = true;
     }
 
-    if (queue_too_big) {
+    if (queue_too_big && congestion) {
+        conn->packet_send_rate = min_speed * min_double(max_queue_time / queue_time, 0.7);
+    } else if (queue_too_big) {
         conn->packet_send_rate = min_speed * (max_queue_time / queue_time);
     } else if (congestion) {
         // Leave some room for others on the same line.
@@ -3529,7 +3613,18 @@ static void send_crypto_packets(Net_Crypto *_Nonnull c)
         }
 
         if ((CRYPTO_SEND_PACKET_INTERVAL + conn->temp_packet_sent_time) < temp_time) {
+            const bool probe_legacy = c->handshake_mode == CRYPTO_HANDSHAKE_MODE_NOISE_BOTH
+                                      && conn->status == CRYPTO_CONN_HANDSHAKE_SENT
+                                      && conn->noise_handshake_enabled
+                                      && conn->noise_handshake != nullptr
+                                      && conn->noise_handshake->initiator
+                                      && conn->peer_cookie_set
+                                      && conn->temp_packet_num_sent >= MAX_NUM_SENDPACKET_TRIES / 2;
             send_temp_packet(c, i);
+
+            if (probe_legacy) {
+                send_legacy_handshake_fallback(c, i);
+            }
         }
 
         if ((conn->status == CRYPTO_CONN_NOT_CONFIRMED || conn->status == CRYPTO_CONN_ESTABLISHED)
@@ -3814,14 +3909,14 @@ int send_lossy_cryptpacket(Net_Crypto *c, int crypt_connection_id, const uint8_t
 
     Crypto_Connection *conn = get_crypto_connection(c, crypt_connection_id);
 
-    int ret = -1;
-
-    if (conn != nullptr) {
-        const uint32_t buffer_start = conn->recv_array.buffer_start;
-        const uint32_t buffer_end = conn->send_array.buffer_end;
-        ret = send_data_packet_helper(c, crypt_connection_id, buffer_start, buffer_end, data, length);
-        c->last_lossy_sent = current_time_monotonic(c->mono_time);
+    if (conn == nullptr || conn->status != CRYPTO_CONN_ESTABLISHED) {
+        return -1;
     }
+
+    const uint32_t buffer_start = conn->recv_array.buffer_start;
+    const uint32_t buffer_end = conn->send_array.buffer_end;
+    const int ret = send_data_packet_helper(c, crypt_connection_id, buffer_start, buffer_end, data, length);
+    c->last_lossy_sent = current_time_monotonic(c->mono_time);
 
     return ret;
 }

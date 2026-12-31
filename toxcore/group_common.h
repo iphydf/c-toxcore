@@ -105,6 +105,7 @@ typedef struct GC_Session_Keys {
     uint8_t     secret_key[ENC_SECRET_KEY_SIZE];   /* self session secret key for this peer */
     uint8_t     shared_key[CRYPTO_SHARED_KEY_SIZE];  /* made with our session sk and peer's session pk */
     uint8_t     other_shared_key[CRYPTO_SHARED_KEY_SIZE];  /* the old or new shared key during a key rotation */
+    uint8_t     next_secret_key[ENC_SECRET_KEY_SIZE];  /* self session secret key for the next session */
     uint8_t     next_shared_key[CRYPTO_SHARED_KEY_SIZE];  /* the shared key of the next session */
 } GC_Session_Keys;
 
@@ -148,8 +149,10 @@ typedef struct GC_Connection {
     bool        roles_checksum_synced;  /* whether synced_roles_checksum is set */
     bool        sync_requested;  /* whether we asked this peer for its peers */
     bool        needs_peer_exchange;  /* whether this peer accepted us, but we didn't exchange peer info yet */
-    uint16_t    sync_responses;  /* the sync responses this peer sent since we last asked */
+    uint32_t    sync_responses;  /* the sync responses this peer sent since we last asked */
     uint32_t    settings_version;  /* the version of the shared state that this peer says it has */
+    bool        has_settings_proof;  /* true if this peer sent a settings proof */
+    bool        password_refused;  /* true if this peer rejected our invite with GJ_INVALID_PASSWORD */
     uint8_t     oob_relay_pk[CRYPTO_PUBLIC_KEY_SIZE];
     bool        self_is_closer; /* true if we're "closer" to the chat_id than this peer (uses real pk's) */
 
@@ -164,9 +167,11 @@ typedef struct GC_Connection {
     bool        needs_password;  /* true if this peer contacted us, but didn't send the group password yet */
 
     bool        has_next_session;  /* true if the peer asked for another session, but didn't use it yet */
-    uint8_t     next_session_public_key[ENC_PUBLIC_KEY_SIZE];  /* peer's session pk for the next session */
+    uint8_t     next_session_public_key[ENC_PUBLIC_KEY_SIZE];  /* self session public key for the next session */
+    uint8_t     next_peer_session_public_key[ENC_PUBLIC_KEY_SIZE];  /* peer's session pk for the next session */
     uint8_t     next_handshake_type;
     IP_Port     next_ip_port;  /* where the peer asked for the next session, unset if that was over TCP */
+    Node_format next_tcp_relay;  /* relay advertised with the next session request, if any */
 
     uint64_t    last_key_rotation;  /* the last time we rotated session keys for this peer */
     bool        pending_key_rotation_request;
@@ -309,6 +314,8 @@ typedef struct GC_Chat_Secrets {
     Extended_Secret_Key self_secret_key;
 } GC_Chat_Secrets;
 
+#define GC_MAX_REFUSED_VERSIONS 8
+
 typedef struct GC_Chat {
     Mono_Time       *_Nonnull mono_time;
     const Logger    *_Nonnull log;
@@ -333,7 +340,8 @@ typedef struct GC_Chat {
     GC_SharedState  shared_state;
     GC_SharedState  signed_state;  // `shared_state` as the founder signed it. We may have typed another password.
     uint8_t         shared_state_sig[SIGNATURE_SIZE];  // signed by founder using the chat secret key
-    uint32_t        refused_version;  // The newest state of a member who refused our password. We tell the client only once.
+    uint32_t        refused_versions[GC_MAX_REFUSED_VERSIONS];  // State versions of members who refused our password. We tell the client only once per version.
+    uint8_t         refused_versions_index;
 
     GC_TopicInfo    topic_info;
     uint8_t         topic_sig[SIGNATURE_SIZE];  // signed by the peer who set the current topic

@@ -743,21 +743,40 @@ bool gcc_make_session_shared_key(GC_Connection *gconn, const uint8_t sender_pk[C
     return true;
 }
 
-bool gcc_make_next_session(GC_Connection *gconn, const uint8_t sender_pk[CRYPTO_PUBLIC_KEY_SIZE], uint8_t handshake_type, const IP_Port *ipp)
+bool gcc_make_next_session(const Random *rng, GC_Connection *gconn, const uint8_t sender_pk[CRYPTO_PUBLIC_KEY_SIZE],
+                           uint8_t handshake_type, const IP_Port *ipp, const Node_format *tcp_relay)
 {
-    gconn->has_next_session = false;
+    if (!gconn->has_next_session || !pk_equal(gconn->next_peer_session_public_key, sender_pk)) {
+        gconn->has_next_session = false;
+        crypto_memzero(gconn->session_keys->next_secret_key, sizeof(gconn->session_keys->next_secret_key));
+        crypto_memzero(gconn->session_keys->next_shared_key, sizeof(gconn->session_keys->next_shared_key));
 
-    if (encrypt_precompute(sender_pk, gconn->session_keys->secret_key, gconn->session_keys->next_shared_key) != 0) {
-        return false;
+        if (crypto_new_keypair(rng, gconn->next_session_public_key, gconn->session_keys->next_secret_key) != 0) {
+            return false;
+        }
+
+        if (encrypt_precompute(sender_pk, gconn->session_keys->next_secret_key, gconn->session_keys->next_shared_key) != 0) {
+            crypto_memzero(gconn->session_keys->next_secret_key, sizeof(gconn->session_keys->next_secret_key));
+            return false;
+        }
+
+        memcpy(gconn->next_peer_session_public_key, sender_pk, ENC_PUBLIC_KEY_SIZE);
     }
 
-    memcpy(gconn->next_session_public_key, sender_pk, ENC_PUBLIC_KEY_SIZE);
     gconn->next_handshake_type = handshake_type;
 
     if (ipp != nullptr) {
         gconn->next_ip_port = *ipp;
     } else {
         ipport_reset(&gconn->next_ip_port);
+    }
+
+    if (tcp_relay != nullptr) {
+        gconn->next_tcp_relay = *tcp_relay;
+    } else {
+        gconn->next_tcp_relay = (Node_format) {
+            0
+        };
     }
 
     gconn->has_next_session = true;
@@ -768,14 +787,31 @@ void gcc_start_next_session(const Memory *mem, GC_Connection *gconn)
 {
     GC_Session_Keys *const keys = gconn->session_keys;
 
+    memcpy(gconn->session_public_key, gconn->next_session_public_key, ENC_PUBLIC_KEY_SIZE);
+    memcpy(keys->secret_key, keys->next_secret_key, sizeof(keys->secret_key));
+    crypto_memzero(keys->next_secret_key, sizeof(keys->next_secret_key));
     memcpy(keys->shared_key, keys->next_shared_key, sizeof(keys->shared_key));
     crypto_memzero(keys->next_shared_key, sizeof(keys->next_shared_key));
-    memcpy(gconn->peer_session_public_key, gconn->next_session_public_key, ENC_PUBLIC_KEY_SIZE);
+    crypto_memzero(keys->other_shared_key, sizeof(keys->other_shared_key));
+    memcpy(gconn->peer_session_public_key, gconn->next_peer_session_public_key, ENC_PUBLIC_KEY_SIZE);
     gconn->has_old_shared_key = false;
     gconn->has_new_shared_key = false;
+    gconn->pending_key_rotation_request = false;
     gconn->has_next_session = false;
+    gconn->has_settings_proof = false;
+    gconn->password_refused = false;
+    gconn->settings_version = 0;
 
-    gcc_set_ip_port(gconn, &gconn->next_ip_port);
+    if (ipport_isset(&gconn->next_ip_port)) {
+        if (!ipport_equal(&gconn->addr.ip_port, &gconn->next_ip_port)) {
+            gconn->last_received_direct_time = 0;
+            gcc_set_ip_port(gconn, &gconn->next_ip_port);
+        }
+    } else {
+        gconn->last_received_direct_time = 0;
+        gconn->addr_confirmed = false;
+    }
+
     gcc_set_recv_message_id(mem, gconn, 1);  // handshake request is always first packet
     gcc_set_send_message_id(mem, gconn, 3);  // handshake response is always second packet
 
@@ -791,6 +827,10 @@ bool gcc_conn_is_direct(const Mono_Time *mono_time, const GC_Connection *gconn)
 
 bool gcc_set_direct_source(const Mono_Time *mono_time, GC_Connection *gconn, const IP_Port *source, bool is_new)
 {
+    if (!gcc_conn_is_direct(mono_time, gconn)) {
+        gconn->addr_confirmed = false;
+    }
+
     if (!ipport_equal(&gconn->addr.ip_port, source)) {
         if (gcc_conn_is_direct(mono_time, gconn)) {
             // Keep the address that works.
@@ -837,6 +877,8 @@ void gcc_mark_for_deletion(GC_Connection *gconn, TCP_Connections *tcp_conn, Grou
     if (tcp_conn != nullptr) {
         kill_tcp_connection_to(tcp_conn, gconn->tcp_connection_num);
     }
+
+    gconn->tcp_connection_num = -1;
 
     if (length > 0 && length <= MAX_GC_PART_MESSAGE_SIZE  && part_message != nullptr) {
         memcpy(gconn->exit_info.part_message, part_message, length);
