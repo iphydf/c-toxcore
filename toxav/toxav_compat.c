@@ -619,7 +619,8 @@ bool toxav_video_send_frame(ToxAV *av, Tox_Friend_Number friend_number, uint16_t
     return ok;
 }
 
-static void legacy_audio_receive_frame(Tox_Av *_Nonnull av, Tox_Av_Friend_Number friend_number, const int16_t *_Nonnull pcm,
+static void legacy_audio_receive_frame(Tox_Av *_Nonnull av, Tox_Av_Friend_Number friend_number,
+                                       const int16_t pcm[_Nonnull /*! sample_count * channels */],
                                        uint32_t sample_count, uint8_t channels, uint32_t sampling_rate, void *_Nonnull user_data)
 {
     ToxAV *toxav = (ToxAV *)user_data;

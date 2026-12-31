@@ -15,14 +15,19 @@
 #include "net.h"
 #include "network.h"
 
-void wipe_priority_list(const Memory *mem, TCP_Priority_List *p)
+void wipe_priority_list(TCP_Connection *con)
 {
+    TCP_Priority_List *p = con->priority_queue_start;
+
     while (p != nullptr) {
         TCP_Priority_List *pp = p;
         p = p->next;
-        mem_delete(mem, pp->data);
-        mem_delete(mem, pp);
+        mem_delete(con->mem, pp->data);
+        mem_delete(con->mem, pp);
     }
+
+    con->priority_queue_start = nullptr;
+    con->priority_queue_end = nullptr;
 }
 
 /**
@@ -189,7 +194,7 @@ int write_packet_tcp_secure_connection(const Logger *logger, TCP_Connection *con
     memcpy(packet, &c_length, sizeof(uint16_t));
     int len = encrypt_data_symmetric(con->mem, con->shared_key, con->sent_nonce, data, length, packet + sizeof(uint16_t));
 
-    if ((unsigned int)len != (packet_size - sizeof(uint16_t))) {
+    if (len < 0 || (unsigned int)len != (packet_size - sizeof(uint16_t))) {
         return -1;
     }
 

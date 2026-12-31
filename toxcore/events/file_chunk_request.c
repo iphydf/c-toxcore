@@ -44,7 +44,7 @@ uint32_t tox_event_file_chunk_request_get_friend_number(const Tox_Event_File_Chu
     return file_chunk_request->friend_number;
 }
 
-static bool tox_event_file_chunk_request_set_friend_public_key(Tox_Event_File_Chunk_Request *_Nonnull file_chunk_request, const uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE])
+static bool tox_event_file_chunk_request_set_friend_public_key(Tox_Event_File_Chunk_Request *_Nonnull file_chunk_request, const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE])
 {
     assert(file_chunk_request != nullptr);
     memcpy(file_chunk_request->friend_public_key, friend_public_key, TOX_PUBLIC_KEY_SIZE);
@@ -214,7 +214,7 @@ bool tox_event_file_chunk_request_unpack(
 
 void tox_events_handle_file_chunk_request(
     uint32_t friend_number,
-    const uint8_t *friend_public_key,
+    const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE],
     uint32_t file_number,
     uint64_t file_serial,
     uint64_t position,

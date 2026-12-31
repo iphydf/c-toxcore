@@ -35,7 +35,7 @@ extern "C" {
 #define AUDIO_MAX_BUFFER_SIZE_PCM16 ((AUDIO_MAX_SAMPLE_RATE * AUDIO_MAX_FRAME_DURATION_MS) / 1000)
 #define AUDIO_MAX_BUFFER_SIZE_BYTES (AUDIO_MAX_BUFFER_SIZE_PCM16 * 2)
 
-typedef void ac_audio_receive_frame_cb(uint32_t friend_number, const int16_t *_Nonnull pcm, size_t sample_count,
+typedef void ac_audio_receive_frame_cb(uint32_t friend_number, const int16_t pcm[_Nonnull /*! sample_count * channels */], size_t sample_count,
                                        uint8_t channels, uint32_t sampling_rate, void *_Nullable user_data);
 
 typedef struct ACSession ACSession;

@@ -23,6 +23,10 @@ struct Tox {
     struct Logger *_Nonnull log;
     struct Messenger *_Nonnull m;
     Mono_Time *_Nonnull mono_time;
+    const Memory *_Nonnull mem;
+    const Random *_Nonnull rng;
+    const Network *_Nonnull ns;
+    /** What it was made with, as tox_get_system gives it. */
     Tox_System sys;
     pthread_mutex_t *_Nullable mutex;
     Tox_Events_State events_state;

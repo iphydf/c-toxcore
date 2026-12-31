@@ -73,12 +73,7 @@ void tox_events_init(Tox *tox)
 
 uint32_t tox_events_get_size(const Tox_Events *events)
 {
-    return events == nullptr ? 0 : events->events_size;
-}
-
-static const Tox_Event *_Nullable tox_events_get_events(const Tox_Events *_Nullable events)
-{
-    return events == nullptr ? nullptr : events->events;
+    return events == nullptr ? 0 : events->events_count;
 }
 
 const Tox_Event *tox_events_get(const Tox_Events *events, uint32_t index)
@@ -111,7 +106,7 @@ Tox_Events *tox_events_iterate(Tox *tox, const Tox_Iterate_Options *options, Tox
     return events;
 }
 
-static bool tox_event_pack_handler(const void *_Nonnull arr, uint32_t index, const Logger *_Nonnull logger, Bin_Pack *_Nonnull bp)
+static bool tox_event_pack_handler(const void *_Nonnull arr, uint32_t index, const Logger *_Nullable logger, Bin_Pack *_Nonnull bp)
 {
     const Tox_Event *events = (const Tox_Event *)arr;
     assert(events != nullptr);
@@ -121,7 +116,10 @@ static bool tox_event_pack_handler(const void *_Nonnull arr, uint32_t index, con
 static bool tox_events_pack_handler(const void *_Nullable obj, const Logger *_Nullable logger, Bin_Pack *_Nonnull bp)
 {
     const Tox_Events *events = (const Tox_Events *)obj;
-    return bin_pack_obj_array(bp, tox_event_pack_handler, tox_events_get_events(events), tox_events_get_size(events), logger);
+    if (events == nullptr) {
+        return bin_pack_array(bp, 0);
+    }
+    return bin_pack_obj_array(bp, tox_event_pack_handler, events->events, events->events_count, logger);
 }
 
 uint32_t tox_events_bytes_size(const Tox_Events *events)
@@ -190,11 +188,8 @@ void tox_events_dispatch(Tox *tox, Tox_Events *events, void *user_data)
         return;
     }
 
-    const uint32_t size = tox_events_get_size(events);
-
-    for (uint32_t i = 0; i < size; ++i) {
-        const Tox_Event *event = tox_events_get(events, i);
-        assert(event != nullptr);
+    for (uint32_t i = 0; i < events->events_count; ++i) {
+        const Tox_Event *event = &events->events[i];
 
         switch (event->type) {
             case TOX_EVENT_SELF_CONNECTION_STATUS: {

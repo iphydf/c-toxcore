@@ -211,7 +211,7 @@ bool ip_is_lan(const IP *ip)
     return false;
 }
 
-bool lan_discovery_send(const Networking_Core *net, const Broadcast_Info *broadcast, const uint8_t *dht_pk,
+bool lan_discovery_send(const Networking_Core *net, const Broadcast_Info *broadcast, const uint8_t dht_pk[CRYPTO_PUBLIC_KEY_SIZE],
                         uint16_t port)
 {
     if (broadcast == nullptr) {

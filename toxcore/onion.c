@@ -156,7 +156,7 @@ static int destination_unpack(Destination *_Nonnull target, const uint8_t *_Nonn
  * @retval -1 on failure.
  * @retval 0 on success.
  */
-int create_onion_path(const Random *rng, const DHT *dht, Onion_Path *new_path, const Node_format *nodes)
+int create_onion_path(const Random *rng, const DHT *dht, Onion_Path *new_path, const Node_format nodes[ONION_PATH_LENGTH])
 {
     if (new_path == nullptr || nodes == nullptr) {
         return -1;

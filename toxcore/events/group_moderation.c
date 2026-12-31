@@ -47,7 +47,7 @@ uint32_t tox_event_group_moderation_get_group_number(const Tox_Event_Group_Moder
     return group_moderation->group_number;
 }
 
-static bool tox_event_group_moderation_set_group_chat_id(Tox_Event_Group_Moderation *_Nonnull group_moderation, const uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE])
+static bool tox_event_group_moderation_set_group_chat_id(Tox_Event_Group_Moderation *_Nonnull group_moderation, const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE])
 {
     assert(group_moderation != nullptr);
     memcpy(group_moderation->group_chat_id, group_chat_id, TOX_GROUP_CHAT_ID_SIZE);
@@ -70,7 +70,7 @@ uint32_t tox_event_group_moderation_get_source_peer_id(const Tox_Event_Group_Mod
     return group_moderation->source_peer_id;
 }
 
-static bool tox_event_group_moderation_set_source_peer_public_key(Tox_Event_Group_Moderation *_Nonnull group_moderation, const uint8_t source_peer_public_key[TOX_PUBLIC_KEY_SIZE])
+static bool tox_event_group_moderation_set_source_peer_public_key(Tox_Event_Group_Moderation *_Nonnull group_moderation, const uint8_t source_peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE])
 {
     assert(group_moderation != nullptr);
     memcpy(group_moderation->source_peer_public_key, source_peer_public_key, TOX_PUBLIC_KEY_SIZE);
@@ -93,7 +93,7 @@ uint32_t tox_event_group_moderation_get_target_peer_id(const Tox_Event_Group_Mod
     return group_moderation->target_peer_id;
 }
 
-static bool tox_event_group_moderation_set_target_peer_public_key(Tox_Event_Group_Moderation *_Nonnull group_moderation, const uint8_t target_peer_public_key[TOX_PUBLIC_KEY_SIZE])
+static bool tox_event_group_moderation_set_target_peer_public_key(Tox_Event_Group_Moderation *_Nonnull group_moderation, const uint8_t target_peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE])
 {
     assert(group_moderation != nullptr);
     memcpy(group_moderation->target_peer_public_key, target_peer_public_key, TOX_PUBLIC_KEY_SIZE);
@@ -232,11 +232,11 @@ bool tox_event_group_moderation_unpack(
 
 void tox_events_handle_group_moderation(
     uint32_t group_number,
-    const uint8_t *group_chat_id,
+    const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE],
     uint32_t source_peer_id,
-    const uint8_t *source_peer_public_key,
+    const uint8_t source_peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE],
     uint32_t target_peer_id,
-    const uint8_t *target_peer_public_key,
+    const uint8_t target_peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE],
     Tox_Group_Mod_Event mod_type,
     Tox_Events_State *state)
 {

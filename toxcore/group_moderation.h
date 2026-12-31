@@ -132,13 +132,13 @@ bool mod_list_pack(const Moderation *_Nonnull moderation, uint8_t *_Nonnull data
  *
  * Returns true on sucess.
  */
-bool mod_list_make_hash(const Moderation *_Nonnull moderation, uint8_t *_Nonnull hash);
+bool mod_list_make_hash(const Moderation *_Nonnull moderation, uint8_t hash[_Nonnull CRYPTO_SHA256_SIZE]);
 
 /** @brief Puts a sha256 hash of `packed_mod_list` of `length` bytes in `hash`.
  *
  * @param hash must have room for at least MOD_MODERATION_HASH_SIZE bytes.
  */
-void mod_list_get_data_hash(uint8_t *_Nonnull hash, const uint8_t *_Nonnull packed_mod_list, uint16_t length);
+void mod_list_get_data_hash(uint8_t hash[_Nonnull CRYPTO_SHA256_SIZE], const uint8_t *_Nonnull packed_mod_list, uint16_t length);
 
 /** @brief Removes moderator at index-th position in the moderator list.
  *
@@ -164,7 +164,7 @@ bool mod_list_add_entry(Moderation *_Nonnull moderation, const uint8_t *_Nonnull
 bool mod_list_verify_sig_pk(const Moderation *_Nonnull moderation, const uint8_t *_Nonnull sig_pk);
 
 /** @brief Frees all memory associated with the moderator list and sets num_mods to 0. */
-void mod_list_cleanup(Moderation *_Nullable moderation);
+void mod_list_cleanup(Moderation *_Nonnull moderation);
 /** @brief Returns the size in bytes of num_sanctions packed sanctions. */
 uint16_t sanctions_list_packed_size(uint16_t num_sanctions);
 

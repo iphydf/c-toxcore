@@ -41,7 +41,7 @@ uint32_t tox_event_friend_typing_get_friend_number(const Tox_Event_Friend_Typing
     return friend_typing->friend_number;
 }
 
-static bool tox_event_friend_typing_set_friend_public_key(Tox_Event_Friend_Typing *_Nonnull friend_typing, const uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE])
+static bool tox_event_friend_typing_set_friend_public_key(Tox_Event_Friend_Typing *_Nonnull friend_typing, const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE])
 {
     assert(friend_typing != nullptr);
     memcpy(friend_typing->friend_public_key, friend_public_key, TOX_PUBLIC_KEY_SIZE);
@@ -172,7 +172,7 @@ bool tox_event_friend_typing_unpack(
 
 void tox_events_handle_friend_typing(
     uint32_t friend_number,
-    const uint8_t *friend_public_key,
+    const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE],
     bool typing,
     Tox_Events_State *state)
 {

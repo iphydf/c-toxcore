@@ -56,16 +56,18 @@ const uint8_t *_Nonnull tcp_con_public_key(const TCP_Client_Connection *_Nonnull
 IP_Port tcp_con_ip_port(const TCP_Client_Connection *_Nonnull con);
 TCP_Client_Status tcp_con_status(const TCP_Client_Connection *_Nonnull con);
 
-void *_Nullable tcp_con_custom_object(const TCP_Client_Connection *_Nonnull con);
-uint32_t tcp_con_custom_uint(const TCP_Client_Connection *_Nonnull con);
-void tcp_con_set_custom_object(TCP_Client_Connection *_Nonnull con, void *_Nonnull object);
-void tcp_con_set_custom_uint(TCP_Client_Connection *_Nonnull con, uint32_t value);
+void *_Nonnull tcp_con_custom_object(const TCP_Client_Connection *_Nonnull con);
+int tcp_con_custom_number(const TCP_Client_Connection *_Nonnull con);
 
-/** Create new TCP connection to ip_port/public_key */
+/** @brief Create new TCP connection to ip_port/public_key.
+ *
+ * @param custom_object What `tcp_con_custom_object` gives back.
+ * @param custom_number What `tcp_con_custom_number` gives back.
+ */
 TCP_Client_Connection *_Nullable new_tcp_connection(
     const Logger *_Nonnull logger, const Memory *_Nonnull mem, const Mono_Time *_Nonnull mono_time, const Random *_Nonnull rng, const Network *_Nonnull ns, Ev *_Nonnull ev,
-    const IP_Port *_Nonnull ip_port, const uint8_t *_Nonnull public_key, const uint8_t *_Nonnull self_public_key, const uint8_t *_Nonnull self_secret_key,
-    const TCP_Proxy_Info *_Nullable proxy_info, Net_Profile *_Nullable net_profile);
+    const IP_Port *_Nonnull ip_port, const uint8_t *_Nonnull public_key, const uint8_t *_Nonnull self_public_key, const uint8_t self_secret_key[_Nonnull CRYPTO_SECRET_KEY_SIZE],
+    const TCP_Proxy_Info *_Nullable proxy_info, Net_Profile *_Nullable net_profile, void *_Nonnull custom_object, int custom_number);
 /** Run the TCP connection */
 void do_tcp_connection(const Logger *_Nonnull logger, const Mono_Time *_Nonnull mono_time,
                        TCP_Client_Connection *_Nonnull tcp_connection, void *_Nullable userdata);
@@ -84,8 +86,8 @@ void onion_response_handler(TCP_Client_Connection *_Nonnull con, tcp_onion_respo
 int send_forward_request_tcp(const Logger *_Nonnull logger, TCP_Client_Connection *_Nonnull con, const IP_Port *_Nonnull dest, const uint8_t *_Nonnull data, uint16_t length);
 void forwarding_handler(TCP_Client_Connection *_Nonnull con, forwarded_response_cb *_Nonnull forwarded_response_callback, void *_Nonnull object);
 
-typedef int tcp_routing_response_cb(void *_Nonnull object, uint8_t connection_id, const uint8_t *_Nonnull public_key);
-typedef int tcp_routing_status_cb(void *_Nonnull object, uint32_t number, uint8_t connection_id, uint8_t status);
+typedef int tcp_routing_response_cb(void *_Nonnull object, uint8_t connection_id, const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE]);
+typedef int tcp_routing_status_cb(void *_Nonnull object, int number, uint8_t connection_id, uint8_t status);
 
 /**
  * @retval 1 on success.
@@ -110,9 +112,9 @@ int send_disconnect_request(const Logger *_Nonnull logger, TCP_Client_Connection
  * return 0 on success.
  * return -1 on failure.
  */
-int set_tcp_connection_number(TCP_Client_Connection *_Nonnull con, uint8_t con_id, uint32_t number);
+int set_tcp_connection_number(TCP_Client_Connection *_Nonnull con, uint8_t con_id, int number);
 
-typedef int tcp_routing_data_cb(void *_Nonnull object, uint32_t number, uint8_t connection_id, const uint8_t *_Nonnull data,
+typedef int tcp_routing_data_cb(void *_Nonnull object, int number, uint8_t connection_id, const uint8_t *_Nonnull data,
                                 uint16_t length, void *_Nullable userdata);
 
 /**
@@ -123,7 +125,7 @@ typedef int tcp_routing_data_cb(void *_Nonnull object, uint32_t number, uint8_t 
 int send_data(const Logger *_Nonnull logger, TCP_Client_Connection *_Nonnull con, uint8_t con_id, const uint8_t *_Nonnull data, uint16_t length);
 void routing_data_handler(TCP_Client_Connection *_Nonnull con, tcp_routing_data_cb *_Nonnull data_callback, void *_Nonnull object);
 
-typedef int tcp_oob_data_cb(void *_Nonnull object, const uint8_t *_Nonnull public_key, const uint8_t *_Nonnull data, uint16_t length,
+typedef int tcp_oob_data_cb(void *_Nonnull object, const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE], const uint8_t *_Nonnull data, uint16_t length,
                             void *_Nullable userdata);
 
 /**

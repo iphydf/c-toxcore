@@ -44,7 +44,7 @@ uint32_t tox_event_conference_title_get_conference_number(const Tox_Event_Confer
     return conference_title->conference_number;
 }
 
-static bool tox_event_conference_title_set_conference_id(Tox_Event_Conference_Title *_Nonnull conference_title, const uint8_t conference_id[TOX_CONFERENCE_ID_SIZE])
+static bool tox_event_conference_title_set_conference_id(Tox_Event_Conference_Title *_Nonnull conference_title, const uint8_t conference_id[_Nonnull TOX_CONFERENCE_ID_SIZE])
 {
     assert(conference_title != nullptr);
     memcpy(conference_title->conference_id, conference_id, TOX_CONFERENCE_ID_SIZE);
@@ -67,7 +67,7 @@ uint32_t tox_event_conference_title_get_peer_number(const Tox_Event_Conference_T
     return conference_title->peer_number;
 }
 
-static bool tox_event_conference_title_set_peer_public_key(Tox_Event_Conference_Title *_Nonnull conference_title, const uint8_t peer_public_key[TOX_PUBLIC_KEY_SIZE])
+static bool tox_event_conference_title_set_peer_public_key(Tox_Event_Conference_Title *_Nonnull conference_title, const uint8_t peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE])
 {
     assert(conference_title != nullptr);
     memcpy(conference_title->peer_public_key, peer_public_key, TOX_PUBLIC_KEY_SIZE);
@@ -234,9 +234,9 @@ bool tox_event_conference_title_unpack(
 
 void tox_events_handle_conference_title(
     uint32_t conference_number,
-    const uint8_t *conference_id,
+    const uint8_t conference_id[_Nonnull TOX_CONFERENCE_ID_SIZE],
     uint32_t peer_number,
-    const uint8_t *peer_public_key,
+    const uint8_t peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE],
     const uint8_t *title, size_t length,
     Tox_Events_State *state)
 {

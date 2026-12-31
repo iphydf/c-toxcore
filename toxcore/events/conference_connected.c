@@ -40,7 +40,7 @@ uint32_t tox_event_conference_connected_get_conference_number(const Tox_Event_Co
     return conference_connected->conference_number;
 }
 
-static bool tox_event_conference_connected_set_conference_id(Tox_Event_Conference_Connected *_Nonnull conference_connected, const uint8_t conference_id[TOX_CONFERENCE_ID_SIZE])
+static bool tox_event_conference_connected_set_conference_id(Tox_Event_Conference_Connected *_Nonnull conference_connected, const uint8_t conference_id[_Nonnull TOX_CONFERENCE_ID_SIZE])
 {
     assert(conference_connected != nullptr);
     memcpy(conference_connected->conference_id, conference_id, TOX_CONFERENCE_ID_SIZE);
@@ -158,7 +158,7 @@ bool tox_event_conference_connected_unpack(
 
 void tox_events_handle_conference_connected(
     uint32_t conference_number,
-    const uint8_t *conference_id,
+    const uint8_t conference_id[_Nonnull TOX_CONFERENCE_ID_SIZE],
     Tox_Events_State *state)
 {
     Tox_Event_Conference_Connected *conference_connected = tox_event_conference_connected_new(state->mem);

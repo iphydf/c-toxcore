@@ -204,7 +204,9 @@ static void handle_bwc_packet(Tox_Av *_Nonnull toxav, Tox_Av_Friend_Number frien
     pthread_mutex_unlock(toxav->mutex);
 }
 
-static void handle_audio_frame(Tox_Av_Friend_Number friend_number, const int16_t *_Nonnull pcm, size_t sample_count, uint8_t channels,
+static void handle_audio_frame(Tox_Av_Friend_Number friend_number,
+                               const int16_t pcm[_Nonnull /*! sample_count * channels */],
+                               size_t sample_count, uint8_t channels,
                                uint32_t sampling_rate, void *_Nonnull user_data)
 {
     ToxAVCall *call = (ToxAVCall *)user_data;

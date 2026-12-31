@@ -518,12 +518,10 @@ static int sys_socket_nonblock(void *_Nullable obj, Socket sock, bool nonblock)
 #endif /* OS_WIN32 */
 }
 
-static int sys_getsockopt(void *_Nullable obj, Socket sock, int level, int optname, void *_Nonnull optval, size_t *_Nonnull optlen)
+static int sys_getsockopt(void *_Nullable obj, Socket sock, int level, int optname, void *_Nonnull optval, size_t optlen)
 {
-    socklen_t len = (socklen_t) * optlen;
-    const int ret = getsockopt(net_socket_to_native(sock), level, optname, (char *)optval, &len);
-    *optlen = len;
-    return ret;
+    socklen_t len = (socklen_t)optlen;
+    return getsockopt(net_socket_to_native(sock), level, optname, (char *)optval, &len);
 }
 
 static int sys_setsockopt(void *_Nullable obj, Socket sock, int level, int optname, const void *_Nonnull optval, size_t optlen)
@@ -883,8 +881,7 @@ bool net_set_socket_reuseaddr(const Network *ns, Socket sock)
 bool net_set_socket_dualstack(const Network *ns, Socket sock)
 {
     int ipv6only = 0;
-    size_t optsize = sizeof(ipv6only);
-    const int res = ns_getsockopt(ns, sock, IPPROTO_IPV6, IPV6_V6ONLY, &ipv6only, &optsize);
+    const int res = ns_getsockopt(ns, sock, IPPROTO_IPV6, IPV6_V6ONLY, &ipv6only, sizeof(ipv6only));
 
     if ((res == 0) && (ipv6only == 0)) {
         return true;

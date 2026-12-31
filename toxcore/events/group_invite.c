@@ -44,7 +44,7 @@ uint32_t tox_event_group_invite_get_friend_number(const Tox_Event_Group_Invite *
     return group_invite->friend_number;
 }
 
-static bool tox_event_group_invite_set_friend_public_key(Tox_Event_Group_Invite *_Nonnull group_invite, const uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE])
+static bool tox_event_group_invite_set_friend_public_key(Tox_Event_Group_Invite *_Nonnull group_invite, const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE])
 {
     assert(group_invite != nullptr);
     memcpy(group_invite->friend_public_key, friend_public_key, TOX_PUBLIC_KEY_SIZE);
@@ -253,7 +253,7 @@ bool tox_event_group_invite_unpack(
 
 void tox_events_handle_group_invite(
     uint32_t friend_number,
-    const uint8_t *friend_public_key,
+    const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE],
     const uint8_t *invite_data, size_t invite_data_length,
     const uint8_t *group_name, size_t group_name_length,
     Tox_Events_State *state)

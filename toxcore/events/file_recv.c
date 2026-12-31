@@ -46,7 +46,7 @@ uint32_t tox_event_file_recv_get_friend_number(const Tox_Event_File_Recv *file_r
     return file_recv->friend_number;
 }
 
-static bool tox_event_file_recv_set_friend_public_key(Tox_Event_File_Recv *_Nonnull file_recv, const uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE])
+static bool tox_event_file_recv_set_friend_public_key(Tox_Event_File_Recv *_Nonnull file_recv, const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE])
 {
     assert(file_recv != nullptr);
     memcpy(file_recv->friend_public_key, friend_public_key, TOX_PUBLIC_KEY_SIZE);
@@ -261,7 +261,7 @@ bool tox_event_file_recv_unpack(
 
 void tox_events_handle_file_recv(
     uint32_t friend_number,
-    const uint8_t *friend_public_key,
+    const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE],
     uint32_t file_number,
     uint64_t file_serial,
     uint32_t kind,

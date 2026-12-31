@@ -92,7 +92,7 @@ static uint16_t forwarding_packet_length(uint16_t sendback_data_len, uint16_t da
 static bool create_forwarding_packet(const Forwarding *_Nonnull forwarding,
                                      const uint8_t *_Nullable sendback_data, uint16_t sendback_data_len,
                                      const uint8_t *_Nonnull data, uint16_t length,
-                                     uint8_t *_Nonnull packet, uint16_t packet_length)
+                                     uint8_t packet[_Nonnull], uint16_t packet_length)
 {
     packet[0] = NET_PACKET_FORWARDING;
     if (sendback_data_len == 0) {
@@ -146,7 +146,7 @@ bool send_forwarding(const Forwarding *forwarding, const IP_Port *dest,
 
 static bool handle_forward_request_dht(const Forwarding *_Nonnull forwarding,
                                        const uint8_t *_Nullable sendback_data, uint16_t sendback_data_len,
-                                       const uint8_t *_Nullable packet, uint16_t length)
+                                       const uint8_t *_Nonnull packet, uint16_t length)
 {
     if (length < FORWARD_REQUEST_MIN_PACKET_SIZE) {
         return false;
@@ -170,7 +170,7 @@ static bool handle_forward_request_dht(const Forwarding *_Nonnull forwarding,
     return route_packet(forwarding->dht, public_key, forwarding_packet, len) == len;
 }
 
-static int handle_forward_request(void *_Nonnull object, const IP_Port *_Nonnull source, const uint8_t *_Nullable packet, uint16_t length,
+static int handle_forward_request(void *_Nonnull object, const IP_Port *_Nonnull source, const uint8_t *_Nonnull packet, uint16_t length,
                                   void *_Nullable userdata)
 {
     const Forwarding *forwarding = (const Forwarding *)object;
@@ -189,7 +189,7 @@ static int handle_forward_request(void *_Nonnull object, const IP_Port *_Nonnull
 #define MIN_NONEMPTY_SENDBACK_SIZE TIMED_AUTH_SIZE
 #define FORWARD_REPLY_MIN_PACKET_SIZE (1 + 1 + MIN_NONEMPTY_SENDBACK_SIZE)
 
-static int handle_forward_reply(void *_Nonnull object, const IP_Port *_Nonnull source, const uint8_t *_Nullable packet, uint16_t length,
+static int handle_forward_reply(void *_Nonnull object, const IP_Port *_Nonnull source, const uint8_t *_Nonnull packet, uint16_t length,
                                 void *_Nullable userdata)
 {
     const Forwarding *forwarding = (const Forwarding *)object;
@@ -261,7 +261,7 @@ static int handle_forward_reply(void *_Nonnull object, const IP_Port *_Nonnull s
 
 #define FORWARDING_MIN_PACKET_SIZE (1 + 1)
 
-static int handle_forwarding(void *_Nonnull object, const IP_Port *_Nonnull source, const uint8_t *_Nullable packet, uint16_t length,
+static int handle_forwarding(void *_Nonnull object, const IP_Port *_Nonnull source, const uint8_t *_Nonnull packet, uint16_t length,
                              void *_Nullable userdata)
 {
     const Forwarding *forwarding = (const Forwarding *)object;

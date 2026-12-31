@@ -30,7 +30,7 @@ struct Tox_Event_Friend_Request {
     uint32_t message_length;
 };
 
-static bool tox_event_friend_request_set_public_key(Tox_Event_Friend_Request *_Nonnull friend_request, const uint8_t public_key[TOX_PUBLIC_KEY_SIZE])
+static bool tox_event_friend_request_set_public_key(Tox_Event_Friend_Request *_Nonnull friend_request, const uint8_t public_key[_Nonnull TOX_PUBLIC_KEY_SIZE])
 {
     assert(friend_request != nullptr);
     memcpy(friend_request->public_key, public_key, TOX_PUBLIC_KEY_SIZE);
@@ -192,7 +192,7 @@ bool tox_event_friend_request_unpack(
  *****************************************************/
 
 void tox_events_handle_friend_request(
-    const uint8_t *public_key,
+    const uint8_t public_key[_Nonnull TOX_PUBLIC_KEY_SIZE],
     const uint8_t *message, size_t length,
     Tox_Events_State *state)
 {

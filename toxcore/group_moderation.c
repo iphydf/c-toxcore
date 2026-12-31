@@ -116,12 +116,12 @@ bool mod_list_pack(const Moderation *moderation, uint8_t *data, uint16_t length)
     return true;
 }
 
-void mod_list_get_data_hash(uint8_t *hash, const uint8_t *packed_mod_list, uint16_t length)
+void mod_list_get_data_hash(uint8_t hash[CRYPTO_SHA256_SIZE], const uint8_t *packed_mod_list, uint16_t length)
 {
     crypto_sha256(hash, packed_mod_list, length);
 }
 
-bool mod_list_make_hash(const Moderation *moderation, uint8_t *hash)
+bool mod_list_make_hash(const Moderation *moderation, uint8_t hash[CRYPTO_SHA256_SIZE])
 {
     if (moderation->num_mods == 0) {
         memzero(hash, MOD_MODERATION_HASH_SIZE);
@@ -421,7 +421,7 @@ int sanctions_list_unpack(Mod_Sanction *sanctions, Mod_Sanction_Creds *creds, ui
  * Return true on success.
  */
 static bool sanctions_list_make_hash(const Memory *_Nonnull mem, const Mod_Sanction *_Nullable sanctions, uint32_t new_version, uint16_t num_sanctions,
-                                     bool sort, uint8_t *_Nonnull hash)
+                                     bool sort, uint8_t hash[_Nonnull CRYPTO_SHA256_SIZE])
 {
     if (num_sanctions == 0 || sanctions == nullptr) {
         memzero(hash, MOD_SANCTION_HASH_SIZE);

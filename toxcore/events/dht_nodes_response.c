@@ -32,7 +32,7 @@ struct Tox_Event_Dht_Nodes_Response {
     Tox_Port port;
 };
 
-static bool tox_event_dht_nodes_response_set_public_key(Tox_Event_Dht_Nodes_Response *_Nonnull dht_nodes_response, const uint8_t public_key[TOX_PUBLIC_KEY_SIZE])
+static bool tox_event_dht_nodes_response_set_public_key(Tox_Event_Dht_Nodes_Response *_Nonnull dht_nodes_response, const uint8_t public_key[_Nonnull TOX_PUBLIC_KEY_SIZE])
 {
     assert(dht_nodes_response != nullptr);
     memcpy(dht_nodes_response->public_key, public_key, TOX_PUBLIC_KEY_SIZE);
@@ -206,7 +206,7 @@ bool tox_event_dht_nodes_response_unpack(
  *****************************************************/
 
 void tox_events_handle_dht_nodes_response(
-    const uint8_t *public_key,
+    const uint8_t public_key[_Nonnull TOX_PUBLIC_KEY_SIZE],
     const char *ip, uint32_t ip_length,
     Tox_Port port,
     Tox_Events_State *state)

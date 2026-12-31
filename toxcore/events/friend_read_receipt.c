@@ -41,7 +41,7 @@ uint32_t tox_event_friend_read_receipt_get_friend_number(const Tox_Event_Friend_
     return friend_read_receipt->friend_number;
 }
 
-static bool tox_event_friend_read_receipt_set_friend_public_key(Tox_Event_Friend_Read_Receipt *_Nonnull friend_read_receipt, const uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE])
+static bool tox_event_friend_read_receipt_set_friend_public_key(Tox_Event_Friend_Read_Receipt *_Nonnull friend_read_receipt, const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE])
 {
     assert(friend_read_receipt != nullptr);
     memcpy(friend_read_receipt->friend_public_key, friend_public_key, TOX_PUBLIC_KEY_SIZE);
@@ -172,7 +172,7 @@ bool tox_event_friend_read_receipt_unpack(
 
 void tox_events_handle_friend_read_receipt(
     uint32_t friend_number,
-    const uint8_t *friend_public_key,
+    const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE],
     uint32_t message_id,
     Tox_Events_State *state)
 {

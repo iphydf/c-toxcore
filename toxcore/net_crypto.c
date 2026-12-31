@@ -131,13 +131,13 @@ typedef struct Crypto_Connection {
     bool was_direct;  // whether we sent packets directly to the peer
 
     /* TCP_connection connection_number */
-    unsigned int connection_number_tcp;
+    int connection_number_tcp;
 
     bool maximum_speed_reached;
 
     dht_pk_cb *_Nullable dht_pk_callback;
     void *_Nullable dht_pk_callback_object;
-    uint32_t dht_pk_callback_number;
+    int32_t dht_pk_callback_number;
 } Crypto_Connection;
 
 static const Crypto_Connection empty_crypto_connection = {{0}};
@@ -157,7 +157,7 @@ struct Net_Crypto {
 
     Crypto_Connection *_Nullable crypto_connections;
 
-    uint32_t crypto_connections_length; /* Length of connections array. */
+    uint32_t crypto_connections_count; /* Length of connections array. */
 
     /* Our public and secret keys. */
     uint8_t self_public_key[CRYPTO_PUBLIC_KEY_SIZE];
@@ -198,7 +198,7 @@ TCP_Connections *nc_get_tcp_c(const Net_Crypto *c)
 
 static bool crypt_connection_id_is_valid(const Net_Crypto *_Nonnull c, int crypt_connection_id)
 {
-    if ((uint32_t)crypt_connection_id >= c->crypto_connections_length) {
+    if (crypt_connection_id < 0 || (uint32_t)crypt_connection_id >= c->crypto_connections_count) {
         return false;
     }
 
@@ -228,7 +228,7 @@ static bool crypt_connection_id_is_valid(const Net_Crypto *_Nonnull c, int crypt
  * @retval -1 on failure.
  * @retval COOKIE_REQUEST_LENGTH on success.
  */
-static int create_cookie_request(const Net_Crypto *_Nonnull c, uint8_t *_Nonnull packet, const uint8_t *_Nonnull dht_public_key, uint64_t number, uint8_t *_Nonnull shared_key)
+static int create_cookie_request(const Net_Crypto *_Nonnull c, uint8_t *_Nonnull packet, const uint8_t *_Nonnull dht_public_key, uint64_t number, uint8_t shared_key[_Nonnull CRYPTO_SHARED_KEY_SIZE])
 {
     uint8_t plain[COOKIE_REQUEST_PLAIN_LENGTH];
 
@@ -261,8 +261,8 @@ static int create_cookie_request(const Net_Crypto *_Nonnull c, uint8_t *_Nonnull
  * @retval -1 on failure.
  * @retval 0 on success.
  */
-static int create_cookie(const Memory *_Nonnull mem, const Random *_Nonnull rng, const Mono_Time *_Nonnull mono_time, uint8_t *_Nonnull cookie, const uint8_t *_Nonnull bytes,
-                         const uint8_t *_Nonnull encryption_key)
+static int create_cookie(const Memory *_Nonnull mem, const Random *_Nonnull rng, const Mono_Time *_Nonnull mono_time, uint8_t cookie[_Nonnull COOKIE_LENGTH], const uint8_t *_Nonnull bytes,
+                         const uint8_t encryption_key[_Nonnull CRYPTO_SHARED_KEY_SIZE])
 {
     uint8_t contents[COOKIE_CONTENTS_LENGTH];
     const uint64_t temp_time = mono_time_get(mono_time);
@@ -283,7 +283,8 @@ static int create_cookie(const Memory *_Nonnull mem, const Random *_Nonnull rng,
  * @retval -1 on failure.
  * @retval 0 on success.
  */
-static int open_cookie(const Memory *_Nonnull mem, const Mono_Time *_Nonnull mono_time, uint8_t *_Nonnull bytes, const uint8_t *_Nonnull cookie, const uint8_t *_Nonnull encryption_key)
+static int open_cookie(const Memory *_Nonnull mem, const Mono_Time *_Nonnull mono_time, uint8_t *_Nonnull bytes, const uint8_t cookie[_Nonnull COOKIE_LENGTH],
+                       const uint8_t encryption_key[_Nonnull CRYPTO_SHARED_KEY_SIZE])
 {
     uint8_t contents[COOKIE_CONTENTS_LENGTH];
     const int len = decrypt_data_symmetric(mem, encryption_key, cookie, cookie + CRYPTO_NONCE_SIZE,
@@ -312,8 +313,8 @@ static int open_cookie(const Memory *_Nonnull mem, const Mono_Time *_Nonnull mon
  * @retval -1 on failure.
  * @retval COOKIE_RESPONSE_LENGTH on success.
  */
-static int create_cookie_response(const Net_Crypto *_Nonnull c, uint8_t *_Nonnull packet, const uint8_t *_Nonnull request_plain, const uint8_t *_Nonnull shared_key,
-                                  const uint8_t *_Nonnull dht_public_key)
+static int create_cookie_response(const Net_Crypto *_Nonnull c, uint8_t packet[_Nonnull COOKIE_RESPONSE_LENGTH], const uint8_t *_Nonnull request_plain,
+                                  const uint8_t shared_key[_Nonnull CRYPTO_SHARED_KEY_SIZE], const uint8_t *_Nonnull dht_public_key)
 {
     uint8_t cookie_plain[COOKIE_DATA_LENGTH];
     memcpy(cookie_plain, request_plain, CRYPTO_PUBLIC_KEY_SIZE);
@@ -343,7 +344,7 @@ static int create_cookie_response(const Net_Crypto *_Nonnull c, uint8_t *_Nonnul
  * @retval -1 on failure.
  * @retval 0 on success.
  */
-static int handle_cookie_request(const Net_Crypto *_Nonnull c, uint8_t *_Nonnull request_plain, uint8_t *_Nonnull shared_key, uint8_t *_Nonnull dht_public_key,
+static int handle_cookie_request(const Net_Crypto *_Nonnull c, uint8_t *_Nonnull request_plain, uint8_t shared_key[_Nonnull CRYPTO_SHARED_KEY_SIZE], uint8_t *_Nonnull dht_public_key,
                                  const uint8_t *_Nonnull packet, uint16_t length)
 {
     if (length != COOKIE_REQUEST_LENGTH) {
@@ -422,7 +423,7 @@ static int udp_handle_cookie_request(void *_Nonnull object, const IP_Port *_Nonn
         return 1;
     }
 
-    if ((uint32_t)sendpacket(c->net, source, data, sizeof(data)) != sizeof(data)) {
+    if (sendpacket(c->net, source, data, sizeof(data)) != (int)sizeof(data)) {
         return 1;
     }
 
@@ -451,8 +452,8 @@ static int tcp_handle_cookie_request(const Net_Crypto *_Nonnull c, int connectio
 }
 
 /** Handle the cookie request packet (for TCP oob packets) */
-static int tcp_oob_handle_cookie_request(const Net_Crypto *_Nonnull c, TCP_Connections_Number tcp_connections_number, const uint8_t *_Nonnull dht_public_key, const uint8_t *_Nonnull packet,
-        uint16_t length)
+static int tcp_oob_handle_cookie_request(const Net_Crypto *_Nonnull c, TCP_Connections_Number tcp_connections_number,
+        const uint8_t dht_public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE], const uint8_t *_Nonnull packet, uint16_t length)
 {
     uint8_t request_plain[COOKIE_REQUEST_PLAIN_LENGTH];
     uint8_t shared_key[CRYPTO_SHARED_KEY_SIZE];
@@ -485,7 +486,7 @@ static int tcp_oob_handle_cookie_request(const Net_Crypto *_Nonnull c, TCP_Conne
  * @retval COOKIE_LENGTH on success.
  */
 static int handle_cookie_response(const Memory *_Nonnull mem, uint8_t *_Nonnull cookie, uint64_t *_Nonnull number, const uint8_t *_Nonnull packet, uint16_t length,
-                                  const uint8_t *_Nonnull shared_key)
+                                  const uint8_t shared_key[_Nonnull CRYPTO_SHARED_KEY_SIZE])
 {
     if (length != COOKIE_RESPONSE_LENGTH) {
         return -1;
@@ -513,8 +514,9 @@ static int handle_cookie_response(const Memory *_Nonnull mem, uint8_t *_Nonnull 
  * @retval -1 on failure.
  * @retval HANDSHAKE_PACKET_LENGTH on success.
  */
-static int create_crypto_handshake(const Net_Crypto *_Nonnull c, uint8_t *_Nonnull packet, const uint8_t *_Nonnull cookie, const uint8_t *_Nonnull nonce, const uint8_t *_Nonnull session_pk,
-                                   const uint8_t *_Nonnull peer_real_pk, const uint8_t *_Nonnull peer_dht_pubkey)
+static int create_crypto_handshake(const Net_Crypto *_Nonnull c, uint8_t packet[_Nonnull HANDSHAKE_PACKET_LENGTH], const uint8_t cookie[_Nonnull COOKIE_LENGTH],
+                                   const uint8_t nonce[_Nonnull CRYPTO_NONCE_SIZE], const uint8_t session_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE],
+                                   const uint8_t peer_real_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE], const uint8_t peer_dht_pubkey[_Nonnull CRYPTO_PUBLIC_KEY_SIZE])
 {
     uint8_t plain[CRYPTO_NONCE_SIZE + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_SHA512_SIZE + COOKIE_LENGTH];
     memcpy(plain, nonce, CRYPTO_NONCE_SIZE);
@@ -561,8 +563,10 @@ static int create_crypto_handshake(const Net_Crypto *_Nonnull c, uint8_t *_Nonnu
  * @retval false on failure.
  * @retval true on success.
  */
-static bool handle_crypto_handshake(const Net_Crypto *_Nonnull c, uint8_t *_Nonnull nonce, uint8_t *_Nonnull session_pk, uint8_t *_Nonnull peer_real_pk,
-                                    uint8_t *_Nonnull dht_public_key, uint8_t *_Nonnull cookie, const uint8_t *_Nonnull packet, uint16_t length, const uint8_t *_Nullable expected_real_pk)
+static bool handle_crypto_handshake(const Net_Crypto *_Nonnull c, uint8_t nonce[_Nonnull CRYPTO_NONCE_SIZE], uint8_t session_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE],
+                                    uint8_t peer_real_pk[_Nonnull CRYPTO_PUBLIC_KEY_SIZE], uint8_t dht_public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE],
+                                    uint8_t cookie[_Nonnull COOKIE_LENGTH], const uint8_t *_Nonnull packet, uint16_t length,
+                                    const uint8_t expected_real_pk[_Nullable CRYPTO_PUBLIC_KEY_SIZE])
 {
     if (length != HANDSHAKE_PACKET_LENGTH) {
         LOGGER_WARNING(c->log, "Handshake length mismatch: %u != %u", length, (unsigned int)HANDSHAKE_PACKET_LENGTH);
@@ -798,7 +802,7 @@ static int send_packet_to(const Net_Crypto *_Nonnull c, int crypt_connection_id,
         crypto_connection_status(c, crypt_connection_id, &direct_connected, nullptr);
 
         if (direct_connected) {
-            if ((uint32_t)sendpacket(c->net, &ip_port, data, length) == length) {
+            if (sendpacket(c->net, &ip_port, data, length) == (int)length) {
                 return 0;
             }
 
@@ -1136,7 +1140,7 @@ static int handle_request_packet(const Memory *_Nonnull mem, const Mono_Time *_N
 
             ++data;
             --length;
-            n = 0;
+            n = 1;
             ++requested;
         } else {
             if (send_array->buffer[num] != nullptr) {
@@ -1152,19 +1156,19 @@ static int handle_request_packet(const Memory *_Nonnull mem, const Mono_Time *_N
                 send_array->buffer[num] = nullptr;
                 ++*num_deleted;
             }
-        }
 
-        if (n == 255) {
-            n = 1;
+            if (n == 255) {
+                n = 1;
 
-            if (data[0] != 0) {
-                return -1;
+                if (data[0] != 0) {
+                    return -1;
+                }
+
+                ++data;
+                --length;
+            } else {
+                ++n;
             }
-
-            ++data;
-            --length;
-        } else {
-            ++n;
         }
     }
 
@@ -1372,12 +1376,12 @@ static int handle_data_packet(const Net_Crypto *_Nonnull c, int crypt_connection
     const uint16_t num_cur_nonce = get_nonce_uint16(nonce);
     uint16_t num;
     net_unpack_u16(packet + 1, &num);
-    const uint16_t diff = num - num_cur_nonce;
+    const uint16_t diff = (uint16_t)(num - num_cur_nonce);
     increment_nonce_number(nonce, diff);
     const int len = decrypt_data_symmetric(c->mem, conn->shared_key, nonce, packet + 1 + sizeof(uint16_t),
                                            length - (1 + sizeof(uint16_t)), data);
 
-    if ((unsigned int)len != length - crypto_packet_overhead) {
+    if (len < 0 || (unsigned int)len != length - crypto_packet_overhead) {
         return -1;
     }
 
@@ -1414,24 +1418,26 @@ static int send_request_packet(const Net_Crypto *_Nonnull c, int crypt_connectio
 
 /** @brief Send up to max num previously requested data packets.
  *
- * @retval -1 on failure.
- * @return number of packets sent on success.
+ * Stores the number of packets sent in `num_sent`.
+ *
+ * @retval true on success.
  */
-static int send_requested_packets(const Net_Crypto *_Nonnull c, int crypt_connection_id, uint32_t max_num)
+static bool send_requested_packets(const Net_Crypto *_Nonnull c, int crypt_connection_id, uint32_t max_num,
+                                   uint32_t *_Nonnull num_sent)
 {
     if (max_num == 0) {
-        return -1;
+        return false;
     }
 
     Crypto_Connection *conn = get_crypto_connection(c, crypt_connection_id);
 
     if (conn == nullptr) {
-        return -1;
+        return false;
     }
 
     const uint64_t temp_time = current_time_monotonic(c->mono_time);
     const uint32_t array_size = num_packets_array(&conn->send_array);
-    uint32_t num_sent = 0;
+    uint32_t sent = 0;
 
     for (uint32_t i = 0; i < array_size; ++i) {
         Packet_Data *dt;
@@ -1439,7 +1445,7 @@ static int send_requested_packets(const Net_Crypto *_Nonnull c, int crypt_connec
         const int ret = get_data_pointer(&conn->send_array, &dt, packet_num);
 
         if (ret == -1) {
-            return -1;
+            return false;
         }
 
         if (ret == 0) {
@@ -1457,15 +1463,16 @@ static int send_requested_packets(const Net_Crypto *_Nonnull c, int crypt_connec
             }
 
             dt->sent_time = temp_time;
-            ++num_sent;
+            ++sent;
         }
 
-        if (num_sent >= max_num) {
+        if (sent >= max_num) {
             break;
         }
     }
 
-    return num_sent;
+    *num_sent = sent;
+    return true;
 }
 
 /** @brief Add a new temp packet to send repeatedly.
@@ -1559,7 +1566,8 @@ static int send_temp_packet(const Net_Crypto *_Nonnull c, int crypt_connection_i
  * @retval -1 on failure.
  * @retval 0 on success.
  */
-static int create_send_handshake(const Net_Crypto *_Nonnull c, int crypt_connection_id, const uint8_t *_Nonnull cookie, const uint8_t *_Nonnull dht_public_key)
+static int create_send_handshake(const Net_Crypto *_Nonnull c, int crypt_connection_id, const uint8_t cookie[_Nonnull COOKIE_LENGTH],
+                                 const uint8_t dht_public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE])
 {
     const Crypto_Connection *conn = get_crypto_connection(c, crypt_connection_id);
 
@@ -1958,7 +1966,7 @@ static int create_crypto_connection(Net_Crypto *_Nonnull c)
 {
     int id = -1;
 
-    for (uint32_t i = 0; i < c->crypto_connections_length; ++i) {
+    for (uint32_t i = 0; i < c->crypto_connections_count; ++i) {
         if (c->crypto_connections[i].status == CRYPTO_CONN_FREE) {
             id = i;
             break;
@@ -1966,9 +1974,10 @@ static int create_crypto_connection(Net_Crypto *_Nonnull c)
     }
 
     if (id == -1) {
-        if (realloc_cryptoconnection(c, c->crypto_connections_length + 1) == 0) {
-            id = c->crypto_connections_length;
-            ++c->crypto_connections_length;
+        if (c->crypto_connections_count < INT32_MAX
+                && realloc_cryptoconnection(c, c->crypto_connections_count + 1) == 0) {
+            id = c->crypto_connections_count;
+            ++c->crypto_connections_count;
             c->crypto_connections[id] = empty_crypto_connection;
         }
     }
@@ -1995,7 +2004,7 @@ static int create_crypto_connection(Net_Crypto *_Nonnull c)
  */
 static int wipe_crypto_connection(Net_Crypto *_Nonnull c, int crypt_connection_id)
 {
-    if ((uint32_t)crypt_connection_id >= c->crypto_connections_length) {
+    if (crypt_connection_id < 0 || (uint32_t)crypt_connection_id >= c->crypto_connections_count) {
         return -1;
     }
 
@@ -2014,15 +2023,15 @@ static int wipe_crypto_connection(Net_Crypto *_Nonnull c, int crypt_connection_i
     crypto_memzero(&c->crypto_connections[crypt_connection_id], sizeof(Crypto_Connection));
 
     /* check if we can resize the connections array */
-    for (i = c->crypto_connections_length; i != 0; --i) {
+    for (i = c->crypto_connections_count; i != 0; --i) {
         if (c->crypto_connections[i - 1].status != CRYPTO_CONN_FREE) {
             break;
         }
     }
 
-    if (c->crypto_connections_length != i) {
-        c->crypto_connections_length = i;
-        realloc_cryptoconnection(c, c->crypto_connections_length);
+    if (c->crypto_connections_count != i) {
+        c->crypto_connections_count = i;
+        realloc_cryptoconnection(c, c->crypto_connections_count);
     }
 
     return 0;
@@ -2033,9 +2042,9 @@ static int wipe_crypto_connection(Net_Crypto *_Nonnull c, int crypt_connection_i
  * @retval -1 if there are no connections like we are looking for.
  * @return id if it found it.
  */
-static int getcryptconnection_id(const Net_Crypto *_Nonnull c, const uint8_t *_Nonnull public_key)
+static int getcryptconnection_id(const Net_Crypto *_Nonnull c, const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE])
 {
-    for (uint32_t i = 0; i < c->crypto_connections_length; ++i) {
+    for (uint32_t i = 0; i < c->crypto_connections_count; ++i) {
         if (!crypt_connection_id_is_valid(c, i)) {
             continue;
         }
@@ -2245,7 +2254,7 @@ int accept_crypto_connection(Net_Crypto *c, const New_Connection *n_c)
  * return -1 on failure.
  * return connection id on success.
  */
-int new_crypto_connection(Net_Crypto *c, const uint8_t *real_public_key, const uint8_t *dht_public_key)
+int new_crypto_connection(Net_Crypto *c, const uint8_t real_public_key[CRYPTO_PUBLIC_KEY_SIZE], const uint8_t dht_public_key[CRYPTO_PUBLIC_KEY_SIZE])
 {
     int crypt_connection_id = getcryptconnection_id(c, real_public_key);
 
@@ -2351,7 +2360,7 @@ static int tcp_data_callback(void *_Nonnull object, int crypt_connection_id, con
     return 0;
 }
 
-static int tcp_oob_callback(void *_Nonnull object, const uint8_t *_Nonnull public_key, TCP_Connections_Number tcp_connections_number,
+static int tcp_oob_callback(void *_Nonnull object, const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE], TCP_Connections_Number tcp_connections_number,
                             const uint8_t *_Nonnull packet, uint16_t length, void *_Nullable userdata)
 {
     Net_Crypto *c = (Net_Crypto *)object;
@@ -2381,7 +2390,7 @@ static int tcp_oob_callback(void *_Nonnull object, const uint8_t *_Nonnull publi
  * return 0 if it was added.
  * return -1 if it wasn't.
  */
-int add_tcp_relay_peer(Net_Crypto *c, int crypt_connection_id, const IP_Port *ip_port, const uint8_t *public_key)
+int add_tcp_relay_peer(Net_Crypto *c, int crypt_connection_id, const IP_Port *ip_port, const uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE])
 {
     const Crypto_Connection *conn = get_crypto_connection(c, crypt_connection_id);
 
@@ -2397,7 +2406,7 @@ int add_tcp_relay_peer(Net_Crypto *c, int crypt_connection_id, const IP_Port *ip
  * return 0 if it was added.
  * return -1 if it wasn't.
  */
-int add_tcp_relay(Net_Crypto *c, const IP_Port *ip_port, const uint8_t *public_key)
+int add_tcp_relay(Net_Crypto *c, const IP_Port *ip_port, const uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE])
 {
     return add_tcp_relay_global(c->tcp_c, ip_port, public_key);
 }
@@ -2480,7 +2489,7 @@ static void do_tcp(Net_Crypto *_Nonnull c, void *_Nullable userdata)
 {
     do_tcp_connections(c->log, c->tcp_c, userdata);
 
-    for (uint32_t i = 0; i < c->crypto_connections_length; ++i) {
+    for (uint32_t i = 0; i < c->crypto_connections_count; ++i) {
         const Crypto_Connection *conn = get_crypto_connection(c, i);
 
         if (conn == nullptr) {
@@ -2583,7 +2592,7 @@ int connection_lossy_data_handler(const Net_Crypto *c, int crypt_connection_id,
  * return -1 on failure.
  * return 0 on success.
  */
-int nc_dht_pk_callback(const Net_Crypto *c, int crypt_connection_id, dht_pk_cb *function, void *object, uint32_t number)
+int nc_dht_pk_callback(const Net_Crypto *c, int crypt_connection_id, dht_pk_cb *function, void *object, int32_t number)
 {
     Crypto_Connection *conn = get_crypto_connection(c, crypt_connection_id);
 
@@ -2817,9 +2826,9 @@ static void send_crypto_packets(Net_Crypto *_Nonnull c)
 {
     const uint64_t temp_time = current_time_monotonic(c->mono_time);
     double total_send_rate = 0;
-    uint32_t peak_request_packet_interval = -1;
+    uint32_t peak_request_packet_interval = UINT32_MAX;
 
-    for (uint32_t i = 0; i < c->crypto_connections_length; ++i) {
+    for (uint32_t i = 0; i < c->crypto_connections_count; ++i) {
         Crypto_Connection *conn = get_crypto_connection(c, i);
 
         if (conn == nullptr) {
@@ -2935,13 +2944,13 @@ static void send_crypto_packets(Net_Crypto *_Nonnull c)
                 }
             }
 
-            const int ret = send_requested_packets(c, i, conn->packets_left_requested);
+            uint32_t resent;
 
-            if (ret > 0) {
-                conn->packets_left_requested -= ret;
+            if (send_requested_packets(c, i, conn->packets_left_requested, &resent) && resent > 0) {
+                conn->packets_left_requested -= resent;
 
-                if ((unsigned int)ret < conn->packets_left) {
-                    conn->packets_left -= ret;
+                if (resent < conn->packets_left) {
+                    conn->packets_left -= resent;
                 } else {
                     conn->last_congestion_event = temp_time;
                     conn->packets_left = 0;
@@ -2954,7 +2963,7 @@ static void send_crypto_packets(Net_Crypto *_Nonnull c)
         }
     }
 
-    c->current_sleep_time = -1;
+    c->current_sleep_time = UINT32_MAX;
     uint32_t sleep_time = peak_request_packet_interval;
 
     if (c->current_sleep_time > sleep_time) {
@@ -3282,7 +3291,7 @@ Net_Crypto *new_net_crypto(const Logger *log, const Memory *mem, const Random *r
 
 static void kill_timedout(Net_Crypto *_Nonnull c, void *_Nullable userdata)
 {
-    for (uint32_t i = 0; i < c->crypto_connections_length; ++i) {
+    for (uint32_t i = 0; i < c->crypto_connections_count; ++i) {
         const Crypto_Connection *conn = get_crypto_connection(c, i);
         if (conn == nullptr) {
             continue;
@@ -3330,7 +3339,7 @@ void kill_net_crypto(Net_Crypto *c)
 
     const Memory *mem = c->mem;
 
-    for (uint32_t i = 0; i < c->crypto_connections_length; ++i) {
+    for (uint32_t i = 0; i < c->crypto_connections_count; ++i) {
         crypto_kill(c, i);
     }
 
@@ -3344,7 +3353,7 @@ void kill_net_crypto(Net_Crypto *c)
     mem_delete(mem, c);
 }
 
-void nc_testonly_get_secrets(const Net_Crypto *c, int conn_id, uint8_t *shared_key, uint8_t *sent_nonce, uint8_t *recv_nonce)
+void nc_testonly_get_secrets(const Net_Crypto *c, int conn_id, uint8_t shared_key[CRYPTO_SHARED_KEY_SIZE], uint8_t sent_nonce[CRYPTO_NONCE_SIZE], uint8_t recv_nonce[CRYPTO_NONCE_SIZE])
 {
     const Crypto_Connection *conn = get_crypto_connection(c, conn_id);
     if (conn != nullptr) {

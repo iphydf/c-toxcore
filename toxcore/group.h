@@ -56,7 +56,7 @@ typedef void peer_list_changed_cb(Messenger *_Nonnull m, uint32_t conference_num
 
 /** @brief Callback for title changes.
  *
- * If peer_number == -1, then author is unknown (e.g. initial joining the group).
+ * If peer_number == UINT32_MAX, then author is unknown (e.g. initial joining the group).
  */
 typedef void title_cb(Messenger *_Nonnull m, uint32_t conference_number, uint32_t peer_number, const uint8_t *_Nonnull title,
                       size_t length, void *_Nullable user_data);
@@ -170,7 +170,7 @@ int group_set_max_frozen(const Group_Chats *_Nonnull g_c, uint32_t groupnumber, 
  * @retval -2 if invite packet failed to send.
  * @retval -3 if we are not connected to the group chat.
  */
-int invite_friend(const Group_Chats *_Nonnull g_c, uint32_t friendnumber, uint32_t groupnumber);
+int invite_friend(const Group_Chats *_Nonnull g_c, int32_t friendnumber, uint32_t groupnumber);
 
 /** @brief Join a group (we need to have been invited first).
  *
@@ -185,7 +185,7 @@ int invite_friend(const Group_Chats *_Nonnull g_c, uint32_t friendnumber, uint32
  * @retval -5 if group instance failed to initialize.
  * @retval -6 if join packet fails to send.
  */
-int join_groupchat(Group_Chats *_Nonnull g_c, uint32_t friendnumber, uint8_t expected_type, const uint8_t *_Nonnull data, uint16_t length);
+int join_groupchat(Group_Chats *_Nonnull g_c, int32_t friendnumber, uint8_t expected_type, const uint8_t *_Nonnull data, uint16_t length);
 
 /** @brief send a group message
  * @retval 0 on success
@@ -280,7 +280,7 @@ int group_get_type(const Group_Chats *_Nonnull g_c, uint32_t groupnumber);
  */
 bool conference_get_id(const Group_Chats *_Nonnull g_c, uint32_t groupnumber, uint8_t *_Nullable id);
 
-int32_t conference_by_id(const Group_Chats *_Nonnull g_c, const uint8_t *_Nonnull id);
+int32_t conference_by_id(const Group_Chats *_Nonnull g_c, const uint8_t id[_Nonnull CRYPTO_PUBLIC_KEY_SIZE]);
 
 /** Send current name (set in messenger) to all online groups on the next iteration. */
 void send_name_all_groups(Group_Chats *_Nonnull g_c);

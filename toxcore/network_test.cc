@@ -1,4 +1,5 @@
 // clang-format off
+#include "../testing/support/doubles/fake_event.hh"
 #include "../testing/support/public/simulated_environment.hh"
 #include "network.h"
 // clang-format on
@@ -18,7 +19,6 @@
 #include <cstddef>
 #include <cstring>
 
-#include "../testing/support/doubles/fake_event.hh"
 #include "ev.h"
 #include "logger.h"
 #include "net.h"

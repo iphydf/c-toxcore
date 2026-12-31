@@ -43,7 +43,7 @@ uint32_t tox_event_group_voice_state_get_group_number(const Tox_Event_Group_Voic
     return group_voice_state->group_number;
 }
 
-static bool tox_event_group_voice_state_set_group_chat_id(Tox_Event_Group_Voice_State *_Nonnull group_voice_state, const uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE])
+static bool tox_event_group_voice_state_set_group_chat_id(Tox_Event_Group_Voice_State *_Nonnull group_voice_state, const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE])
 {
     assert(group_voice_state != nullptr);
     memcpy(group_voice_state->group_chat_id, group_chat_id, TOX_GROUP_CHAT_ID_SIZE);
@@ -174,7 +174,7 @@ bool tox_event_group_voice_state_unpack(
 
 void tox_events_handle_group_voice_state(
     uint32_t group_number,
-    const uint8_t *group_chat_id,
+    const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE],
     Tox_Group_Voice_State voice_state,
     Tox_Events_State *state)
 {

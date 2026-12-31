@@ -42,7 +42,7 @@ uint32_t tox_event_friend_lossy_packet_get_friend_number(const Tox_Event_Friend_
     return friend_lossy_packet->friend_number;
 }
 
-static bool tox_event_friend_lossy_packet_set_friend_public_key(Tox_Event_Friend_Lossy_Packet *_Nonnull friend_lossy_packet, const uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE])
+static bool tox_event_friend_lossy_packet_set_friend_public_key(Tox_Event_Friend_Lossy_Packet *_Nonnull friend_lossy_packet, const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE])
 {
     assert(friend_lossy_packet != nullptr);
     memcpy(friend_lossy_packet->friend_public_key, friend_public_key, TOX_PUBLIC_KEY_SIZE);
@@ -205,7 +205,7 @@ bool tox_event_friend_lossy_packet_unpack(
 
 void tox_events_handle_friend_lossy_packet(
     uint32_t friend_number,
-    const uint8_t *friend_public_key,
+    const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE],
     const uint8_t *data, size_t length,
     Tox_Events_State *state)
 {

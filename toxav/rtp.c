@@ -836,7 +836,7 @@ NEW_MULTIPARTED:
     return;
 }
 
-size_t rtp_header_pack(uint8_t *const rdata, const struct RTPHeader *header)
+size_t rtp_header_pack(uint8_t rdata[RTP_HEADER_SIZE], const struct RTPHeader *header)
 {
     uint8_t *p = rdata;
     *p = (header->ve & 3) << 6
@@ -866,7 +866,7 @@ size_t rtp_header_pack(uint8_t *const rdata, const struct RTPHeader *header)
     return p - rdata;
 }
 
-size_t rtp_header_unpack(const uint8_t *data, struct RTPHeader *header)
+size_t rtp_header_unpack(const uint8_t data[RTP_HEADER_SIZE], struct RTPHeader *header)
 {
     const uint8_t *p = data;
     header->ve = (*p >> 6) & 3;
@@ -987,7 +987,7 @@ void rtp_stop_receiving_mark(RTPSession *session)
 }
 
 static void rtp_send_piece(RTPSession *_Nonnull session, const struct RTPHeader *_Nonnull header,
-                           uint8_t *_Nonnull rdata, const uint8_t *_Nonnull data, uint16_t length)
+                           uint8_t rdata[_Nonnull RTP_MAX_PACKET_SIZE], const uint8_t *_Nonnull data, uint16_t length)
 {
     assert(length <= RTP_MAX_PIECE_SIZE);
     rtp_header_pack(rdata + 1, header);

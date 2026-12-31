@@ -624,14 +624,14 @@ TEST(Tox, StatePluginsStopAtTheMostTheirCountHolds)
     ASSERT_NE(tox, nullptr);
     Messenger *m = tox->m;
 
-    while (m->options.state_plugins_length < UINT8_MAX) {
+    while (m->options.state_plugins_count < UINT8_MAX) {
         ASSERT_TRUE(m_register_state_plugin(
             m, static_cast<State_Type>(200), no_state_size, no_state_load, no_state_save));
     }
 
     EXPECT_FALSE(m_register_state_plugin(
         m, static_cast<State_Type>(200), no_state_size, no_state_load, no_state_save));
-    EXPECT_EQ(m->options.state_plugins_length, UINT8_MAX);
+    EXPECT_EQ(m->options.state_plugins_count, UINT8_MAX);
 
     tox_kill(tox);
 }

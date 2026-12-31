@@ -52,7 +52,7 @@ static const Network_Funcs kNetworkVtable = {
         },
     .getsockopt =
         [](void *_Nonnull obj, Socket sock, int level, int optname, void *_Nonnull optval,
-            std::size_t *_Nonnull optlen) {
+            std::size_t optlen) {
             return static_cast<FakeNetworkStack *>(obj)->getsockopt(
                 sock, level, optname, optval, optlen);
         },
@@ -286,7 +286,7 @@ int FakeNetworkStack::socket_nonblock(Socket sock, bool nonblock)
 }
 
 int FakeNetworkStack::getsockopt(
-    Socket sock, int level, int optname, void *optval, std::size_t *optlen)
+    Socket sock, int level, int optname, void *optval, std::size_t optlen)
 {
     if (auto *s = get_sock(sock))
         return s->getsockopt(level, optname, optval, optlen);

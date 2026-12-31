@@ -43,7 +43,7 @@ uint32_t tox_event_friend_status_get_friend_number(const Tox_Event_Friend_Status
     return friend_status->friend_number;
 }
 
-static bool tox_event_friend_status_set_friend_public_key(Tox_Event_Friend_Status *_Nonnull friend_status, const uint8_t friend_public_key[TOX_PUBLIC_KEY_SIZE])
+static bool tox_event_friend_status_set_friend_public_key(Tox_Event_Friend_Status *_Nonnull friend_status, const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE])
 {
     assert(friend_status != nullptr);
     memcpy(friend_status->friend_public_key, friend_public_key, TOX_PUBLIC_KEY_SIZE);
@@ -174,7 +174,7 @@ bool tox_event_friend_status_unpack(
 
 void tox_events_handle_friend_status(
     uint32_t friend_number,
-    const uint8_t *friend_public_key,
+    const uint8_t friend_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE],
     Tox_User_Status status,
     Tox_Events_State *state)
 {

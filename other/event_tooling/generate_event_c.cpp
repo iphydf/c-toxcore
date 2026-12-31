@@ -319,7 +319,7 @@ void generate_event_impl(const std::string& event_name, const std::vector<EventT
                     f << "\n        const Memory *_Nonnull mem, const " << t.type_c_arg << " *_Nullable " << t.name_data << ", uint32_t " << t.name_length << ")\n";
                 },
                 [&](const EventTypeByteArray& t) {
-                    f << " const uint8_t " << t.name << "[" << t.length_constant << "])\n";
+                    f << " const uint8_t " << t.name << "[_Nonnull " << t.length_constant << "])\n";
                 }
             },
             t
@@ -614,7 +614,7 @@ void generate_event_impl(const std::string& event_name, const std::vector<EventT
                     f << "const " << t.type_c_arg << " *" << t.name_data << ", " << t.type_length_cb << " " << t.name_length_cb;
                 },
                 [&](const EventTypeByteArray& t) {
-                    f << "const uint8_t *" << t.name;
+                    f << "const uint8_t " << t.name << "[_Nonnull " << t.length_constant << "]";
                 }
             },
             t

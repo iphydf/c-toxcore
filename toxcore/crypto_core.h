@@ -279,9 +279,6 @@ typedef struct Extended_Secret_Key {
  * @brief Creates an extended keypair: curve25519 and ed25519 for encryption and signing
  *   respectively. The Encryption keys are derived from the signature keys.
  *
- * NOTE: This does *not* use Random, so any code using this will not be fuzzable.
- * TODO: Make it use Random.
- *
  * @param[out] pk The buffer where the public key will be stored. Must have room for EXT_PUBLIC_KEY_SIZE bytes.
  * @param[out] sk The buffer where the secret key will be stored. Must have room for EXT_SECRET_KEY_SIZE bytes.
  * @param rng The random number generator to use for the key generator seed.

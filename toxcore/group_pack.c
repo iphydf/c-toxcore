@@ -129,8 +129,8 @@ static bool load_unpack_state_bin(GC_Chat *_Nonnull chat, Bin_Unpack *_Nonnull b
         return false;
     }
 
-    if (!(bin_unpack_bin_max(bu, chat->shared_state.group_name, &chat->shared_state.group_name_len, sizeof(chat->shared_state.group_name))
-            && bin_unpack_bin_max(bu, chat->shared_state.password, &chat->shared_state.password_length, sizeof(chat->shared_state.password))
+    if (!(bin_unpack_bin_max(bu, chat->shared_state.group_name, sizeof(chat->shared_state.group_name), &chat->shared_state.group_name_len)
+            && bin_unpack_bin_max(bu, chat->shared_state.password, sizeof(chat->shared_state.password), &chat->shared_state.password_length)
             && bin_unpack_bin_fixed(bu, chat->shared_state.mod_list_hash, MOD_MODERATION_HASH_SIZE))) {
         LOGGER_ERROR(chat->log, "Failed to unpack state binary data");
         return false;
@@ -153,7 +153,7 @@ static bool load_unpack_topic_info(GC_Chat *_Nonnull chat, Bin_Unpack *_Nonnull 
     if (!(bin_unpack_u32(bu, &chat->topic_info.version)
             && bin_unpack_u16(bu, &length)
             && bin_unpack_u16(bu, &chat->topic_info.checksum)
-            && bin_unpack_bin_max(bu, chat->topic_info.topic, &length, sizeof(chat->topic_info.topic))
+            && bin_unpack_bin_max(bu, chat->topic_info.topic, sizeof(chat->topic_info.topic), &length)
             && bin_unpack_bin_fixed(bu, chat->topic_info.public_sig_key, SIG_PUBLIC_KEY_SIZE)
             && bin_unpack_bin_fixed(bu, chat->topic_sig, SIGNATURE_SIZE))) {
         LOGGER_ERROR(chat->log, "Failed to unpack topic info");
@@ -270,12 +270,12 @@ static bool load_unpack_self_info(GC_Chat *_Nonnull chat, Bin_Unpack *_Nonnull b
         return false;
     }
 
-    if (chat->numpeers == 0) {
-        LOGGER_ERROR(chat->log, "Failed to unpack self: numpeers should be > 0");
+    if (chat->num_peers == 0) {
+        LOGGER_ERROR(chat->log, "Failed to unpack self: num_peers should be > 0");
         return false;
     }
 
-    GC_Peer *self = &chat->group[0];
+    GC_Peer *self = &chat->peers[0];
 
     self->gconn.addr.public_key = chat->self_public_key;
     memcpy(self->nick, self_nick, self_nick_len);
@@ -433,7 +433,7 @@ static void save_pack_self_info(const GC_Chat *_Nonnull chat, Bin_Pack *_Nonnull
 {
     bin_pack_array(bp, 4);
 
-    GC_Peer *self = &chat->group[0];
+    GC_Peer *self = &chat->peers[0];
 
     if (self->nick_length > MAX_GC_NICK_SIZE) {
         LOGGER_ERROR(chat->log, "self_nick is too big (%u). Truncating to %d", self->nick_length, MAX_GC_NICK_SIZE);
@@ -482,8 +482,8 @@ static void save_pack_saved_peers(const GC_Chat *_Nonnull chat, Bin_Pack *_Nonnu
 
 void gc_save_pack_group(const GC_Chat *chat, Bin_Pack *bp)
 {
-    if (chat->numpeers == 0) {
-        LOGGER_ERROR(chat->log, "Failed to pack group: numpeers is 0");
+    if (chat->num_peers == 0) {
+        LOGGER_ERROR(chat->log, "Failed to pack group: num_peers is 0");
         return;
     }
 

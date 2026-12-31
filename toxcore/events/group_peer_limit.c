@@ -41,7 +41,7 @@ uint32_t tox_event_group_peer_limit_get_group_number(const Tox_Event_Group_Peer_
     return group_peer_limit->group_number;
 }
 
-static bool tox_event_group_peer_limit_set_group_chat_id(Tox_Event_Group_Peer_Limit *_Nonnull group_peer_limit, const uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE])
+static bool tox_event_group_peer_limit_set_group_chat_id(Tox_Event_Group_Peer_Limit *_Nonnull group_peer_limit, const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE])
 {
     assert(group_peer_limit != nullptr);
     memcpy(group_peer_limit->group_chat_id, group_chat_id, TOX_GROUP_CHAT_ID_SIZE);
@@ -172,7 +172,7 @@ bool tox_event_group_peer_limit_unpack(
 
 void tox_events_handle_group_peer_limit(
     uint32_t group_number,
-    const uint8_t *group_chat_id,
+    const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE],
     uint32_t peer_limit,
     Tox_Events_State *state)
 {

@@ -44,7 +44,7 @@ uint32_t tox_event_group_peer_name_get_group_number(const Tox_Event_Group_Peer_N
     return group_peer_name->group_number;
 }
 
-static bool tox_event_group_peer_name_set_group_chat_id(Tox_Event_Group_Peer_Name *_Nonnull group_peer_name, const uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE])
+static bool tox_event_group_peer_name_set_group_chat_id(Tox_Event_Group_Peer_Name *_Nonnull group_peer_name, const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE])
 {
     assert(group_peer_name != nullptr);
     memcpy(group_peer_name->group_chat_id, group_chat_id, TOX_GROUP_CHAT_ID_SIZE);
@@ -67,7 +67,7 @@ uint32_t tox_event_group_peer_name_get_peer_id(const Tox_Event_Group_Peer_Name *
     return group_peer_name->peer_id;
 }
 
-static bool tox_event_group_peer_name_set_peer_public_key(Tox_Event_Group_Peer_Name *_Nonnull group_peer_name, const uint8_t peer_public_key[TOX_PUBLIC_KEY_SIZE])
+static bool tox_event_group_peer_name_set_peer_public_key(Tox_Event_Group_Peer_Name *_Nonnull group_peer_name, const uint8_t peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE])
 {
     assert(group_peer_name != nullptr);
     memcpy(group_peer_name->peer_public_key, peer_public_key, TOX_PUBLIC_KEY_SIZE);
@@ -234,9 +234,9 @@ bool tox_event_group_peer_name_unpack(
 
 void tox_events_handle_group_peer_name(
     uint32_t group_number,
-    const uint8_t *group_chat_id,
+    const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE],
     uint32_t peer_id,
-    const uint8_t *peer_public_key,
+    const uint8_t peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE],
     const uint8_t *name, size_t name_length,
     Tox_Events_State *state)
 {

@@ -67,7 +67,7 @@ uint16_t forward_chain_packet_size(uint16_t chain_length, uint16_t data_length);
  * @return true on success, false otherwise.
  */
 bool create_forward_chain_packet(const uint8_t *_Nonnull chain_keys, uint16_t chain_length, const uint8_t *_Nonnull data, uint16_t data_length,
-                                 uint8_t *_Nonnull packet, uint16_t packet_length);
+                                 uint8_t packet[_Nonnull], uint16_t packet_length);
 
 /**
  * @brief Send reply to forwarded packet via forwarder.

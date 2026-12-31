@@ -147,7 +147,7 @@ protected:
 
 TEST_F(GroupHandshake, FloodDoesNotAddUnboundedPeers)
 {
-    const uint32_t peers_before = chat_->numpeers;
+    const uint32_t peers_before = chat_->num_peers;
 
     constexpr int kFloodCount = 256;
     for (int i = 0; i < kFloodCount; ++i) {
@@ -163,13 +163,13 @@ TEST_F(GroupHandshake, FloodDoesNotAddUnboundedPeers)
 
     tox_iterate(tox_, nullptr);
 
-    const uint32_t added = chat_->numpeers - peers_before;
+    const uint32_t added = chat_->num_peers - peers_before;
     EXPECT_LT(added, 64u);
 }
 
 TEST_F(GroupHandshake, KeepsAtMostThePeerLimitOfUnconfirmedPeers)
 {
-    const uint32_t peers_before = chat_->numpeers;
+    const uint32_t peers_before = chat_->num_peers;
 
     for (int i = 0; i < 2 * chat_->shared_state.maxpeers; ++i) {
         uint8_t peer_pk[ENC_PUBLIC_KEY_SIZE];
@@ -177,12 +177,12 @@ TEST_F(GroupHandshake, KeepsAtMostThePeerLimitOfUnconfirmedPeers)
         peer_add(chat_, nullptr, peer_pk);
     }
 
-    EXPECT_EQ(chat_->numpeers - peers_before, chat_->shared_state.maxpeers);
+    EXPECT_EQ(chat_->num_peers - peers_before, chat_->shared_state.maxpeers);
 }
 
 TEST_F(GroupHandshake, LimitsUnconfirmedPeersInAGroupWithoutARealLimit)
 {
-    const uint32_t peers_before = chat_->numpeers;
+    const uint32_t peers_before = chat_->num_peers;
     chat_->shared_state.maxpeers = UINT16_MAX;
 
     for (int i = 0; i < 2 * MAX_GC_UNCONFIRMED_PEERS; ++i) {
@@ -191,7 +191,7 @@ TEST_F(GroupHandshake, LimitsUnconfirmedPeersInAGroupWithoutARealLimit)
         peer_add(chat_, nullptr, peer_pk);
     }
 
-    EXPECT_EQ(chat_->numpeers - peers_before, MAX_GC_UNCONFIRMED_PEERS);
+    EXPECT_EQ(chat_->num_peers - peers_before, MAX_GC_UNCONFIRMED_PEERS);
 }
 
 TEST_F(GroupHandshake, NewPeersHaveNoMessageArrays)
@@ -214,7 +214,7 @@ TEST_F(GroupHandshake, NewPeersHaveNoMessageArrays)
 
 TEST_F(GroupHandshake, AddsANewPeer)
 {
-    const uint32_t peers_before = chat_->numpeers;
+    const uint32_t peers_before = chat_->num_peers;
 
     Extended_Public_Key joiner_pk;
     Extended_Secret_Key joiner_sk;
@@ -225,12 +225,12 @@ TEST_F(GroupHandshake, AddsANewPeer)
         tox_iterate(tox_, nullptr);
     }
 
-    EXPECT_EQ(chat_->numpeers, peers_before + 1);
+    EXPECT_EQ(chat_->num_peers, peers_before + 1);
 }
 
 TEST_F(GroupHandshake, DropsANewPeerWithTheWrongSignatureKey)
 {
-    const uint32_t peers_before = chat_->numpeers;
+    const uint32_t peers_before = chat_->num_peers;
 
     Extended_Public_Key joiner_pk;
     Extended_Secret_Key joiner_sk;
@@ -244,7 +244,7 @@ TEST_F(GroupHandshake, DropsANewPeerWithTheWrongSignatureKey)
         tox_iterate(tox_, nullptr);
     }
 
-    EXPECT_EQ(chat_->numpeers, peers_before);
+    EXPECT_EQ(chat_->num_peers, peers_before);
 }
 
 TEST_F(GroupHandshake, AcceptsAResponseFromAPeerWeAdded)
@@ -346,7 +346,7 @@ TEST_F(GroupHandshake, DropsPeerDiscoveredViaAnnounce)
     ASSERT_NE(alice_conn, nullptr);
     alice_conn->confirmed = true;
     alice_conn->handshaked = true;
-    const GC_Peer_Id alice_id = chat_->group[alice_number].peer_id;
+    const GC_Peer_Id alice_id = chat_->peers[alice_number].peer_id;
     ASSERT_EQ(gc_set_peer_role(tox_->m, chat_->group_number, alice_id, GR_MODERATOR), 0);
 
     // mallory is discovered via announce
@@ -721,9 +721,9 @@ protected:
 
 TEST_F(GroupInviteAccepted, IgnoresAFriendWeDidNotInvite)
 {
-    const uint32_t peers_before = chat_->numpeers;
+    const uint32_t peers_before = chat_->num_peers;
     EXPECT_FALSE(accept());
-    EXPECT_EQ(chat_->numpeers, peers_before);
+    EXPECT_EQ(chat_->num_peers, peers_before);
 }
 
 TEST_F(GroupInviteAccepted, IgnoresAFriendWeDidNotInviteToTheNextGroup)
@@ -742,7 +742,7 @@ TEST_F(GroupInviteAccepted, IgnoresAFriendWeDidNotInviteToTheNextGroup)
     ASSERT_EQ(new_group(), 0);
     ASSERT_TRUE(tox_group_get_chat_id(tox_, 0, data_, nullptr));
     EXPECT_FALSE(accept());
-    EXPECT_EQ(gc_get_group(tox_->m->group_handler, 0)->numpeers, 1);
+    EXPECT_EQ(gc_get_group(tox_->m->group_handler, 0)->num_peers, 1);
 }
 
 TEST_F(GroupInviteAccepted, KeepsTheInvitedPeerUntilItsAddressIsKnown)
@@ -750,16 +750,16 @@ TEST_F(GroupInviteAccepted, KeepsTheInvitedPeerUntilItsAddressIsKnown)
     // Record the invite the way tox_group_invite_friend does.
     chat_->saved_invites[0] = static_cast<int32_t>(friend_number_);
 
-    const uint32_t peers_before = chat_->numpeers;
+    const uint32_t peers_before = chat_->num_peers;
     accept();
-    ASSERT_EQ(chat_->numpeers, peers_before + 1);
+    ASSERT_EQ(chat_->num_peers, peers_before + 1);
 
     for (int i = 0; i < 5; ++i) {
         tox_iterate(tox_, nullptr);
     }
 
     // The peer stays until do_handshakes can get the friend's IP address.
-    ASSERT_EQ(chat_->numpeers, peers_before + 1);
+    ASSERT_EQ(chat_->num_peers, peers_before + 1);
     const GC_Connection *gconn = get_gc_connection(chat_, static_cast<int>(peers_before));
     ASSERT_NE(gconn, nullptr);
     EXPECT_FALSE(gconn->pending_delete);
@@ -959,7 +959,7 @@ TEST_F(GroupNewPeer, ExchangesPeerInfoWhenAnotherPeerSendsIt)
 
 TEST_F(GroupNewPeer, DeletesAllPendingPeersInOneIteration)
 {
-    ASSERT_EQ(chat_->numpeers, 3u);
+    ASSERT_EQ(chat_->num_peers, 3u);
     connection(alice_).pending_delete = true;
     connection(bob_).pending_delete = true;
 
@@ -967,46 +967,7 @@ TEST_F(GroupNewPeer, DeletesAllPendingPeersInOneIteration)
     tox_iterate(tox_, nullptr);
     // Second iteration must delete both peers without skipping the swapped-in peer.
     tox_iterate(tox_, nullptr);
-    EXPECT_EQ(chat_->numpeers, 1u);
-}
-
-TEST_F(GroupNewPeer, ShorterLocalPasswordZeroesOldBytes)
-{
-    uint8_t chat_id[TOX_GROUP_CHAT_ID_SIZE];
-    ASSERT_TRUE(tox_group_get_chat_id(tox_, 0, chat_id, nullptr));
-    const uint8_t name[] = "self";
-    const uint8_t long_pw[] = "long_secret_password";
-    ASSERT_EQ(tox_group_join(
-                  tox_, chat_id, name, sizeof(name) - 1, long_pw, sizeof(long_pw) - 1, nullptr),
-        0u);
-    ASSERT_EQ(chat_->shared_state.password_length, sizeof(long_pw) - 1);
-
-    const uint8_t short_pw[] = "ab";
-    ASSERT_EQ(tox_group_join(
-                  tox_, chat_id, name, sizeof(name) - 1, short_pw, sizeof(short_pw) - 1, nullptr),
-        0u);
-    EXPECT_EQ(chat_->shared_state.password_length, sizeof(short_pw) - 1);
-    for (size_t i = sizeof(short_pw) - 1; i < MAX_GC_PASSWORD_SIZE; ++i) {
-        EXPECT_EQ(chat_->shared_state.password[i], 0u) << "non-zero byte at index " << i;
-    }
-}
-
-// The password was removed, but Alice doesn't know it yet.
-TEST_F(GroupNewPeer, DoesNotHaveTheOldPasswordAsItsName)
-{
-    const std::string password = "secret";
-    const std::string name = "Alice";
-    std::vector<uint8_t> info(sizeof(uint16_t) + MAX_GC_PASSWORD_SIZE);
-    info[1] = password.size();
-    std::copy(password.begin(), password.end(), info.begin() + sizeof(uint16_t));
-    const size_t name_start = info.size() + sizeof(uint16_t);
-    info.resize(name_start + MAX_GC_NICK_SIZE + 1);
-    info[name_start - 1] = name.size();
-    std::copy(name.begin(), name.end(), info.begin() + name_start);
-    receive(alice_, info, GP_PEER_INFO_RESPONSE);
-
-    const GC_Peer &alice = chat_->group[alice_];
-    EXPECT_EQ(std::string(alice.nick, alice.nick + alice.nick_length), name);
+    EXPECT_EQ(chat_->num_peers, 1u);
 }
 
 TEST_F(GroupNewPeer, IsToldAboutTheOfflineMembersWeSawLast)
@@ -1213,7 +1174,6 @@ TEST_F(GroupNewPeer, OnlinePeersDoNotCrowdOutOfflinePeersInNeverMet)
 }
 
 // Other clients must be able to compute the same hash.
-// Other clients must be able to compute the same hash.
 TEST_F(GroupNewPeer, GetsASettingsProofForAWrongPassword)
 {
     const auto packets = std::make_shared<std::vector<std::vector<uint8_t>>>();
@@ -1366,6 +1326,45 @@ TEST_F(GroupNewPeer, RefreshSavedPeersPreservesMruOrder)
     EXPECT_TRUE(pk_equal(chat_->saved_peers[0].public_key, bob_pk));
 }
 
+TEST_F(GroupNewPeer, ShorterLocalPasswordZeroesOldBytes)
+{
+    uint8_t chat_id[TOX_GROUP_CHAT_ID_SIZE];
+    ASSERT_TRUE(tox_group_get_chat_id(tox_, 0, chat_id, nullptr));
+    const uint8_t name[] = "self";
+    const uint8_t long_pw[] = "long_secret_password";
+    ASSERT_EQ(tox_group_join(
+                  tox_, chat_id, name, sizeof(name) - 1, long_pw, sizeof(long_pw) - 1, nullptr),
+        0u);
+    ASSERT_EQ(chat_->shared_state.password_length, sizeof(long_pw) - 1);
+
+    const uint8_t short_pw[] = "ab";
+    ASSERT_EQ(tox_group_join(
+                  tox_, chat_id, name, sizeof(name) - 1, short_pw, sizeof(short_pw) - 1, nullptr),
+        0u);
+    EXPECT_EQ(chat_->shared_state.password_length, sizeof(short_pw) - 1);
+    for (size_t i = sizeof(short_pw) - 1; i < MAX_GC_PASSWORD_SIZE; ++i) {
+        EXPECT_EQ(chat_->shared_state.password[i], 0u) << "non-zero byte at index " << i;
+    }
+}
+
+// The password was removed, but Alice doesn't know it yet.
+TEST_F(GroupNewPeer, DoesNotHaveTheOldPasswordAsItsName)
+{
+    const std::string password = "secret";
+    const std::string name = "Alice";
+    std::vector<uint8_t> info(sizeof(uint16_t) + MAX_GC_PASSWORD_SIZE);
+    info[1] = password.size();
+    std::copy(password.begin(), password.end(), info.begin() + sizeof(uint16_t));
+    const size_t name_start = info.size() + sizeof(uint16_t);
+    info.resize(name_start + MAX_GC_NICK_SIZE + 1);
+    info[name_start - 1] = name.size();
+    std::copy(name.begin(), name.end(), info.begin() + name_start);
+    receive(alice_, info, GP_PEER_INFO_RESPONSE);
+
+    const GC_Peer &alice = chat_->peers[alice_];
+    EXPECT_EQ(std::string(alice.nick, alice.nick + alice.nick_length), name);
+}
+
 class GroupSyncFlood : public GroupHandshake {
 protected:
     void SetUp() override
@@ -1404,9 +1403,9 @@ protected:
 
 TEST_F(GroupSyncFlood, IgnoresSyncResponsesItDidNotRequest)
 {
-    const uint32_t peers_before = chat_->numpeers;
+    const uint32_t peers_before = chat_->num_peers;
     send_sync_responses(256);
-    EXPECT_EQ(chat_->numpeers, peers_before);
+    EXPECT_EQ(chat_->num_peers, peers_before);
 }
 
 TEST_F(GroupSyncFlood, AcceptsAtMostThePeerLimitForOneRequest)
@@ -1417,9 +1416,9 @@ TEST_F(GroupSyncFlood, AcceptsAtMostThePeerLimitForOneRequest)
     gconn->confirmed = true;
     gconn->sync_requested = true;
 
-    const uint32_t peers_before = chat_->numpeers;
+    const uint32_t peers_before = chat_->num_peers;
     send_sync_responses(256);
-    EXPECT_EQ(chat_->numpeers - peers_before, chat_->shared_state.maxpeers);
+    EXPECT_EQ(chat_->num_peers - peers_before, chat_->shared_state.maxpeers);
 }
 
 TEST_F(GroupSyncFlood, PrivateGroupAcceptsOnlinePlusOfflineSyncResponses)
@@ -1432,9 +1431,9 @@ TEST_F(GroupSyncFlood, PrivateGroupAcceptsOnlinePlusOfflineSyncResponses)
     gconn->confirmed = true;
     gconn->sync_requested = true;
 
-    const uint32_t peers_before = chat_->numpeers;
+    const uint32_t peers_before = chat_->num_peers;
     send_sync_responses(2 + 3);
-    EXPECT_EQ(chat_->numpeers - peers_before, 5u);
+    EXPECT_EQ(chat_->num_peers - peers_before, 5u);
 }
 
 TEST_F(GroupHandshake, CanJoinAGroupAgainRightAfterLeavingItWhileDisconnected)
@@ -1870,7 +1869,7 @@ protected:
     int set_role(int peer_number, Group_Role role)
     {
         return gc_set_peer_role(
-            tox_->m, chat_->group_number, chat_->group[peer_number].peer_id, role);
+            tox_->m, chat_->group_number, chat_->peers[peer_number].peer_id, role);
     }
 
     // Change our list as if we got it from Alice.
@@ -1997,7 +1996,7 @@ TEST_F(GroupFormerModerator, ListIsSignedAgainByTheFounder)
 // Everyone timed out, but they stay in the list until the next iteration.
 TEST_F(GroupFormerModerator, SettingsCanChangeWhenEveryoneIsGone)
 {
-    for (uint32_t i = 1; i < chat_->numpeers; ++i) {
+    for (uint32_t i = 1; i < chat_->num_peers; ++i) {
         GC_Connection *gconn = get_gc_connection(chat_, i);
         ASSERT_NE(gconn, nullptr);
         gconn->pending_delete = true;
@@ -2756,7 +2755,7 @@ protected:
     bool connected() const
     {
         const GC_Chat *chat = gc_get_group(bob_->m->group_handler, 0);
-        for (uint32_t i = 1; chat != nullptr && i < chat->numpeers; ++i) {
+        for (uint32_t i = 1; chat != nullptr && i < chat->num_peers; ++i) {
             const GC_Connection *gconn = get_gc_connection(chat, i);
             if (gconn != nullptr && gconn->confirmed) {
                 return true;
@@ -2823,7 +2822,7 @@ TEST_F(GroupOfflineMember, IsToldThatThePasswordChangedEvenIfNotAlone)
     const GC_Chat *bob_chat = gc_get_group(bob_->m->group_handler, 0);
     ASSERT_NE(bob_chat, nullptr);
     EXPECT_EQ(bob_chat->connection_state, CS_DISCONNECTED);
-    EXPECT_EQ(bob_chat->numpeers, 1u);
+    EXPECT_EQ(bob_chat->num_peers, 1u);
     EXPECT_EQ(bob_chat->friend_connection_id, -1);
 }
 
@@ -3203,7 +3202,7 @@ protected:
         if (chat == nullptr) {
             return count;
         }
-        for (uint32_t peer = 1; peer < chat->numpeers; ++peer) {
+        for (uint32_t peer = 1; peer < chat->num_peers; ++peer) {
             const GC_Connection *gconn = get_gc_connection(chat, peer);
             if (gconn != nullptr && gconn->confirmed) {
                 ++count;
@@ -3323,7 +3322,7 @@ TEST(GroupNetwork, PrivateGroupReconnectsAfterPartitionWithoutStatusDrop)
     const auto confirmed_peers = [&](uint32_t i) {
         const GC_Chat *chat = gc_get_group(toxes[i]->m->group_handler, 0);
         uint32_t count = 0;
-        for (uint32_t peer = 1; chat != nullptr && peer < chat->numpeers; ++peer) {
+        for (uint32_t peer = 1; chat != nullptr && peer < chat->num_peers; ++peer) {
             const GC_Connection *gconn = get_gc_connection(chat, peer);
             if (gconn != nullptr && gconn->confirmed) {
                 ++count;
@@ -3654,7 +3653,7 @@ protected:
             = get_peer_number_of_enc_pk(&chat(0), chat(i).self_public_key.enc, true);
         ASSERT_GT(peer_number, 0);
         ASSERT_EQ(
-            gc_set_peer_role(toxes_[0]->m, 0, chat(0).group[peer_number].peer_id, GR_OBSERVER), 0);
+            gc_set_peer_role(toxes_[0]->m, 0, chat(0).peers[peer_number].peer_id, GR_OBSERVER), 0);
         run_until([]() { return false; }, 3000);
     }
 
@@ -3663,7 +3662,7 @@ protected:
         const int peer_number
             = get_peer_number_of_enc_pk(&chat(0), chat(i).self_public_key.enc, true);
         ASSERT_GT(peer_number, 0);
-        ASSERT_EQ(gc_set_peer_role(toxes_[0]->m, 0, chat(0).group[peer_number].peer_id, role), 0);
+        ASSERT_EQ(gc_set_peer_role(toxes_[0]->m, 0, chat(0).peers[peer_number].peer_id, role), 0);
         run_until([]() { return false; }, 3000);
     }
 
@@ -3824,7 +3823,7 @@ TEST_F(GroupTopic, IsNotTakenFromPeersWhoCanNotSetIt)
     ASSERT_TRUE(create_extended_keypair(&public_key, &secret_key, observer.rng));
     memcpy(observer.self_public_key.sig, public_key.sig, sizeof(public_key.sig));
     memcpy(observer.secrets->self_secret_key.sig, secret_key.sig, sizeof(secret_key.sig));
-    observer.group[0].role = GR_USER;
+    observer.peers[0].role = GR_USER;
     set_topic(3, "observer");
     run_until([]() { return false; }, 1000);
     for (uint32_t i = 0; i < 3; ++i) {
@@ -3905,7 +3904,7 @@ TEST_F(GroupTopic, IsReplacedIfAnObserverSetIt)
     set_topic(1, "ours");
     make_observer(3);
     // They set it before they know that they're an observer.
-    chat(3).group[0].role = GR_USER;
+    chat(3).peers[0].role = GR_USER;
     set_topic(3, "theirs");
     EXPECT_TRUE(run_until([&]() { return topic(3) == "ours"; }, 30000));
     EXPECT_EQ(topic(0), "ours");
@@ -4117,7 +4116,7 @@ TEST_F(GroupTopic, ObserverTopicIsIgnored)
     make_observer(2);
     make_observer(3);
 
-    chat(3).group[0].role = GR_USER;
+    chat(3).peers[0].role = GR_USER;
     set_topic(3, "theirs");
     run_until([]() { return false; }, 3000);
     for (uint32_t i = 0; i < 3; ++i) {
@@ -4492,7 +4491,7 @@ TEST_F(GroupReconnect, FindsNobodyWhileDisconnected)
 {
     ASSERT_TRUE(tox_group_disconnect(members_[2], 0, nullptr));
     run_for(60000);
-    EXPECT_EQ(chat(members_[2])->numpeers, 1);
+    EXPECT_EQ(chat(members_[2])->num_peers, 1);
 }
 
 // Member 0 sends requests to member 2, but gives up before they reconnect.
@@ -4507,6 +4506,82 @@ TEST_F(GroupReconnect, DoesNotAnswerOldRequests)
     run_for(60000);
     join(members_[2]);
     EXPECT_TRUE(run_until([&]() { return sees_everyone(members_[2]); }, 10000));
+}
+
+TEST_F(GroupOverRelay, DirectPeerRestartingAsTcpOnlyReconnectsPromptly)
+{
+    Tox *alice = create_tox(true);
+    std::unique_ptr<Tox_Options, decltype(&tox_options_free)> bob_opts(
+        tox_options_new(nullptr), tox_options_free);
+    tox_options_set_ipv6_enabled(bob_opts.get(), false);
+    tox_options_set_local_discovery_enabled(bob_opts.get(), false);
+    tox_options_set_udp_enabled(bob_opts.get(), true);
+    tox_options_set_experimental_groups_persistence(bob_opts.get(), true);
+    nodes_.push_back(sim_.create_node());
+    toxes_.push_back(nodes_.back()->create_tox(bob_opts.get()));
+    Tox *bob = toxes_.back().get();
+    add_relay(bob, 0);
+
+    tox_group_new(alice, TOX_GROUP_PRIVACY_STATE_PRIVATE, kName, sizeof(kName), kName,
+        sizeof(kName), nullptr);
+    add_friends(alice, {bob});
+    ASSERT_TRUE(tox_group_invite_friend(alice, 0, 0, nullptr));
+    ASSERT_TRUE(run_until(
+        [&]() {
+            const GC_Chat *bc = gc_get_group(bob->m->group_handler, 0);
+            return conn(alice, 1) != nullptr && conn(alice, 1)->confirmed && bc != nullptr
+                && ipport_isset(&bc->saved_peers[0].tcp_relay.ip_port);
+        },
+        60000));
+    const GC_Chat *alice_group = gc_get_group(alice->m->group_handler, 0);
+    const GC_Connection *alice_conn = conn(alice, 1);
+    if (alice_group == nullptr || alice_conn == nullptr) {
+        std::abort();
+    }
+    ASSERT_TRUE(gcc_conn_is_direct(alice_group->mono_time, alice_conn));
+
+    // Bob's old savedata is restarted as TCP-only (UDP disabled) without notifying Alice.
+    std::vector<uint8_t> bob_save(tox_get_savedata_size(bob));
+    tox_get_savedata(bob, bob_save.data());
+    asleep_ = bob;
+
+    std::unique_ptr<Tox_Options, decltype(&tox_options_free)> opts(
+        tox_options_new(nullptr), tox_options_free);
+    tox_options_set_ipv6_enabled(opts.get(), false);
+    tox_options_set_local_discovery_enabled(opts.get(), false);
+    tox_options_set_udp_enabled(opts.get(), false);
+    tox_options_set_experimental_groups_persistence(opts.get(), true);
+    tox_options_set_savedata_type(opts.get(), TOX_SAVEDATA_TYPE_TOX_SAVE);
+    tox_options_set_savedata_data(opts.get(), bob_save.data(), bob_save.size());
+    nodes_.push_back(sim_.create_node());
+    toxes_.push_back(nodes_.back()->create_tox(opts.get()));
+    Tox *bob_tcp = toxes_.back().get();
+    add_relay(bob_tcp, 0);
+
+    // Must reconnect via TCP well before GCC_UDP_DIRECT_TIMEOUT (16s).
+    EXPECT_TRUE(run_until(
+        [&]() {
+            const GC_Connection *c = conn(bob_tcp, 1);
+            return c != nullptr && c->confirmed;
+        },
+        10000));
+}
+
+TEST_F(GroupReconnect, ImmediateDisconnectRejoinKeepsPendingDeleteOffNewTcpConn)
+{
+    GC_Chat *c0 = gc_get_group(members_[0]->m->group_handler, 0);
+    ASSERT_NE(c0, nullptr);
+    ASSERT_EQ(c0->num_peers, 3u);
+
+    ASSERT_TRUE(tox_group_disconnect(members_[0], 0, nullptr));
+    // Every peer marked for deletion must have its tcp_connection_num cleared immediately.
+    for (uint32_t i = 1; i < c0->num_peers; ++i) {
+        EXPECT_TRUE(c0->peers[i].gconn.pending_delete);
+        EXPECT_EQ(c0->peers[i].gconn.tcp_connection_num, -1);
+    }
+
+    join(members_[0]);
+    EXPECT_TRUE(run_until([&]() { return sees_everyone(members_[0]); }, 30000));
 }
 
 TEST(GroupRestoreValidation, RejectsFounderKeyMismatchAndDropsUnauthorizedTopic)
@@ -4714,12 +4789,12 @@ TEST(GroupRestoreValidation, FounderRestoringOlderStateSyncsNewerModList)
             tox_iterate(alice.get(), nullptr);
             tox_iterate(bob.get(), nullptr);
             const GC_Chat *ac = gc_get_group(alice->m->group_handler, ag);
-            return ac != nullptr && ac->numpeers == 2 && ac->group[1].gconn.confirmed;
+            return ac != nullptr && ac->num_peers == 2 && ac->peers[1].gconn.confirmed;
         },
         30000);
     const GC_Chat *ac_before = gc_get_group(alice->m->group_handler, ag);
     ASSERT_NE(ac_before, nullptr);
-    ASSERT_EQ(ac_before->numpeers, 2u);
+    ASSERT_EQ(ac_before->num_peers, 2u);
 
     // Export OLD state before Bob becomes moderator.
     uint8_t chat_id[TOX_GROUP_CHAT_ID_SIZE];
@@ -4739,7 +4814,7 @@ TEST(GroupRestoreValidation, FounderRestoringOlderStateSyncsNewerModList)
 
     // Promote Bob to moderator and let Bob receive the updated state + mod list.
     ASSERT_TRUE(tox_group_set_role(
-        alice.get(), ag, ac_before->group[1].peer_id.value, TOX_GROUP_ROLE_MODERATOR, nullptr));
+        alice.get(), ag, ac_before->peers[1].peer_id.value, TOX_GROUP_ROLE_MODERATOR, nullptr));
     sim.run_until(
         [&]() {
             tox_iterate(alice.get(), nullptr);
@@ -4756,7 +4831,7 @@ TEST(GroupRestoreValidation, FounderRestoringOlderStateSyncsNewerModList)
             tox_iterate(alice.get(), nullptr);
             tox_iterate(bob.get(), nullptr);
             const GC_Chat *bc = gc_get_group(bob->m->group_handler, 0);
-            return bc != nullptr && bc->numpeers == 1;
+            return bc != nullptr && bc->num_peers == 1;
         },
         5000);
     alice.reset();
@@ -4797,8 +4872,8 @@ TEST(GroupRestoreValidation, FounderRestoringOlderStateSyncsNewerModList)
             tox_iterate(alice.get(), nullptr);
             tox_iterate(bob.get(), nullptr);
             const GC_Chat *ac = gc_get_group(alice->m->group_handler, restored);
-            synced = ac != nullptr && ac->numpeers == 2 && ac->group[1].gconn.confirmed
-                && ac->group[1].role == GR_MODERATOR;
+            synced = ac != nullptr && ac->num_peers == 2 && ac->peers[1].gconn.confirmed
+                && ac->peers[1].role == GR_MODERATOR;
             return synced;
         },
         60000);
@@ -4838,7 +4913,7 @@ TEST(GroupRestoreValidation, ProbeResponseRefreshesStaleIpAndCapsPerFriend)
             tox_iterate(alice.get(), nullptr);
             tox_iterate(bob.get(), nullptr);
             const GC_Chat *bc = gc_get_group(bob->m->group_handler, 0);
-            return bc != nullptr && bc->numpeers == 2 && bc->group[1].gconn.confirmed;
+            return bc != nullptr && bc->num_peers == 2 && bc->peers[1].gconn.confirmed;
         },
         30000);
 
@@ -4852,7 +4927,7 @@ TEST(GroupRestoreValidation, ProbeResponseRefreshesStaleIpAndCapsPerFriend)
             tox_iterate(alice.get(), nullptr);
             tox_iterate(bob.get(), nullptr);
             const GC_Chat *ac = gc_get_group(alice->m->group_handler, ag);
-            return ac != nullptr && ac->numpeers == 1;
+            return ac != nullptr && ac->num_peers == 1;
         },
         5000);
     bob.reset();
@@ -4888,7 +4963,7 @@ TEST(GroupRestoreValidation, ProbeResponseRefreshesStaleIpAndCapsPerFriend)
         [&]() {
             tox_iterate(alice.get(), nullptr);
             tox_iterate(bob.get(), nullptr);
-            reconnected = ac->numpeers == 2 && ac->group[1].gconn.confirmed;
+            reconnected = ac->num_peers == 2 && ac->peers[1].gconn.confirmed;
             return reconnected;
         },
         90000);
@@ -4908,7 +4983,7 @@ TEST(GroupRestoreValidation, ProbeResponseRefreshesStaleIpAndCapsPerFriend)
             return false;
         },
         500);
-    EXPECT_EQ(ac->numpeers, 2u);
+    EXPECT_EQ(ac->num_peers, 2u);
 }
 
 TEST(GroupRestoreValidation, UninvitedFriendProbeGetsNoResponse)
@@ -4950,13 +5025,13 @@ TEST(GroupRestoreValidation, UninvitedFriendProbeGetsNoResponse)
             tox_iterate(alice.get(), nullptr);
             tox_iterate(mallory.get(), nullptr);
             const GC_Chat *mc = gc_get_group(mallory->m->group_handler, mg);
-            return mc != nullptr && mc->numpeers > 1;
+            return mc != nullptr && mc->num_peers > 1;
         },
         10000);
 
     const GC_Chat *mc = gc_get_group(mallory->m->group_handler, mg);
     ASSERT_NE(mc, nullptr);
-    EXPECT_EQ(mc->numpeers, 1u);
+    EXPECT_EQ(mc->num_peers, 1u);
 }
 
 TEST(GroupRestoreValidation, ForwardedProbeForAnotherFriendIsRejected)
@@ -4994,7 +5069,7 @@ TEST(GroupRestoreValidation, ForwardedProbeForAnotherFriendIsRejected)
             tox_iterate(alice.get(), nullptr);
             tox_iterate(bob.get(), nullptr);
             const GC_Chat *ac = gc_get_group(alice->m->group_handler, ag);
-            return ac != nullptr && ac->numpeers == 2 && ac->group[1].gconn.confirmed;
+            return ac != nullptr && ac->num_peers == 2 && ac->peers[1].gconn.confirmed;
         },
         30000);
 
@@ -5059,13 +5134,13 @@ TEST(GroupRestoreValidation, ForwardedProbeForAnotherFriendIsRejected)
             tox_iterate(bob.get(), nullptr);
             tox_iterate(carol.get(), nullptr);
             const GC_Chat *cc = gc_get_group(carol->m->group_handler, cg);
-            return cc != nullptr && cc->numpeers > 1;
+            return cc != nullptr && cc->num_peers > 1;
         },
         5000);
 
     const GC_Chat *cc = gc_get_group(carol->m->group_handler, cg);
     ASSERT_NE(cc, nullptr);
-    EXPECT_EQ(cc->numpeers, 1u);
+    EXPECT_EQ(cc->num_peers, 1u);
 }
 
 TEST(GroupRestoreValidation, LeavingGroupDoesNotAnswerProbes)
@@ -5098,7 +5173,7 @@ TEST(GroupRestoreValidation, LeavingGroupDoesNotAnswerProbes)
             tox_iterate(alice.get(), nullptr);
             tox_iterate(bob.get(), nullptr);
             const GC_Chat *ac = gc_get_group(alice->m->group_handler, ag);
-            return ac != nullptr && ac->numpeers == 2 && ac->group[1].gconn.confirmed;
+            return ac != nullptr && ac->num_peers == 2 && ac->peers[1].gconn.confirmed;
         },
         30000);
 
@@ -5131,13 +5206,13 @@ TEST(GroupRestoreValidation, LeavingGroupDoesNotAnswerProbes)
             tox_iterate(alice.get(), nullptr);
             tox_iterate(bob.get(), nullptr);
             const GC_Chat *bc = gc_get_group(bob->m->group_handler, bg);
-            return bc != nullptr && bc->numpeers > 1;
+            return bc != nullptr && bc->num_peers > 1;
         },
         5000);
     ASSERT_EQ(ac->connection_state, CS_LEAVING);
     const GC_Chat *bc = gc_get_group(bob->m->group_handler, bg);
     ASSERT_NE(bc, nullptr);
-    EXPECT_EQ(bc->numpeers, 1u);
+    EXPECT_EQ(bc->num_peers, 1u);
 }
 
 TEST(GroupRestoreValidation, RestoredKnownMemberReceivesProbeResponseAndReconnects)
@@ -5173,7 +5248,7 @@ TEST(GroupRestoreValidation, RestoredKnownMemberReceivesProbeResponseAndReconnec
             tox_iterate(alice.get(), nullptr);
             tox_iterate(bob.get(), nullptr);
             const GC_Chat *ac = gc_get_group(alice->m->group_handler, ag);
-            return ac != nullptr && ac->numpeers == 2 && ac->group[1].gconn.confirmed;
+            return ac != nullptr && ac->num_peers == 2 && ac->peers[1].gconn.confirmed;
         },
         30000);
 
@@ -5189,7 +5264,7 @@ TEST(GroupRestoreValidation, RestoredKnownMemberReceivesProbeResponseAndReconnec
             tox_iterate(alice.get(), nullptr);
             tox_iterate(bob.get(), nullptr);
             const GC_Chat *ac = gc_get_group(alice->m->group_handler, ag);
-            return ac != nullptr && ac->numpeers == 1;
+            return ac != nullptr && ac->num_peers == 1;
         },
         5000);
     bob.reset();
@@ -5231,8 +5306,8 @@ TEST(GroupRestoreValidation, RestoredKnownMemberReceivesProbeResponseAndReconnec
             tox_iterate(alice.get(), nullptr);
             tox_iterate(bob.get(), nullptr);
             const GC_Chat *bc = gc_get_group(bob->m->group_handler, bg);
-            reconnected = bc != nullptr && bc->numpeers == 2 && bc->group[1].gconn.confirmed
-                && ac->numpeers == 2 && ac->group[1].gconn.confirmed;
+            reconnected = bc != nullptr && bc->num_peers == 2 && bc->peers[1].gconn.confirmed
+                && ac->num_peers == 2 && ac->peers[1].gconn.confirmed;
             return reconnected;
         },
         60000);
@@ -5252,7 +5327,7 @@ TEST(GroupRestoreValidation, GroupProbeMasksIdentityAndChangesEachTime)
     ASSERT_TRUE(tox::test::connect_friends(sim, *alice_node, alice.get(), *bob_node, bob.get()));
 
     ASSERT_EQ(friend_connection_callbacks(
-                  bob->m->fr_c, bob->m->friendlist[0].friendcon_id, GROUPCHAT_CALLBACK_INDEX,
+                  bob->m->fr_c, bob->m->friends[0].friendcon_id, GROUPCHAT_CALLBACK_INDEX,
                   [](void *, int, bool, void *) { return 0; },
                   [](void *obj, int, const uint8_t *data, uint16_t length, void *) {
                       if (length >= 3 && data[0] == PACKET_ID_INVITE_GROUPCHAT
@@ -5385,8 +5460,8 @@ TEST(GroupRestoreValidation, KickedPeerPreviouslyTimedOutGetsNoProbeResponse)
         if (chat == nullptr) {
             return count;
         }
-        for (uint32_t i = 1; i < chat->numpeers; ++i) {
-            if (chat->group[i].gconn.confirmed) {
+        for (uint32_t i = 1; i < chat->num_peers; ++i) {
+            if (chat->peers[i].gconn.confirmed) {
                 ++count;
             }
         }
@@ -5434,11 +5509,11 @@ TEST(GroupRestoreValidation, KickedPeerPreviouslyTimedOutGetsNoProbeResponse)
     sim.run_until(
         [&]() {
             iterate_all();
-            return ac->numpeers == 2 && cc->numpeers == 2;
+            return ac->num_peers == 2 && cc->num_peers == 2;
         },
         120000);
-    ASSERT_EQ(ac->numpeers, 2u);
-    ASSERT_EQ(cc->numpeers, 2u);
+    ASSERT_EQ(ac->num_peers, 2u);
+    ASSERT_EQ(cc->num_peers, 2u);
 
     const auto in_timeout_list = [&](const GC_Chat *chat) {
         for (const GC_TimedOutPeer &t : chat->timeout_list) {
@@ -5473,17 +5548,17 @@ TEST(GroupRestoreValidation, KickedPeerPreviouslyTimedOutGetsNoProbeResponse)
     ASSERT_TRUE(in_timeout_list(cc));
 
     ASSERT_TRUE(
-        tox_group_kick_peer(alice.get(), ag, ac->group[bob_on_alice].peer_id.value, nullptr));
+        tox_group_kick_peer(alice.get(), ag, ac->peers[bob_on_alice].peer_id.value, nullptr));
     sim.run_until(
         [&]() {
             iterate_all();
             return get_peer_number_of_enc_pk(ac, bob_enc_pk, false) == -1
-                && get_peer_number_of_enc_pk(cc, bob_enc_pk, false) == -1 && ac->numpeers == 2
-                && cc->numpeers == 2;
+                && get_peer_number_of_enc_pk(cc, bob_enc_pk, false) == -1 && ac->num_peers == 2
+                && cc->num_peers == 2;
         },
         10000);
-    ASSERT_EQ(ac->numpeers, 2u);
-    ASSERT_EQ(cc->numpeers, 2u);
+    ASSERT_EQ(ac->num_peers, 2u);
+    ASSERT_EQ(cc->num_peers, 2u);
 
     // Ensure Bob's old group entry is gone before Bob tries to restore and probe Alice & Carol.
     ASSERT_TRUE(tox_group_leave(bob.get(), 0, nullptr, 0, nullptr));
@@ -5496,7 +5571,7 @@ TEST(GroupRestoreValidation, KickedPeerPreviouslyTimedOutGetsNoProbeResponse)
 
     for (uint32_t f = 0; f < 2; ++f) {
         ASSERT_EQ(friend_connection_callbacks(
-                      bob->m->fr_c, bob->m->friendlist[f].friendcon_id, GROUPCHAT_CALLBACK_INDEX,
+                      bob->m->fr_c, bob->m->friends[f].friendcon_id, GROUPCHAT_CALLBACK_INDEX,
                       [](void *, int, bool, void *) { return 0; },
                       [](void *obj, int, const uint8_t *data, uint16_t length, void *) {
                           if (length >= 3 && data[0] == PACKET_ID_INVITE_GROUPCHAT
@@ -5521,7 +5596,7 @@ TEST(GroupRestoreValidation, KickedPeerPreviouslyTimedOutGetsNoProbeResponse)
         [&]() {
             iterate_all();
             const GC_Chat *bc = gc_get_group(bob->m->group_handler, bg);
-            return probe_responses > 0 || (bc != nullptr && bc->numpeers > 1);
+            return probe_responses > 0 || (bc != nullptr && bc->num_peers > 1);
         },
         10000);
 
@@ -5530,85 +5605,8 @@ TEST(GroupRestoreValidation, KickedPeerPreviouslyTimedOutGetsNoProbeResponse)
     EXPECT_EQ(probe_responses, 0u);
     const GC_Chat *bc = gc_get_group(bob->m->group_handler, bg);
     ASSERT_NE(bc, nullptr);
-    EXPECT_EQ(bc->numpeers, 1u);
+    EXPECT_EQ(bc->num_peers, 1u);
 }
-
-TEST_F(GroupOverRelay, DirectPeerRestartingAsTcpOnlyReconnectsPromptly)
-{
-    Tox *alice = create_tox(true);
-    std::unique_ptr<Tox_Options, decltype(&tox_options_free)> bob_opts(
-        tox_options_new(nullptr), tox_options_free);
-    tox_options_set_ipv6_enabled(bob_opts.get(), false);
-    tox_options_set_local_discovery_enabled(bob_opts.get(), false);
-    tox_options_set_udp_enabled(bob_opts.get(), true);
-    tox_options_set_experimental_groups_persistence(bob_opts.get(), true);
-    nodes_.push_back(sim_.create_node());
-    toxes_.push_back(nodes_.back()->create_tox(bob_opts.get()));
-    Tox *bob = toxes_.back().get();
-    add_relay(bob, 0);
-
-    tox_group_new(alice, TOX_GROUP_PRIVACY_STATE_PRIVATE, kName, sizeof(kName), kName,
-        sizeof(kName), nullptr);
-    add_friends(alice, {bob});
-    ASSERT_TRUE(tox_group_invite_friend(alice, 0, 0, nullptr));
-    ASSERT_TRUE(run_until(
-        [&]() {
-            const GC_Chat *bc = gc_get_group(bob->m->group_handler, 0);
-            return conn(alice, 1) != nullptr && conn(alice, 1)->confirmed && bc != nullptr
-                && ipport_isset(&bc->saved_peers[0].tcp_relay.ip_port);
-        },
-        60000));
-    const GC_Chat *alice_group = gc_get_group(alice->m->group_handler, 0);
-    const GC_Connection *alice_conn = conn(alice, 1);
-    if (alice_group == nullptr || alice_conn == nullptr) {
-        std::abort();
-    }
-    ASSERT_TRUE(gcc_conn_is_direct(alice_group->mono_time, alice_conn));
-
-    // Bob's old savedata is restarted as TCP-only (UDP disabled) without notifying Alice.
-    std::vector<uint8_t> bob_save(tox_get_savedata_size(bob));
-    tox_get_savedata(bob, bob_save.data());
-    asleep_ = bob;
-
-    std::unique_ptr<Tox_Options, decltype(&tox_options_free)> opts(
-        tox_options_new(nullptr), tox_options_free);
-    tox_options_set_ipv6_enabled(opts.get(), false);
-    tox_options_set_local_discovery_enabled(opts.get(), false);
-    tox_options_set_udp_enabled(opts.get(), false);
-    tox_options_set_experimental_groups_persistence(opts.get(), true);
-    tox_options_set_savedata_type(opts.get(), TOX_SAVEDATA_TYPE_TOX_SAVE);
-    tox_options_set_savedata_data(opts.get(), bob_save.data(), bob_save.size());
-    nodes_.push_back(sim_.create_node());
-    toxes_.push_back(nodes_.back()->create_tox(opts.get()));
-    Tox *bob_tcp = toxes_.back().get();
-    add_relay(bob_tcp, 0);
-
-    // Must reconnect via TCP well before GCC_UDP_DIRECT_TIMEOUT (16s).
-    EXPECT_TRUE(run_until(
-        [&]() {
-            const GC_Connection *c = conn(bob_tcp, 1);
-            return c != nullptr && c->confirmed;
-        },
-        10000));
-}
-
-TEST_F(GroupReconnect, ImmediateDisconnectRejoinKeepsPendingDeleteOffNewTcpConn)
-{
-    GC_Chat *c0 = gc_get_group(members_[0]->m->group_handler, 0);
-    ASSERT_NE(c0, nullptr);
-    ASSERT_EQ(c0->numpeers, 3u);
-
-    ASSERT_TRUE(tox_group_disconnect(members_[0], 0, nullptr));
-    // Every peer marked for deletion must have its tcp_connection_num cleared immediately.
-    for (uint32_t i = 1; i < c0->numpeers; ++i) {
-        EXPECT_TRUE(c0->group[i].gconn.pending_delete);
-        EXPECT_EQ(c0->group[i].gconn.tcp_connection_num, -1);
-    }
-
-    join(members_[0]);
-    EXPECT_TRUE(run_until([&]() { return sees_everyone(members_[0]); }, 30000));
-}
-
 TEST_F(GroupOverRelay, DisconnectedGroupRelayDoesNotBusyLoopIterate)
 {
     Tox *alice = create_tox(false);
@@ -5822,8 +5820,8 @@ TEST(GroupRestoreValidation, UdpOnlyReloadPreservesNeverMetFlagEndToEnd)
             return 0;
         }
         int n = 0;
-        for (uint32_t i = 1; i < c->numpeers; ++i) {
-            if (c->group[i].gconn.confirmed) {
+        for (uint32_t i = 1; i < c->num_peers; ++i) {
+            if (c->peers[i].gconn.confirmed) {
                 ++n;
             }
         }

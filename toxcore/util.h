@@ -42,6 +42,7 @@ bool memeq(const uint8_t *_Nonnull a, size_t a_size, const uint8_t *_Nonnull b, 
  *
  * @return nullptr on allocation failure or if the input data was nullptr or data_size was 0.
  */
+GNU_ALLOC_SIZE(3)
 uint8_t *_Nullable memdup(const Memory *_Nonnull mem, const uint8_t *_Nullable data, size_t data_size);
 
 /**

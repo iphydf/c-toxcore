@@ -40,7 +40,7 @@ uint32_t tox_event_conference_peer_list_changed_get_conference_number(const Tox_
     return conference_peer_list_changed->conference_number;
 }
 
-static bool tox_event_conference_peer_list_changed_set_conference_id(Tox_Event_Conference_Peer_List_Changed *_Nonnull conference_peer_list_changed, const uint8_t conference_id[TOX_CONFERENCE_ID_SIZE])
+static bool tox_event_conference_peer_list_changed_set_conference_id(Tox_Event_Conference_Peer_List_Changed *_Nonnull conference_peer_list_changed, const uint8_t conference_id[_Nonnull TOX_CONFERENCE_ID_SIZE])
 {
     assert(conference_peer_list_changed != nullptr);
     memcpy(conference_peer_list_changed->conference_id, conference_id, TOX_CONFERENCE_ID_SIZE);
@@ -158,7 +158,7 @@ bool tox_event_conference_peer_list_changed_unpack(
 
 void tox_events_handle_conference_peer_list_changed(
     uint32_t conference_number,
-    const uint8_t *conference_id,
+    const uint8_t conference_id[_Nonnull TOX_CONFERENCE_ID_SIZE],
     Tox_Events_State *state)
 {
     Tox_Event_Conference_Peer_List_Changed *conference_peer_list_changed = tox_event_conference_peer_list_changed_new(state->mem);

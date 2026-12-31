@@ -498,7 +498,7 @@ static int machine_socket_nonblock(void *_Nonnull obj, Socket sock, bool nonbloc
     return 0;
 }
 
-static int machine_getsockopt(void *_Nonnull obj, Socket sock, int level, int optname, void *_Nonnull optval, size_t *_Nonnull optlen)
+static int machine_getsockopt(void *_Nonnull obj, Socket sock, int level, int optname, void *_Nonnull optval, size_t optlen)
 {
     const Tox_Machine *machine = (const Tox_Machine *)obj;
 
@@ -506,7 +506,7 @@ static int machine_getsockopt(void *_Nonnull obj, Socket sock, int level, int op
         return bad_socket();
     }
 
-    memset(optval, 0, *optlen);
+    memset(optval, 0, optlen);
     return 0;
 }
 

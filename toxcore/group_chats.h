@@ -153,8 +153,8 @@ int get_peer_number_of_enc_pk(const GC_Chat *_Nonnull chat, const uint8_t *_Nonn
  * Return -3 if encryption fails.
  */
 int group_packet_wrap(
-    const Logger *_Nonnull log, const Memory *_Nonnull mem, const Random *_Nonnull rng, const uint8_t *_Nonnull self_pk, const uint8_t *_Nonnull shared_key, uint8_t *_Nonnull packet,
-    uint16_t packet_size, const uint8_t *_Nullable data, uint16_t length, uint64_t message_id,
+    const Logger *_Nonnull log, const Memory *_Nonnull mem, const Random *_Nonnull rng, const uint8_t *_Nonnull self_pk, const uint8_t shared_key[_Nonnull CRYPTO_SHARED_KEY_SIZE],
+    uint8_t *_Nonnull packet, uint16_t packet_size, const uint8_t *_Nullable data, uint16_t length, uint64_t message_id,
     uint8_t gp_packet_type, Net_Packet_Type net_packet_type);
 /** @brief Returns the size of a wrapped/encrypted packet with a plain size of `length`.
  *
@@ -755,6 +755,12 @@ bool gc_peer_number_is_valid(const GC_Chat *_Nonnull chat, int peer_number);
  */
 GC_Chat *_Nullable gc_get_group(const GC_Session *_Nonnull c, int group_number);
 
+/** @brief The group number an unsigned number is.
+ *
+ * @retval -1, which is no group, if it's too big to be one.
+ */
+int gc_group_number(uint32_t number);
+
 /** @brief Sends a lossy message acknowledgement to peer associated with `gconn`.
  *
  * If `type` is GR_ACK_RECV we send a read-receipt for read_id's packet. If `type` is GR_ACK_REQ
@@ -772,7 +778,7 @@ bool gc_send_message_ack(const GC_Chat *_Nonnull chat, GC_Connection *_Nonnull g
  *
  * @retval true if packet is successfully handled.
  */
-bool handle_gc_lossless_helper(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat, uint32_t peer_number, const uint8_t *_Nullable data,
+bool handle_gc_lossless_helper(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat, int peer_number, const uint8_t *_Nullable data,
                                uint16_t length, uint8_t packet_type, void *_Nullable userdata);
 /** @brief Handles an invite accept packet.
  *

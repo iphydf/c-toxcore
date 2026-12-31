@@ -92,7 +92,7 @@ protected:
         Ev *ev = FakeEvent::create(client->node->fake_network(), mem);
         TCP_Client_Connection *conn
             = new_tcp_connection(log, mem, clock, &client->c_random, &client->c_network, ev, &relay,
-                relay_pk, client_pk, client_sk, &http, profile);
+                relay_pk, client_pk, client_sk, &http, profile, this, 0);
         ASSERT_NE(conn, nullptr);
 
         Socket peer = net_invalid_socket();
@@ -175,7 +175,7 @@ TEST_F(TCPClientTest, ConnectsToRelay)
 
     TCP_Client_Connection *client_conn = new_tcp_connection(client_log, &client_node->c_memory,
         client_time, &client_node->c_random, &client_node->c_network, client_ev, &server_ip_port,
-        server_pk, client_pk, client_sk, nullptr, client_profile);
+        server_pk, client_pk, client_sk, nullptr, client_profile, this, 0);
     ASSERT_NE(client_conn, nullptr);
 
     // 3. Simulation Loop
@@ -332,7 +332,7 @@ TEST_F(TCPClientTest, SendDataIntegerOverflow)
 
     TCP_Client_Connection *client_conn = new_tcp_connection(client_log, &client_node->c_memory,
         client_time, &client_node->c_random, &client_node->c_network, client_ev, &server_ip_port,
-        server_pk, client_pk, client_sk, nullptr, client_profile);
+        server_pk, client_pk, client_sk, nullptr, client_profile, this, 0);
     ASSERT_NE(client_conn, nullptr);
 
     bool connected = false;
@@ -508,7 +508,7 @@ protected:
         std::uint8_t sk[CRYPTO_SECRET_KEY_SIZE];
         crypto_new_keypair(&node_->c_random, pk, sk);
         client_ = new_tcp_connection(log_, &node_->c_memory, time_, &node_->c_random,
-            &node_->c_network, ev_, &relay, pk, pk, sk, &proxy, nullptr);
+            &node_->c_network, ev_, &relay, pk, pk, sk, &proxy, nullptr, this, 0);
         ASSERT_NE(client_, nullptr);
     }
 
@@ -662,7 +662,7 @@ TEST_F(TCPClientTest, DisconnectsImmediatelyOnServerEofDuringHandshake)
 
     TCP_Client_Connection *conn
         = new_tcp_connection(log, &client_node->c_memory, clock, &client_node->c_random,
-            &client_node->c_network, ev, &relay, pk, pk, sk, nullptr, nullptr);
+            &client_node->c_network, ev, &relay, pk, pk, sk, nullptr, nullptr, this, 0);
     ASSERT_NE(conn, nullptr);
 
     Socket accepted = net_invalid_socket();
@@ -716,7 +716,7 @@ TEST_F(TCPClientTest, WatchesWriteUntilConnectAndPendingDataFlush)
 
     TCP_Client_Connection *conn
         = new_tcp_connection(log, &client_node->c_memory, clock, &client_node->c_random,
-            &client_node->c_network, ev, &relay, pk, pk, sk, nullptr, nullptr);
+            &client_node->c_network, ev, &relay, pk, pk, sk, nullptr, nullptr, this, 0);
     ASSERT_NE(conn, nullptr);
 
     // Complete 3-way TCP handshake without calling do_tcp_connection yet.
@@ -820,7 +820,7 @@ TEST_F(TCPClientTest, SurvivesShortStreamRecvAndRejectsZeroLengthWrite)
 
     TCP_Client_Connection *conn
         = new_tcp_connection(log, &client_node->c_memory, clock, &client_node->c_random, &short_ns,
-            ev, &relay, server_pk, client_pk, client_sk, nullptr, nullptr);
+            ev, &relay, server_pk, client_pk, client_sk, nullptr, nullptr, this, 0);
     ASSERT_NE(conn, nullptr);
 
     Socket accepted = net_invalid_socket();

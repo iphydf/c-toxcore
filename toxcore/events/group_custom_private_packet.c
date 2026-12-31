@@ -44,7 +44,7 @@ uint32_t tox_event_group_custom_private_packet_get_group_number(const Tox_Event_
     return group_custom_private_packet->group_number;
 }
 
-static bool tox_event_group_custom_private_packet_set_group_chat_id(Tox_Event_Group_Custom_Private_Packet *_Nonnull group_custom_private_packet, const uint8_t group_chat_id[TOX_GROUP_CHAT_ID_SIZE])
+static bool tox_event_group_custom_private_packet_set_group_chat_id(Tox_Event_Group_Custom_Private_Packet *_Nonnull group_custom_private_packet, const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE])
 {
     assert(group_custom_private_packet != nullptr);
     memcpy(group_custom_private_packet->group_chat_id, group_chat_id, TOX_GROUP_CHAT_ID_SIZE);
@@ -67,7 +67,7 @@ uint32_t tox_event_group_custom_private_packet_get_peer_id(const Tox_Event_Group
     return group_custom_private_packet->peer_id;
 }
 
-static bool tox_event_group_custom_private_packet_set_peer_public_key(Tox_Event_Group_Custom_Private_Packet *_Nonnull group_custom_private_packet, const uint8_t peer_public_key[TOX_PUBLIC_KEY_SIZE])
+static bool tox_event_group_custom_private_packet_set_peer_public_key(Tox_Event_Group_Custom_Private_Packet *_Nonnull group_custom_private_packet, const uint8_t peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE])
 {
     assert(group_custom_private_packet != nullptr);
     memcpy(group_custom_private_packet->peer_public_key, peer_public_key, TOX_PUBLIC_KEY_SIZE);
@@ -234,9 +234,9 @@ bool tox_event_group_custom_private_packet_unpack(
 
 void tox_events_handle_group_custom_private_packet(
     uint32_t group_number,
-    const uint8_t *group_chat_id,
+    const uint8_t group_chat_id[_Nonnull TOX_GROUP_CHAT_ID_SIZE],
     uint32_t peer_id,
-    const uint8_t *peer_public_key,
+    const uint8_t peer_public_key[_Nonnull TOX_PUBLIC_KEY_SIZE],
     const uint8_t *data, size_t data_length,
     Tox_Events_State *state)
 {
