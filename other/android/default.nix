@@ -26,7 +26,7 @@ let
   };
   pkgs = import nixpkgs { inherit config; };
   inherit (pkgs) lib;
-  ndkVersion = "29.0.14206865";
+  ndkVersion = "30.0.16248370";
   api = "24";
   targets = {
     armeabi-v7a = {

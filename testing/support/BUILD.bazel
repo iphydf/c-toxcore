@@ -42,7 +42,7 @@ cc_library(
         "public/tox_network.hh",
         "public/tox_runner.hh",
     ],
-    visibility = ["//visibility:public"],
+    visibility = ["//c-toxcore:__subpackages__"],
     deps = [
         "//c-toxcore/toxcore",
         "//c-toxcore/toxcore:attributes",
