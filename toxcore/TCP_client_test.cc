@@ -250,7 +250,7 @@ TEST_F(TCPClientTest, ConnectsToRelay)
                     );
 
                     net_send(&server_node->c_network, server_log, accepted_sock, response,
-                        sizeof(response), &remote, nullptr);
+                        sizeof(response), &remote);
                 }
             }
         }
@@ -347,7 +347,7 @@ TEST_F(TCPClientTest, SendDataIntegerOverflow)
 
         IP_Port remote = {{IP_TYPE_UNSPEC}};
         net_send(&server_node->c_network, server_log, accepted_sock, packet.data(), packet_size,
-            &remote, nullptr);
+            &remote);
     };
 
     while (env.clock().current_time_ms() - start_time < 5000) {
@@ -398,7 +398,7 @@ TEST_F(TCPClientTest, SendDataIntegerOverflow)
                     encrypt_data_symmetric(&server_node->c_memory, shared_key, resp_nonce,
                         resp_plain, TCP_HANDSHAKE_PLAIN_SIZE, response + CRYPTO_NONCE_SIZE);
                     net_send(&server_node->c_network, server_log, accepted_sock, response,
-                        sizeof(response), &remote, nullptr);
+                        sizeof(response), &remote);
 
                     // FIX: Update shared key using Client's Ephemeral PK and Server's Ephemeral SK
                     encrypt_precompute(plain, temp_sk, shared_key);
@@ -508,8 +508,7 @@ protected:
         IP_Port remote = {{IP_TYPE_UNSPEC}};
         if (!answer.empty()) {
             net_send(&proxy_->c_network, log_, accepted_,
-                reinterpret_cast<const std::uint8_t *>(answer.data()), answer.size(), &remote,
-                nullptr);
+                reinterpret_cast<const std::uint8_t *>(answer.data()), answer.size(), &remote);
         }
         std::string received;
         for (int i = 0; i < 20; ++i) {
