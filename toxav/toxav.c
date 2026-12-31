@@ -221,7 +221,9 @@ static void handle_audio_frame(Tox_Av_Friend_Number friend_number,
 }
 
 static void handle_video_frame(Tox_Av_Friend_Number friend_number, uint16_t width, uint16_t height,
-                               const uint8_t *_Nonnull y, const uint8_t *_Nonnull u, const uint8_t *_Nonnull v,
+                               const uint8_t y[_Nonnull /*! max(width, abs(ystride)) * height */],
+                               const uint8_t u[_Nonnull /*! max((width+1)/2, abs(ustride)) * ((height+1)/2) */],
+                               const uint8_t v[_Nonnull /*! max((width+1)/2, abs(vstride)) * ((height+1)/2) */],
                                int32_t ystride, int32_t ustride, int32_t vstride,
                                void *_Nonnull user_data)
 {
@@ -1138,7 +1140,7 @@ bool tox_av_audio_send_frame(Tox_Av *av, Tox_Av_Friend_Number friend_number, con
         VLA(uint8_t, dest, dest_size);
 
         net_pack_u32(dest, sampling_rate);
-        const int vrc = ac_encode(call->audio, pcm, sample_count,
+        const int vrc = ac_encode(call->audio, pcm, sample_count, channels,
                                   dest + sizeof(sampling_rate), dest_size - sizeof(sampling_rate));
 
         if (vrc < 0) {

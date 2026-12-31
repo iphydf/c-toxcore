@@ -80,7 +80,7 @@ static void founder_script(ToxNode *self, void *ctx)
     Tox *tox = tox_node_get_tox(self);
     Tox_Dispatch *dispatch = tox_node_get_dispatch(self);
 
-    tox_events_callback_group_peer_join(dispatch, on_group_peer_join);
+    tox_dispatch_callback_group_peer_join(dispatch, on_group_peer_join);
 
     tox_node_wait_for_self_connected(self);
 
@@ -121,13 +121,13 @@ static void peer_script(ToxNode *self, void *ctx)
     Tox *tox = tox_node_get_tox(self);
     Tox_Dispatch *dispatch = tox_node_get_dispatch(self);
 
-    tox_events_callback_group_peer_join(dispatch, on_group_peer_join);
-    tox_events_callback_group_self_join(dispatch, on_group_self_join);
-    tox_events_callback_group_privacy_state(dispatch, on_group_privacy_state);
-    tox_events_callback_group_voice_state(dispatch, on_group_voice_state);
-    tox_events_callback_group_topic_lock(dispatch, on_group_topic_lock);
-    tox_events_callback_group_peer_limit(dispatch, on_group_peer_limit);
-    tox_events_callback_group_password(dispatch, on_group_password);
+    tox_dispatch_callback_group_peer_join(dispatch, on_group_peer_join);
+    tox_dispatch_callback_group_self_join(dispatch, on_group_self_join);
+    tox_dispatch_callback_group_privacy_state(dispatch, on_group_privacy_state);
+    tox_dispatch_callback_group_voice_state(dispatch, on_group_voice_state);
+    tox_dispatch_callback_group_topic_lock(dispatch, on_group_topic_lock);
+    tox_dispatch_callback_group_peer_limit(dispatch, on_group_peer_limit);
+    tox_dispatch_callback_group_password(dispatch, on_group_password);
 
     tox_node_wait_for_self_connected(self);
 
@@ -153,7 +153,7 @@ static void peer_script(ToxNode *self, void *ctx)
     ck_assert(tox_group_get_voice_state(tox, group, nullptr) == TOX_GROUP_VOICE_STATE_ALL);
     uint8_t password[PASS_LEN];
     ck_assert(tox_group_get_password_size(tox, group, nullptr) == PASS_LEN);
-    ck_assert(tox_group_get_password(tox, group, password, nullptr));
+    ck_assert(tox_group_get_password(tox, group, password, sizeof(password), nullptr));
     ck_assert(memcmp(password, PASSWORD, PASS_LEN) == 0);
     state->password_cleared = false;
 

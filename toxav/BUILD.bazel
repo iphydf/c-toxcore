@@ -345,6 +345,7 @@ cc_library(
     ],
     visibility = ["//c-toxcore:__subpackages__"],
     deps = [
+        ":audio",
         ":group_jitter_buffer",
         ":toxav_core",
         "//c-toxcore/toxcore:Messenger",

@@ -86,7 +86,7 @@ uint32_t bin_pack_obj_size(bin_pack_cb *_Nonnull callback, const void *_Nullable
  *
  * @retval false if an error occurred (e.g. buffer overflow).
  */
-bool bin_pack_obj(bin_pack_cb *_Nonnull callback, const void *_Nullable obj, const Logger *_Nullable logger, uint8_t *_Nonnull buf, uint32_t buf_size);
+bool bin_pack_obj(bin_pack_cb *_Nonnull callback, const void *_Nullable obj, const Logger *_Nullable logger, uint8_t *_Nullable buf, uint32_t buf_size);
 /** @brief Determine the serialised size of an object array.
  *
  * Behaves exactly like `bin_pack_obj_b_array` but doesn't write.

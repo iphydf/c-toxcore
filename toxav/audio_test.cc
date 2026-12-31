@@ -56,7 +56,10 @@ TEST_F(AudioTest, EncodeDecodeLoop)
     }
 
     std::vector<std::uint8_t> encoded(2000);
-    int encoded_size = ac_encode(ac, pcm.data(), sample_count, encoded.data(), encoded.size());
+    // The buffer only has one channel.
+    EXPECT_LT(ac_encode(ac, pcm.data(), sample_count, 2, encoded.data(), encoded.size()), 0);
+    int encoded_size
+        = ac_encode(ac, pcm.data(), sample_count, channels, encoded.data(), encoded.size());
     ASSERT_GT(encoded_size, 0);
 
     // Prepare payload: 4 bytes sampling rate + Opus data
@@ -121,7 +124,8 @@ TEST_F(AudioTest, EncodeDecodeRealistic)
         all_sent.insert(all_sent.end(), pcm.begin(), pcm.end());
 
         std::vector<std::uint8_t> encoded(2000);
-        int encoded_size = ac_encode(ac, pcm.data(), sample_count, encoded.data(), encoded.size());
+        int encoded_size
+            = ac_encode(ac, pcm.data(), sample_count, channels, encoded.data(), encoded.size());
         ASSERT_GT(encoded_size, 0);
 
         std::vector<std::uint8_t> payload(4 + static_cast<std::size_t>(encoded_size));
@@ -218,7 +222,8 @@ TEST_F(AudioTest, EncodeDecodeSiren)
         all_sent.insert(all_sent.end(), pcm.begin(), pcm.end());
 
         std::vector<std::uint8_t> encoded(2000);
-        int encoded_size = ac_encode(ac, pcm.data(), sample_count, encoded.data(), encoded.size());
+        int encoded_size
+            = ac_encode(ac, pcm.data(), sample_count, channels, encoded.data(), encoded.size());
         ASSERT_GT(encoded_size, 0);
 
         std::vector<std::uint8_t> payload(4 + static_cast<std::size_t>(encoded_size));
@@ -302,7 +307,8 @@ TEST_F(AudioTest, ReconfigureEncoder)
     std::vector<std::int16_t> pcm(sample_count * channels, 0);
 
     std::vector<std::uint8_t> encoded(1000);
-    int encoded_size = ac_encode(ac, pcm.data(), sample_count, encoded.data(), encoded.size());
+    int encoded_size
+        = ac_encode(ac, pcm.data(), sample_count, channels, encoded.data(), encoded.size());
     ASSERT_GT(encoded_size, 0);
 
     ac_kill(ac);
@@ -515,7 +521,7 @@ TEST_F(AudioTest, RepairsALostPacketWithTheNextOne)
         std::vector<std::uint8_t> payload(2000);
         const std::uint32_t net_sr = net_htonl(kSamplingRate);
         std::memcpy(payload.data(), &net_sr, 4);
-        const int length = ac_encode(ac, pcm.data(), pcm.size(), payload.data() + 4, 1000);
+        const int length = ac_encode(ac, pcm.data(), pcm.size(), 1, payload.data() + 4, 1000);
         ASSERT_GT(length, 0);
         rtp_send_data(log, send_rtp, payload.data(), 4 + static_cast<std::uint32_t>(length), false);
         // We lose two in a row. Only the second one is in the next packet.

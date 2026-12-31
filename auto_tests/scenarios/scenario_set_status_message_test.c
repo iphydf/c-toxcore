@@ -36,12 +36,14 @@ static void bob_script(ToxNode *self, void *ctx)
     tox_node_log(self, "Waiting for Alice to change status message...");
     WAIT_UNTIL(tox_node_friend_status_message_is(self, 0, (const uint8_t *)STATUS_MESSAGE, sizeof(STATUS_MESSAGE)));
     // Only listen for the clear after we have seen the non-empty value.
-    tox_events_callback_friend_status_message(tox_node_get_dispatch(self), on_clear);
+    tox_dispatch_callback_friend_status_message(tox_node_get_dispatch(self), on_clear);
     tox_scenario_barrier_wait(self);
     const bool *cleared = (const bool *)ctx;
     WAIT_UNTIL(*cleared);
     Tox_Err_Friend_Query error;
     ck_assert(tox_friend_get_status_message_size(tox_node_get_tox(self), 0, &error) == 0);
+    ck_assert(error == TOX_ERR_FRIEND_QUERY_OK);
+    ck_assert(tox_friend_get_status_message(tox_node_get_tox(self), 0, nullptr, 0, &error));
     ck_assert(error == TOX_ERR_FRIEND_QUERY_OK);
     tox_scenario_barrier_wait(self);
 }

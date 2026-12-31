@@ -658,21 +658,18 @@ int vc_encode(VCSession *vc, uint16_t width, uint16_t height, const uint8_t *y,
 
 int vc_get_cx_data(VCSession *vc, uint8_t **data, uint32_t *size, bool *is_keyframe)
 {
-    const vpx_codec_cx_pkt_t *pkt = vpx_codec_get_cx_data(vc->encoder, &vc->iter);
-
-    while (pkt != nullptr && pkt->kind != VPX_CODEC_CX_FRAME_PKT) {
-        pkt = vpx_codec_get_cx_data(vc->encoder, &vc->iter);
+    for (const vpx_codec_cx_pkt_t *pkt = vpx_codec_get_cx_data(vc->encoder, &vc->iter);
+            pkt != nullptr;
+            pkt = vpx_codec_get_cx_data(vc->encoder, &vc->iter)) {
+        if (pkt->kind == VPX_CODEC_CX_FRAME_PKT && pkt->data.frame.buf != nullptr) {
+            *data = (uint8_t *)pkt->data.frame.buf;
+            *size = (uint32_t)pkt->data.frame.sz;
+            *is_keyframe = (pkt->data.frame.flags & VPX_FRAME_IS_KEY) != 0;
+            return 1;
+        }
     }
 
-    if (pkt == nullptr || pkt->data.frame.buf == nullptr) {
-        return 0;
-    }
-
-    *data = (uint8_t *)pkt->data.frame.buf;
-    *size = (uint32_t)pkt->data.frame.sz;
-    *is_keyframe = (pkt->data.frame.flags & VPX_FRAME_IS_KEY) != 0;
-
-    return 1;
+    return 0;
 }
 
 uint32_t vc_get_lcfd(const VCSession *vc)

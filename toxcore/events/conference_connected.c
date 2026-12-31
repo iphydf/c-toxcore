@@ -90,7 +90,7 @@ static bool tox_event_conference_connected_unpack_into(Tox_Event_Conference_Conn
 
 const Tox_Event_Conference_Connected *tox_event_get_conference_connected(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_CONFERENCE_CONNECTED ? event->data.conference_connected : nullptr;
+    return event->type == TOX_EVENT_TYPE_CONFERENCE_CONNECTED ? event->data.conference_connected : nullptr;
 }
 
 Tox_Event_Conference_Connected *tox_event_conference_connected_new(const Memory *mem)
@@ -122,7 +122,7 @@ static void tox_events_add_conference_connected(Tox_Events_State *_Nonnull state
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_CONFERENCE_CONNECTED;
+    event.type = TOX_EVENT_TYPE_CONFERENCE_CONNECTED;
     event.data.conference_connected = conference_connected;
 
     if (!tox_events_add(state->events, &event)) {

@@ -302,13 +302,16 @@ static uint16_t group_packet_padding_length(uint16_t length, uint16_t max_length
     return (max_length - length) % GC_MAX_PACKET_PADDING;
 }
 
-void gc_get_self_nick(const GC_Chat *chat, uint8_t *nick)
+bool gc_get_self_nick(const GC_Chat *chat, uint8_t *nick, uint32_t nick_size)
 {
-    if (nick != nullptr) {
-        const GC_Peer *peer = get_self_gc_peer(chat);
-        assert(peer->nick_length > 0);
-        memcpy(nick, peer->nick, peer->nick_length);
+    const GC_Peer *peer = get_self_gc_peer(chat);
+
+    if (nick == nullptr || nick_size < peer->nick_length) {
+        return false;
     }
+
+    memcpy(nick, peer->nick, peer->nick_length);
+    return true;
 }
 
 uint16_t gc_get_self_nick_size(const GC_Chat *chat)
@@ -4240,21 +4243,26 @@ int gc_set_self_nick(const Messenger *m, int group_number, const uint8_t *nick, 
     return 0;
 }
 
-bool gc_get_peer_nick(const GC_Chat *chat, GC_Peer_Id peer_id, uint8_t *name)
+int gc_get_peer_nick(const GC_Chat *chat, GC_Peer_Id peer_id, uint8_t *name, uint32_t name_size)
 {
     const int peer_number = get_peer_number_of_peer_id(chat, peer_id);
 
     const GC_Peer *peer = get_gc_peer(chat, peer_number);
 
     if (peer == nullptr) {
-        return false;
+        return -1;
     }
 
-    if (name != nullptr) {
-        memcpy(name, peer->nick, peer->nick_length);
+    if (peer->nick_length == 0) {
+        return 0;
     }
 
-    return true;
+    if (name == nullptr || name_size < peer->nick_length) {
+        return -2;
+    }
+
+    memcpy(name, peer->nick, peer->nick_length);
+    return peer->nick_length;
 }
 
 int gc_get_peer_nick_size(const GC_Chat *chat, GC_Peer_Id peer_id)
@@ -4370,7 +4378,7 @@ int gc_get_peer_ip_address_size(const GC_Chat *chat, GC_Peer_Id peer_id)
     return ip_str.length;
 }
 
-int gc_get_peer_ip_address(const GC_Chat *chat, GC_Peer_Id peer_id, uint8_t *ip_addr)
+int gc_get_peer_ip_address(const GC_Chat *chat, GC_Peer_Id peer_id, uint8_t *ip_addr, uint32_t ip_addr_size)
 {
     const int peer_number = get_peer_number_of_peer_id(chat, peer_id);
     const GC_Connection *gconn = get_gc_connection(chat, peer_number);
@@ -4384,11 +4392,10 @@ int gc_get_peer_ip_address(const GC_Chat *chat, GC_Peer_Id peer_id, uint8_t *ip_
     Ip_Ntoa ip_str;
     get_gc_ip_ntoa(ip_port, &ip_str);
 
-    if (ip_addr == nullptr) {
+    if (ip_addr == nullptr || ip_addr_size < ip_str.length) {
         return -2;
     }
 
-    assert(ip_str.length <= IP_NTOA_LEN);
     memcpy(ip_addr, ip_str.buf, ip_str.length);
 
     return 0;
@@ -4621,11 +4628,18 @@ ON_ERROR:
     return err;
 }
 
-void gc_get_topic(const GC_Chat *chat, uint8_t *topic)
+bool gc_get_topic(const GC_Chat *chat, uint8_t *topic, uint32_t topic_size)
 {
-    if (topic != nullptr) {
-        memcpy(topic, chat->topic_info.topic, chat->topic_info.length);
+    if (chat->topic_info.length == 0) {
+        return true;
     }
+
+    if (topic == nullptr || topic_size < chat->topic_info.length) {
+        return false;
+    }
+
+    memcpy(topic, chat->topic_info.topic, chat->topic_info.length);
+    return true;
 }
 
 uint16_t gc_get_topic_size(const GC_Chat *chat)
@@ -4881,11 +4895,18 @@ static int handle_gc_key_exchange(const GC_Chat *_Nonnull chat, GC_Connection *_
     return 0;
 }
 
-void gc_get_group_name(const GC_Chat *chat, uint8_t *group_name)
+bool gc_get_group_name(const GC_Chat *chat, uint8_t *group_name, uint32_t group_name_size)
 {
-    if (group_name != nullptr) {
-        memcpy(group_name, chat->shared_state.group_name, chat->shared_state.group_name_len);
+    if (chat->shared_state.group_name_len == 0) {
+        return true;
     }
+
+    if (group_name == nullptr || group_name_size < chat->shared_state.group_name_len) {
+        return false;
+    }
+
+    memcpy(group_name, chat->shared_state.group_name, chat->shared_state.group_name_len);
+    return true;
 }
 
 uint16_t gc_get_group_name_size(const GC_Chat *chat)
@@ -4893,11 +4914,18 @@ uint16_t gc_get_group_name_size(const GC_Chat *chat)
     return chat->shared_state.group_name_len;
 }
 
-void gc_get_password(const GC_Chat *chat, uint8_t *password)
+bool gc_get_password(const GC_Chat *chat, uint8_t *password, uint32_t password_size)
 {
-    if (password != nullptr) {
-        memcpy(password, chat->shared_state.password, chat->shared_state.password_length);
+    if (chat->shared_state.password_length == 0) {
+        return true;
     }
+
+    if (password == nullptr || password_size < chat->shared_state.password_length) {
+        return false;
+    }
+
+    memcpy(password, chat->shared_state.password, chat->shared_state.password_length);
+    return true;
 }
 
 uint16_t gc_get_password_size(const GC_Chat *chat)
@@ -10781,11 +10809,11 @@ uint32_t gc_count_groups(const GC_Session *c)
     return count;
 }
 
-uint32_t gc_get_group_list(const GC_Session *c, uint32_t *group_list)
+uint32_t gc_get_group_list(const GC_Session *c, uint32_t *group_list, uint32_t group_list_size)
 {
     uint32_t count = 0;
 
-    for (uint32_t i = 0; i < c->num_chats; ++i) {
+    for (uint32_t i = 0; i < c->num_chats && count < group_list_size; ++i) {
         if (gc_group_is_valid(&c->chats[i])) {
             group_list[count] = i;
             ++count;

@@ -61,9 +61,9 @@ TEST(Tox, ConstantsAreNonZero)
     EXPECT_GT(tox_max_status_message_length(), 0);
     EXPECT_GT(tox_max_friend_request_length(), 0);
     EXPECT_GT(tox_max_message_length(), 0);
-    EXPECT_GT(tox_max_custom_packet_size(), 0);
-    EXPECT_GT(tox_hash_length(), 0);
-    EXPECT_GT(tox_file_id_length(), 0);
+    EXPECT_GT(tox_max_custom_packet_length(), 0);
+    EXPECT_GT(tox_hash_size(), 0);
+    EXPECT_GT(tox_file_id_size(), 0);
     EXPECT_GT(tox_max_filename_length(), 0);
     EXPECT_GT(tox_max_hostname_length(), 0);
     EXPECT_GT(tox_group_max_topic_length(), 0);
@@ -72,7 +72,7 @@ TEST(Tox, ConstantsAreNonZero)
     EXPECT_GT(tox_group_max_custom_lossy_packet_length(), 0);
     EXPECT_GT(tox_group_max_custom_lossless_packet_length(), 0);
     EXPECT_GT(tox_group_max_group_name_length(), 0);
-    EXPECT_GT(tox_group_max_password_size(), 0);
+    EXPECT_GT(tox_group_max_password_length(), 0);
     EXPECT_GT(tox_group_chat_id_size(), 0);
     EXPECT_GT(tox_group_peer_public_key_size(), 0);
     EXPECT_GT(tox_dht_node_ip_string_size(), 0);
@@ -142,7 +142,8 @@ TEST(Tox, FileSendTakesNullFilenameWithLengthZero)
 }
 
 // As tox.h says: these group functions take NULL as they take an empty buffer,
-// a NULL topic unsets the topic, and a NULL buffer to write into has no effect.
+// a NULL topic unsets the topic, and a NULL buffer to write into has room for
+// nothing, so only an empty value fits.
 TEST(Tox, GroupFunctionsTakeNullAsDocumented)
 {
     tox::test::Simulation sim{1};
@@ -166,21 +167,21 @@ TEST(Tox, GroupFunctionsTakeNullAsDocumented)
     Tox_Err_Group_Peer_Query peer_err;
     EXPECT_TRUE(tox_group_peer_get_public_key(tox, group, self, nullptr, &peer_err));
     EXPECT_EQ(peer_err, TOX_ERR_GROUP_PEER_QUERY_OK);
-    EXPECT_TRUE(tox_group_peer_get_name(tox, group, self, nullptr, &peer_err));
-    EXPECT_EQ(peer_err, TOX_ERR_GROUP_PEER_QUERY_OK);
+    EXPECT_FALSE(tox_group_peer_get_name(tox, group, self, nullptr, 0, &peer_err));
+    EXPECT_EQ(peer_err, TOX_ERR_GROUP_PEER_QUERY_TOO_SMALL);
 
     Tox_Err_Group_Self_Query self_err;
-    EXPECT_TRUE(tox_group_self_get_name(tox, group, nullptr, &self_err));
-    EXPECT_EQ(self_err, TOX_ERR_GROUP_SELF_QUERY_OK);
+    EXPECT_FALSE(tox_group_self_get_name(tox, group, nullptr, 0, &self_err));
+    EXPECT_EQ(self_err, TOX_ERR_GROUP_SELF_QUERY_TOO_SMALL);
     EXPECT_TRUE(tox_group_self_get_public_key(tox, group, nullptr, &self_err));
     EXPECT_EQ(self_err, TOX_ERR_GROUP_SELF_QUERY_OK);
 
     Tox_Err_Group_State_Query state_err;
-    EXPECT_TRUE(tox_group_get_name(tox, group, nullptr, &state_err));
-    EXPECT_EQ(state_err, TOX_ERR_GROUP_STATE_QUERY_OK);
+    EXPECT_FALSE(tox_group_get_name(tox, group, nullptr, 0, &state_err));
+    EXPECT_EQ(state_err, TOX_ERR_GROUP_STATE_QUERY_TOO_SMALL);
     EXPECT_TRUE(tox_group_get_chat_id(tox, group, nullptr, &state_err));
     EXPECT_EQ(state_err, TOX_ERR_GROUP_STATE_QUERY_OK);
-    EXPECT_TRUE(tox_group_get_password(tox, group, nullptr, &state_err));
+    EXPECT_TRUE(tox_group_get_password(tox, group, nullptr, 0, &state_err));
     EXPECT_EQ(state_err, TOX_ERR_GROUP_STATE_QUERY_OK);
 
     Tox_Err_Group_Self_Name_Set name_err;
@@ -203,6 +204,54 @@ TEST(Tox, GroupFunctionsTakeNullAsDocumented)
     Tox_Err_Group_Send_Custom_Private_Packet private_packet_err;
     tox_group_send_custom_private_packet(tox, group, self, true, nullptr, 0, &private_packet_err);
     EXPECT_EQ(private_packet_err, TOX_ERR_GROUP_SEND_CUSTOM_PRIVATE_PACKET_EMPTY);
+
+    tox_kill(tox);
+}
+
+// What a getter of an enum gives back on failure is unspecified, but it's one
+// of the enum's values: the one that grants the least.
+TEST(Tox, EnumGettersGiveAValueOfTheirEnumOnFailure)
+{
+    tox::test::Simulation sim{1};
+    const auto node = sim.create_node();
+    Tox *tox = node->create_tox().release();
+    ASSERT_NE(tox, nullptr);
+
+    const std::array<std::uint8_t, 4> text = {'t', 'e', 'x', 't'};
+    const Tox_Group_Number group = tox_group_new(tox, TOX_GROUP_PRIVACY_STATE_PUBLIC, text.data(),
+        text.size(), text.data(), text.size(), nullptr);
+    ASSERT_NE(group, UINT32_MAX);
+    const Tox_Group_Number no_group = group + 1;
+    const Tox_Group_Peer_Number no_peer = 1234;
+
+    Tox_Err_Group_Self_Query self_err;
+    EXPECT_EQ(tox_group_self_get_status(tox, no_group, &self_err), TOX_USER_STATUS_NONE);
+    EXPECT_EQ(self_err, TOX_ERR_GROUP_SELF_QUERY_GROUP_NOT_FOUND);
+    EXPECT_EQ(tox_group_self_get_role(tox, no_group, &self_err), TOX_GROUP_ROLE_OBSERVER);
+    EXPECT_EQ(self_err, TOX_ERR_GROUP_SELF_QUERY_GROUP_NOT_FOUND);
+
+    Tox_Err_Group_Peer_Query peer_err;
+    EXPECT_EQ(tox_group_peer_get_status(tox, no_group, 0, &peer_err), TOX_USER_STATUS_NONE);
+    EXPECT_EQ(peer_err, TOX_ERR_GROUP_PEER_QUERY_GROUP_NOT_FOUND);
+    EXPECT_EQ(tox_group_peer_get_status(tox, group, no_peer, &peer_err), TOX_USER_STATUS_NONE);
+    EXPECT_EQ(peer_err, TOX_ERR_GROUP_PEER_QUERY_PEER_NOT_FOUND);
+    EXPECT_EQ(tox_group_peer_get_role(tox, no_group, 0, &peer_err), TOX_GROUP_ROLE_OBSERVER);
+    EXPECT_EQ(peer_err, TOX_ERR_GROUP_PEER_QUERY_GROUP_NOT_FOUND);
+    EXPECT_EQ(tox_group_peer_get_role(tox, group, no_peer, &peer_err), TOX_GROUP_ROLE_OBSERVER);
+    EXPECT_EQ(peer_err, TOX_ERR_GROUP_PEER_QUERY_PEER_NOT_FOUND);
+
+    Tox_Err_Group_State_Query state_err;
+    EXPECT_EQ(
+        tox_group_get_privacy_state(tox, no_group, &state_err), TOX_GROUP_PRIVACY_STATE_PRIVATE);
+    EXPECT_EQ(state_err, TOX_ERR_GROUP_STATE_QUERY_GROUP_NOT_FOUND);
+    EXPECT_EQ(tox_group_get_topic_lock(tox, no_group, &state_err), TOX_GROUP_TOPIC_LOCK_ENABLED);
+    EXPECT_EQ(state_err, TOX_ERR_GROUP_STATE_QUERY_GROUP_NOT_FOUND);
+    EXPECT_EQ(tox_group_get_voice_state(tox, no_group, &state_err), TOX_GROUP_VOICE_STATE_FOUNDER);
+    EXPECT_EQ(state_err, TOX_ERR_GROUP_STATE_QUERY_GROUP_NOT_FOUND);
+
+    Tox_Err_Conference_Get_Type type_err;
+    EXPECT_EQ(tox_conference_get_type(tox, 1234, &type_err), TOX_CONFERENCE_TYPE_TEXT);
+    EXPECT_EQ(type_err, TOX_ERR_CONFERENCE_GET_TYPE_CONFERENCE_NOT_FOUND);
 
     tox_kill(tox);
 }
@@ -315,6 +364,18 @@ TEST(Tox, GroupComesBackFromItsKeysAndState)
     const std::uint32_t group = tox_group_new(tox, TOX_GROUP_PRIVACY_STATE_PRIVATE, name.data(),
         name.size(), nick.data(), nick.size(), nullptr);
     ASSERT_NE(group, UINT32_MAX);
+
+    Tox_Err_Group_State_Get err_state_get;
+    Tox_Group_State *empty_state = tox_group_get_state(tox, group, nullptr);
+    ASSERT_NE(empty_state, nullptr);
+    EXPECT_EQ(tox_group_state_get_password_size(empty_state), 0);
+    EXPECT_TRUE(tox_group_state_get_password(empty_state, nullptr, 0, &err_state_get));
+    EXPECT_EQ(err_state_get, TOX_ERR_GROUP_STATE_GET_OK);
+    EXPECT_EQ(tox_group_state_get_topic_size(empty_state), 0);
+    EXPECT_TRUE(tox_group_state_get_topic(empty_state, nullptr, 0, &err_state_get));
+    EXPECT_EQ(err_state_get, TOX_ERR_GROUP_STATE_GET_OK);
+    tox_group_state_free(empty_state);
+
     ASSERT_TRUE(tox_group_set_password(tox, group, password.data(), password.size(), nullptr));
     ASSERT_TRUE(tox_group_set_peer_limit(tox, group, 7, nullptr));
     ASSERT_TRUE(tox_group_set_topic(tox, group, topic.data(), topic.size(), nullptr));
@@ -326,15 +387,34 @@ TEST(Tox, GroupComesBackFromItsKeysAndState)
     std::array<std::uint8_t, TOX_GROUP_SECRET_KEY_SIZE> chat_key{};
     ASSERT_TRUE(tox_group_get_chat_secret_key(tox, group, chat_key.data(), nullptr));
 
+    Tox_Err_Group_Self_Query err_self_key;
+    EXPECT_FALSE(tox_group_self_get_secret_key(tox, UINT32_MAX, self_key.data(), &err_self_key));
+    EXPECT_EQ(err_self_key, TOX_ERR_GROUP_SELF_QUERY_GROUP_NOT_FOUND);
+    Tox_Err_Group_Get_Chat_Secret_Key err_chat_key;
+    EXPECT_FALSE(tox_group_get_chat_secret_key(tox, UINT32_MAX, chat_key.data(), &err_chat_key));
+    EXPECT_EQ(err_chat_key, TOX_ERR_GROUP_GET_CHAT_SECRET_KEY_GROUP_NOT_FOUND);
+    Tox_Err_Group_Get_State err_get;
+    EXPECT_EQ(tox_group_get_state(tox, UINT32_MAX, &err_get), nullptr);
+    EXPECT_EQ(err_get, TOX_ERR_GROUP_GET_STATE_GROUP_NOT_FOUND);
+
     Tox_Group_State *state = tox_group_get_state(tox, group, nullptr);
     ASSERT_NE(state, nullptr);
     std::vector<std::uint8_t> bytes(tox_group_state_bytes_size(state));
     ASSERT_FALSE(bytes.empty());
-    ASSERT_TRUE(tox_group_state_get_bytes(state, bytes.data()));
+    EXPECT_FALSE(tox_group_state_get_bytes(state, bytes.data(), bytes.size() - 1, &err_state_get));
+    EXPECT_EQ(err_state_get, TOX_ERR_GROUP_STATE_GET_TOO_SMALL);
+    ASSERT_TRUE(tox_group_state_get_bytes(state, bytes.data(), bytes.size(), &err_state_get));
+    EXPECT_EQ(err_state_get, TOX_ERR_GROUP_STATE_GET_OK);
     tox_group_state_free(state);
 
-    // A modified state fails the signature check.
+    // Loading requires an allocator.
     Tox_Err_Group_State_Load err_load;
+    Tox_System no_mem_sys = node->system;
+    no_mem_sys.mem = nullptr;
+    EXPECT_EQ(tox_group_state_load(&no_mem_sys, bytes.data(), bytes.size(), &err_load), nullptr);
+    EXPECT_EQ(err_load, TOX_ERR_GROUP_STATE_LOAD_NULL);
+
+    // A modified state fails the signature check.
     std::vector<std::uint8_t> forged = bytes;
     forged[forged.size() / 2] ^= 1;
     EXPECT_EQ(
@@ -354,15 +434,36 @@ TEST(Tox, GroupComesBackFromItsKeysAndState)
     EXPECT_EQ(state_chat_id, chat_id);
     std::array<std::uint8_t, 3> state_name{};
     ASSERT_EQ(tox_group_state_get_name_size(state), name.size());
-    tox_group_state_get_name(state, state_name.data());
+    EXPECT_FALSE(tox_group_state_get_name(state, nullptr, 0, &err_state_get));
+    EXPECT_EQ(err_state_get, TOX_ERR_GROUP_STATE_GET_TOO_SMALL);
+    EXPECT_FALSE(
+        tox_group_state_get_name(state, state_name.data(), state_name.size() - 1, &err_state_get));
+    EXPECT_EQ(err_state_get, TOX_ERR_GROUP_STATE_GET_TOO_SMALL);
+    ASSERT_TRUE(
+        tox_group_state_get_name(state, state_name.data(), state_name.size(), &err_state_get));
+    EXPECT_EQ(err_state_get, TOX_ERR_GROUP_STATE_GET_OK);
     EXPECT_EQ(state_name, name);
     std::array<std::uint8_t, 4> state_password{};
     ASSERT_EQ(tox_group_state_get_password_size(state), password.size());
-    tox_group_state_get_password(state, state_password.data());
+    EXPECT_FALSE(tox_group_state_get_password(state, nullptr, 0, &err_state_get));
+    EXPECT_EQ(err_state_get, TOX_ERR_GROUP_STATE_GET_TOO_SMALL);
+    EXPECT_FALSE(tox_group_state_get_password(
+        state, state_password.data(), state_password.size() - 1, &err_state_get));
+    EXPECT_EQ(err_state_get, TOX_ERR_GROUP_STATE_GET_TOO_SMALL);
+    ASSERT_TRUE(tox_group_state_get_password(
+        state, state_password.data(), state_password.size(), &err_state_get));
+    EXPECT_EQ(err_state_get, TOX_ERR_GROUP_STATE_GET_OK);
     EXPECT_EQ(state_password, password);
     std::array<std::uint8_t, 5> state_topic{};
     ASSERT_EQ(tox_group_state_get_topic_size(state), topic.size());
-    tox_group_state_get_topic(state, state_topic.data());
+    EXPECT_FALSE(tox_group_state_get_topic(state, nullptr, 0, &err_state_get));
+    EXPECT_EQ(err_state_get, TOX_ERR_GROUP_STATE_GET_TOO_SMALL);
+    EXPECT_FALSE(tox_group_state_get_topic(
+        state, state_topic.data(), state_topic.size() - 1, &err_state_get));
+    EXPECT_EQ(err_state_get, TOX_ERR_GROUP_STATE_GET_TOO_SMALL);
+    ASSERT_TRUE(
+        tox_group_state_get_topic(state, state_topic.data(), state_topic.size(), &err_state_get));
+    EXPECT_EQ(err_state_get, TOX_ERR_GROUP_STATE_GET_OK);
     EXPECT_EQ(state_topic, topic);
     EXPECT_EQ(tox_group_state_get_privacy_state(state), TOX_GROUP_PRIVACY_STATE_PRIVATE);
     EXPECT_EQ(tox_group_state_get_peer_limit(state), 7);
@@ -408,7 +509,7 @@ TEST(Tox, GroupComesBackFromItsKeysAndState)
     Tox_Group_State *again = tox_group_get_state(other, restored, nullptr);
     ASSERT_NE(again, nullptr);
     std::vector<std::uint8_t> again_bytes(tox_group_state_bytes_size(again));
-    ASSERT_TRUE(tox_group_state_get_bytes(again, again_bytes.data()));
+    ASSERT_TRUE(tox_group_state_get_bytes(again, again_bytes.data(), again_bytes.size(), nullptr));
     EXPECT_EQ(again_bytes, bytes);
     tox_group_state_free(again);
 
@@ -422,7 +523,6 @@ TEST(Tox, GroupComesBackFromItsKeysAndState)
     ASSERT_TRUE(tox_group_self_get_public_key(tox, group, self_pk.data(), nullptr));
     ASSERT_TRUE(tox_group_self_get_public_key(third, keys_only, keys_only_pk.data(), nullptr));
     EXPECT_EQ(keys_only_pk, self_pk);
-    Tox_Err_Group_Get_State err_get;
     EXPECT_EQ(tox_group_get_state(third, keys_only, &err_get), nullptr);
     EXPECT_EQ(err_get, TOX_ERR_GROUP_GET_STATE_NO_STATE);
 
@@ -552,12 +652,12 @@ TEST(Tox, OneTest)
 
     tox_self_get_address(tox1, address.data());
     std::vector<std::uint8_t> data(tox_get_savedata_size(tox1));
-    tox_get_savedata(tox1, data.data());
+    ASSERT_TRUE(tox_get_savedata(tox1, data.data(), data.size(), nullptr));
 
     tox_kill(tox2);
     Tox_Err_New err_n;
 
-    tox_options_set_savedata_type(options, TOX_SAVEDATA_TYPE_TOX_SAVE);
+    tox_options_set_savedata_type(options, TOX_OPTIONS_SAVEDATA_TYPE_TOX_SAVE);
     tox_options_set_savedata_data(options, data.data(), data.size());
     tox2 = tox_new_testing(options, &err_n, &testing_opts2, nullptr);
     EXPECT_EQ(err_n, TOX_ERR_NEW_OK) << "Load failed";
@@ -567,18 +667,19 @@ TEST(Tox, OneTest)
         << "Wrong status message size";
 
     std::vector<std::uint8_t> name_loaded(tox_max_name_length());
-    tox_self_get_name(tox2, name_loaded.data());
+    ASSERT_TRUE(tox_self_get_name(tox2, name_loaded.data(), name_loaded.size(), nullptr));
     EXPECT_EQ(name, name_loaded) << "Wrong name.";
 
     std::vector<std::uint8_t> status_message_loaded(tox_max_status_message_length());
-    tox_self_get_status_message(tox2, status_message_loaded.data());
+    ASSERT_TRUE(tox_self_get_status_message(
+        tox2, status_message_loaded.data(), status_message_loaded.size(), nullptr));
     EXPECT_EQ(status_message, status_message_loaded) << "Wrong status message.";
 
     std::array<std::uint8_t, TOX_ADDRESS_SIZE> address2;
     tox_self_get_address(tox2, address2.data());
     EXPECT_EQ(address2, address) << "Wrong address.";
     std::vector<std::uint8_t> new_name(tox_max_name_length());
-    tox_self_get_name(tox2, new_name.data());
+    ASSERT_TRUE(tox_self_get_name(tox2, new_name.data(), new_name.size(), nullptr));
     EXPECT_EQ(name, new_name) << "Wrong name";
 
     std::array<std::uint8_t, TOX_SECRET_KEY_SIZE> sk;
@@ -586,7 +687,7 @@ TEST(Tox, OneTest)
     tox_kill(tox2);
 
     tox_options_default(options);
-    tox_options_set_savedata_type(options, TOX_SAVEDATA_TYPE_SECRET_KEY);
+    tox_options_set_savedata_type(options, TOX_OPTIONS_SAVEDATA_TYPE_SECRET_KEY);
     tox_options_set_savedata_data(options, sk.data(), sk.size());
     tox2 = tox_new_testing(options, &err_n, &testing_opts2, nullptr);
     ASSERT_EQ(err_n, TOX_ERR_NEW_OK) << "Load failed";
@@ -606,9 +707,9 @@ TEST(Tox, OneTest)
 }
 
 uint32_t no_state_size(const Messenger *_Nonnull m) { return 0; }
-uint8_t *_Nonnull no_state_save(const Messenger *_Nonnull m, uint8_t *_Nonnull data)
+uint32_t no_state_save(const Messenger *_Nonnull m, uint8_t *_Nonnull data, uint32_t length)
 {
-    return data;
+    return 0;
 }
 State_Load_Status no_state_load(
     Messenger *_Nonnull m, const uint8_t *_Nonnull data, uint32_t length)
@@ -669,10 +770,10 @@ TEST(Tox, NullArgumentsGetTheirDocumentedErrors)
     EXPECT_EQ(by_key_err, TOX_ERR_FRIEND_BY_PUBLIC_KEY_NULL);
 
     Tox_Err_Friend_Query query_err;
-    EXPECT_FALSE(tox_friend_get_name(tox, 0, nullptr, &query_err));
-    EXPECT_EQ(query_err, TOX_ERR_FRIEND_QUERY_NULL);
-    EXPECT_FALSE(tox_friend_get_status_message(tox, 0, nullptr, &query_err));
-    EXPECT_EQ(query_err, TOX_ERR_FRIEND_QUERY_NULL);
+    EXPECT_FALSE(tox_friend_get_name(tox, 0, nullptr, 0, &query_err));
+    EXPECT_EQ(query_err, TOX_ERR_FRIEND_QUERY_FRIEND_NOT_FOUND);
+    EXPECT_FALSE(tox_friend_get_status_message(tox, 0, nullptr, 0, &query_err));
+    EXPECT_EQ(query_err, TOX_ERR_FRIEND_QUERY_FRIEND_NOT_FOUND);
 
     Tox_Err_Friend_Send_Message send_err;
     tox_friend_send_message(tox, 0, TOX_MESSAGE_TYPE_NORMAL, nullptr, data.size(), &send_err);

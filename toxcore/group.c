@@ -1464,15 +1464,14 @@ int group_peername_size(const Group_Chats *g_c, uint32_t groupnumber, uint32_t p
 
 /**
  * @brief Copy the name of (frozen, if frozen is true) peernumber who is in
- *   groupnumber to name.
- *
- * @param  name must be at least MAX_NAME_LENGTH long.
+ *   groupnumber into name, which has name_size bytes of room.
  *
  * @return length of name if success
  * @retval -1 if groupnumber is invalid.
  * @retval -2 if peernumber is invalid.
+ * @retval -3 if it doesn't fit.
  */
-int group_peername(const Group_Chats *g_c, uint32_t groupnumber, uint32_t peernumber, uint8_t *name, bool frozen)
+int group_peername(const Group_Chats *g_c, uint32_t groupnumber, uint32_t peernumber, uint8_t *name, uint32_t name_size, bool frozen)
 {
     const Group_c *g = get_group_c(g_c, groupnumber);
 
@@ -1486,10 +1485,15 @@ int group_peername(const Group_Chats *g_c, uint32_t groupnumber, uint32_t peernu
         return -2;
     }
 
-    if (peer->nick_len > 0) {
-        memcpy(name, peer->nick, peer->nick_len);
+    if (peer->nick_len == 0) {
+        return 0;
     }
 
+    if (name == nullptr || name_size < peer->nick_len) {
+        return -3;
+    }
+
+    memcpy(name, peer->nick, peer->nick_len);
     return peer->nick_len;
 }
 
@@ -2062,16 +2066,14 @@ int group_title_get_size(const Group_Chats *g_c, uint32_t groupnumber)
     return g->title_len;
 }
 
-/** @brief Get group title from groupnumber and put it in title.
- *
- * Title needs to be NULL or a valid memory location with a size of at least
- * MAX_NAME_LENGTH (128) bytes. If it is NULL, nothing is copied.
+/** @brief Copy the title of groupnumber into title, which has title_size bytes of room.
  *
  * @return length of copied title if success.
  * @retval -1 if groupnumber is invalid.
  * @retval -2 if title is too long or empty.
+ * @retval -3 if it doesn't fit.
  */
-int group_title_get(const Group_Chats *g_c, uint32_t groupnumber, uint8_t *title)
+int group_title_get(const Group_Chats *g_c, uint32_t groupnumber, uint8_t *title, uint32_t title_size)
 {
     const Group_c *g = get_group_c(g_c, groupnumber);
 
@@ -2083,10 +2085,11 @@ int group_title_get(const Group_Chats *g_c, uint32_t groupnumber, uint8_t *title
         return -2;
     }
 
-    if (title != nullptr) {
-        memcpy(title, g->title, g->title_len);
+    if (title == nullptr || title_size < g->title_len) {
+        return -3;
     }
 
+    memcpy(title, g->title, g->title_len);
     return g->title_len;
 }
 
@@ -3447,8 +3450,18 @@ static uint32_t saved_peer_size(const Group_Peer *_Nonnull peer)
     return SAVED_PEER_SIZE_CONSTANT + peer->nick_len;
 }
 
-static uint8_t *_Nonnull save_peer(const Group_Peer *_Nonnull peer, uint8_t *_Nonnull data)
+/** @brief Save a peer in data, which has length bytes of room.
+ *
+ * @return how many bytes it wrote, or 0 if it doesn't fit.
+ */
+static uint32_t save_peer(const Group_Peer *_Nonnull peer, uint8_t *_Nonnull data, uint32_t length)
 {
+    const uint32_t size = saved_peer_size(peer);
+
+    if (length < size) {
+        return 0;
+    }
+
     memcpy(data, peer->real_pk, CRYPTO_PUBLIC_KEY_SIZE);
     data += CRYPTO_PUBLIC_KEY_SIZE;
 
@@ -3466,9 +3479,8 @@ static uint8_t *_Nonnull save_peer(const Group_Peer *_Nonnull peer, uint8_t *_No
     ++data;
 
     memcpy(data, peer->nick, peer->nick_len);
-    data += peer->nick_len;
 
-    return data;
+    return size;
 }
 
 #define SAVED_CONF_SIZE_CONSTANT (1 + GROUP_ID_LENGTH + sizeof(uint32_t) \
@@ -3498,8 +3510,18 @@ static uint32_t saved_conf_size(const Group_c *_Nonnull g)
 #define SAVE_OFFSET_MESSAGE_NUMBER (1 << 16)
 #define SAVE_OFFSET_LOSSY_MESSAGE_NUMBER (1 << 13)
 
-static uint8_t *_Nonnull save_conf(const Group_c *_Nonnull g, uint8_t *_Nonnull data)
+/** @brief Save a conference in data, which has length bytes of room.
+ *
+ * @return how many bytes it wrote, or 0 if it doesn't fit.
+ */
+static uint32_t save_conf(const Group_c *_Nonnull g, uint8_t *_Nonnull data, uint32_t length)
 {
+    uint32_t size = SAVED_CONF_SIZE_CONSTANT + g->title_len;
+
+    if (length < size) {
+        return 0;
+    }
+
     *data = g->type;
     ++data;
 
@@ -3523,6 +3545,7 @@ static uint8_t *_Nonnull save_conf(const Group_c *_Nonnull g, uint8_t *_Nonnull 
 
     memcpy(data, g->title, g->title_len);
     data += g->title_len;
+    length -= size;
 
     uint32_t numsaved = 0;
 
@@ -3533,13 +3556,21 @@ static uint8_t *_Nonnull save_conf(const Group_c *_Nonnull g, uint8_t *_Nonnull 
             continue;
         }
 
-        data = save_peer(peer, data);
+        const uint32_t peer_size = save_peer(peer, data, length);
+
+        if (peer_size == 0) {
+            return 0;
+        }
+
+        data += peer_size;
+        length -= peer_size;
+        size += peer_size;
         ++numsaved;
     }
 
     host_to_lendian_bytes32(numsaved_location, numsaved);
 
-    return data;
+    return size;
 }
 
 static uint32_t conferences_section_size(const Group_Chats *_Nonnull g_c)
@@ -3564,10 +3595,16 @@ uint32_t conferences_size(const Group_Chats *g_c)
     return 2 * sizeof(uint32_t) + conferences_section_size(g_c);
 }
 
-uint8_t *conferences_save(const Group_Chats *g_c, uint8_t *data)
+uint32_t conferences_save(const Group_Chats *g_c, uint8_t data[], uint32_t length)
 {
     const uint32_t len = conferences_section_size(g_c);
-    data = state_write_section_header(data, STATE_COOKIE_TYPE, len, STATE_TYPE_CONFERENCES);
+
+    if (length < STATE_SECTION_HEADER_SIZE || length - STATE_SECTION_HEADER_SIZE < len) {
+        return 0;
+    }
+
+    state_write_section_header(data, STATE_COOKIE_TYPE, len, STATE_TYPE_CONFERENCES);
+    uint32_t written = STATE_SECTION_HEADER_SIZE;
 
     for (uint16_t i = 0; i < g_c->num_chats; ++i) {
         const Group_c *g = get_group_c(g_c, i);
@@ -3576,10 +3613,16 @@ uint8_t *conferences_save(const Group_Chats *g_c, uint8_t *data)
             continue;
         }
 
-        data = save_conf(g, data);
+        const uint32_t conf_size = save_conf(g, data + written, length - written);
+
+        if (conf_size == 0) {
+            return 0;
+        }
+
+        written += conf_size;
     }
 
-    return data;
+    return written;
 }
 
 /**

@@ -182,7 +182,7 @@ static bool tox_event_conference_message_unpack_into(Tox_Event_Conference_Messag
 
 const Tox_Event_Conference_Message *tox_event_get_conference_message(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_CONFERENCE_MESSAGE ? event->data.conference_message : nullptr;
+    return event->type == TOX_EVENT_TYPE_CONFERENCE_MESSAGE ? event->data.conference_message : nullptr;
 }
 
 Tox_Event_Conference_Message *tox_event_conference_message_new(const Memory *mem)
@@ -214,7 +214,7 @@ static void tox_events_add_conference_message(Tox_Events_State *_Nonnull state, 
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_CONFERENCE_MESSAGE;
+    event.type = TOX_EVENT_TYPE_CONFERENCE_MESSAGE;
     event.data.conference_message = conference_message;
 
     if (!tox_events_add(state->events, &event)) {

@@ -43,16 +43,15 @@ static void save_data_encrypted(void)
     uint8_t *clear = (uint8_t *)malloc(size);
     ck_assert(clear != nullptr);
 
-    /*this function does not write any data at all*/
-    tox_get_savedata(t, clear);
+    ck_assert(tox_get_savedata(t, clear, size, nullptr));
 
-    size += TOX_PASS_ENCRYPTION_EXTRA_LENGTH;
+    size += TOX_PASS_ENCRYPTION_EXTRA_SIZE;
     uint8_t *cipher = (uint8_t *)malloc(size);
     ck_assert(cipher != nullptr);
 
     Tox_Err_Encryption eerr;
 
-    ck_assert_msg(tox_pass_encrypt(clear, size - TOX_PASS_ENCRYPTION_EXTRA_LENGTH, (const uint8_t *)pphrase,
+    ck_assert_msg(tox_pass_encrypt(clear, size - TOX_PASS_ENCRYPTION_EXTRA_SIZE, (const uint8_t *)pphrase,
                                    strlen(pphrase), cipher,
                                    &eerr), "Could not encrypt, error code %u.", eerr);
 
@@ -73,11 +72,11 @@ static void load_data_decrypted(void)
     int64_t size = ftell(f);
     fseek(f, 0, SEEK_SET);
 
-    ck_assert_msg(TOX_PASS_ENCRYPTION_EXTRA_LENGTH <= size && size <= UINT_MAX, "file size out of range");
+    ck_assert_msg(TOX_PASS_ENCRYPTION_EXTRA_SIZE <= size && size <= UINT_MAX, "file size out of range");
 
     uint8_t *cipher = (uint8_t *)malloc(size);
     ck_assert(cipher != nullptr);
-    const size_t clear_size = size - TOX_PASS_ENCRYPTION_EXTRA_LENGTH;
+    const size_t clear_size = size - TOX_PASS_ENCRYPTION_EXTRA_SIZE;
     uint8_t *clear = (uint8_t *)malloc(clear_size);
     ck_assert(clear != nullptr);
     size_t read_value = fread(cipher, sizeof(*cipher), size, f);
@@ -92,7 +91,7 @@ static void load_data_decrypted(void)
     ck_assert(options != nullptr);
 
     tox_options_set_experimental_owned_data(options, true);
-    tox_options_set_savedata_type(options, TOX_SAVEDATA_TYPE_TOX_SAVE);
+    tox_options_set_savedata_type(options, TOX_OPTIONS_SAVEDATA_TYPE_TOX_SAVE);
     ck_assert(tox_options_set_savedata_data(options, clear, clear_size));
     free(clear);
 
@@ -103,9 +102,10 @@ static void load_data_decrypted(void)
 
     tox_options_free(options);
 
-    uint8_t *readname = (uint8_t *)malloc(tox_self_get_name_size(t));
+    const size_t readname_size = tox_self_get_name_size(t);
+    uint8_t *readname = (uint8_t *)malloc(readname_size);
     ck_assert(readname != nullptr);
-    tox_self_get_name(t, readname);
+    ck_assert(tox_self_get_name(t, readname, readname_size, nullptr));
 
     ck_assert_msg(memcmp(readname, name, tox_self_get_name_size(t)) == 0,
                   "name returned by tox_self_get_name does not match expected result");

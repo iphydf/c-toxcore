@@ -15,6 +15,15 @@
 #include "tox_events.h"
 #include "tox_options.h"
 
+//!TOKSTYLE-
+#ifndef DOXYGEN_IGNORE
+
+/* Compatibility with the 0.2 API: see the start of tox.h. */
+#define tox_group_peer_get_ip_address(...) TOX_COMPAT_EXPAND_(TOX_COMPAT_PICK_(__VA_ARGS__, , , tox_group_peer_get_ip_address_0_3, tox_group_peer_get_ip_address, , , , ))(__VA_ARGS__)
+
+#endif
+//!TOKSTYLE+
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -172,6 +181,10 @@ void tox_callback_friend_connection_status_av(Tox *_Nonnull tox, tox_friend_conn
 bool tox_friend_send_lossless_packet_any_id(Tox *_Nonnull tox, uint32_t friend_number, const uint8_t *_Nullable data, size_t length,
         Tox_Err_Friend_Custom_Packet *_Nullable error);
 
+/**
+ * Store the ToxAV of this Tox. Only toxav may call this, because it takes any
+ * object in there for a ToxAV.
+ */
 void tox_set_av_object(Tox *_Nonnull tox, void *_Nullable object);
 void *_Nullable tox_get_av_object(const Tox *_Nonnull tox);
 
@@ -201,7 +214,7 @@ uint32_t tox_dht_node_public_key_size(void);
  * @param port The node's port.
  */
 typedef void tox_dht_nodes_response_cb(
-    Tox *_Nonnull tox, const uint8_t public_key[_Nonnull TOX_PUBLIC_KEY_SIZE], const char *_Nonnull ip, uint32_t ip_length,
+    Tox *_Nonnull tox, const uint8_t public_key[_Nonnull TOX_PUBLIC_KEY_SIZE], const char *_Nullable ip, uint32_t ip_length,
     Tox_Port port, void *_Nullable user_data);
 
 /**
@@ -562,33 +575,32 @@ uint32_t tox_group_peer_ip_string_max_length(void);
  * number or ID is invalid, the return value is unspecified.
  *
  * @param group_number The group number of the group we wish to query.
- * @param peer_id The ID of the peer whose IP address length we want to
+ * @param peer_number The number of the peer whose IP address length we want to
  *   retrieve.
  */
-size_t tox_group_peer_get_ip_address_size(const Tox *_Nonnull tox, uint32_t group_number, uint32_t peer_id,
+size_t tox_group_peer_get_ip_address_size(const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_number,
         Tox_Err_Group_Peer_Query *_Nullable error);
 /**
- * Write the IP address associated with the designated peer_id for the
+ * Write the IP address associated with the designated peer_number for the
  * designated group number to ip_addr.
  *
  * If the peer is forcing TCP connections a placeholder value will be written
  * instead, indicating that their real IP address is unknown to us.
  *
- * If `peer_id` designates ourself, it will write either our own IP address or a
+ * If `peer_number` designates ourself, it will write either our own IP address or a
  * placeholder value, depending on whether or not we're forcing TCP connections.
  *
- * Call tox_group_peer_get_ip_address_size to determine the allocation size for
- * the `ip_addr` parameter.
+ * The address goes into `ip_addr`, which is `ip_addr_size` bytes long:
+ * tox_group_peer_get_ip_address_size says how many bytes that takes. NULL is a
+ * buffer of size 0.
  *
  * @param group_number The group number of the group we wish to query.
- * @param peer_id The ID of the peer whose public key we wish to retrieve.
- * @param ip_addr A valid memory region large enough to store the IP address
- *   string. If this parameter is NULL, this function call has no effect.
+ * @param peer_number The number of the peer whose public key we wish to retrieve.
  *
  * @return true on success.
  */
-bool tox_group_peer_get_ip_address(const Tox *_Nonnull tox, uint32_t group_number, uint32_t peer_id, uint8_t *_Nonnull ip_addr,
-                                   Tox_Err_Group_Peer_Query *_Nullable error);
+bool tox_group_peer_get_ip_address(const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_number, uint8_t ip_addr[_Nullable],
+                                   size_t ip_addr_size, Tox_Err_Group_Peer_Query *_Nullable error);
 
 /*******************************************************************************
  *
@@ -714,6 +726,11 @@ typedef enum Tox_Err_Group_State_Load {
      * the founder of the group.
      */
     TOX_ERR_GROUP_STATE_LOAD_BAD_STATE,
+
+    /**
+     * The system's memory allocator was NULL.
+     */
+    TOX_ERR_GROUP_STATE_LOAD_NULL,
 } Tox_Err_Group_State_Load;
 
 /**
@@ -737,14 +754,28 @@ void tox_group_state_free(Tox_Group_State *_Nullable state);
  */
 uint32_t tox_group_state_bytes_size(const Tox_Group_State *_Nonnull state);
 
+typedef enum Tox_Err_Group_State_Get {
+    /**
+     * The function returned successfully.
+     */
+    TOX_ERR_GROUP_STATE_GET_OK,
+
+    /**
+     * The buffer is smaller than the value: its `_size` function says how big
+     * it needs to be.
+     */
+    TOX_ERR_GROUP_STATE_GET_TOO_SMALL,
+} Tox_Err_Group_State_Get;
+
 /**
- * Write the group state to a byte array.
+ * Write the group state into `bytes`, which is `bytes_size` bytes long.
  *
- * @param bytes A memory region of at least tox_group_state_bytes_size bytes.
+ * tox_group_state_bytes_size says how many bytes that takes.
  *
- * @return true on success.
+ * @return true on success, false if the state doesn't fit.
  */
-bool tox_group_state_get_bytes(const Tox_Group_State *_Nonnull state, uint8_t bytes[_Nonnull]);
+bool tox_group_state_get_bytes(const Tox_Group_State *_Nonnull state, uint8_t bytes[_Nonnull], uint32_t bytes_size,
+                               Tox_Err_Group_State_Get *_Nullable error);
 
 /**
  * Write the Chat ID of the group to a byte array.
@@ -759,11 +790,15 @@ void tox_group_state_get_chat_id(const Tox_Group_State *_Nonnull state, uint8_t 
 size_t tox_group_state_get_name_size(const Tox_Group_State *_Nonnull state);
 
 /**
- * Write the name of the group to a byte array.
+ * Write the name of the group into `name`, which is `name_size` bytes long.
  *
- * @param name A memory region of at least tox_group_state_get_name_size bytes.
+ * tox_group_state_get_name_size says how many bytes that takes. NULL is a
+ * buffer of size 0.
+ *
+ * @return true on success, false if the name doesn't fit.
  */
-void tox_group_state_get_name(const Tox_Group_State *_Nonnull state, uint8_t name[_Nonnull]);
+bool tox_group_state_get_name(const Tox_Group_State *_Nonnull state, uint8_t name[_Nullable], size_t name_size,
+                              Tox_Err_Group_State_Get *_Nullable error);
 
 /**
  * Return the privacy state of the group.
@@ -776,12 +811,16 @@ Tox_Group_Privacy_State tox_group_state_get_privacy_state(const Tox_Group_State 
 size_t tox_group_state_get_password_size(const Tox_Group_State *_Nonnull state);
 
 /**
- * Write the password of the group to a byte array.
+ * Write the password of the group into `password`, which is `password_size`
+ * bytes long.
  *
- * @param password A memory region of at least
- *   tox_group_state_get_password_size bytes.
+ * tox_group_state_get_password_size says how many bytes that takes. NULL is a
+ * buffer of size 0.
+ *
+ * @return true on success, false if the password doesn't fit.
  */
-void tox_group_state_get_password(const Tox_Group_State *_Nonnull state, uint8_t password[_Nonnull]);
+bool tox_group_state_get_password(const Tox_Group_State *_Nonnull state, uint8_t password[_Nullable], size_t password_size,
+                                  Tox_Err_Group_State_Get *_Nullable error);
 
 /**
  * Return the maximum number of peers allowed in the group.
@@ -794,12 +833,15 @@ uint16_t tox_group_state_get_peer_limit(const Tox_Group_State *_Nonnull state);
 size_t tox_group_state_get_topic_size(const Tox_Group_State *_Nonnull state);
 
 /**
- * Write the topic of the group to a byte array.
+ * Write the topic of the group into `topic`, which is `topic_size` bytes long.
  *
- * @param topic A memory region of at least tox_group_state_get_topic_size
- *   bytes.
+ * tox_group_state_get_topic_size says how many bytes that takes. NULL is a
+ * buffer of size 0.
+ *
+ * @return true on success, false if the topic doesn't fit.
  */
-void tox_group_state_get_topic(const Tox_Group_State *_Nonnull state, uint8_t topic[_Nonnull]);
+bool tox_group_state_get_topic(const Tox_Group_State *_Nonnull state, uint8_t topic[_Nullable], size_t topic_size,
+                               Tox_Err_Group_State_Get *_Nullable error);
 
 /**
  * Return the topic lock status of the group.
@@ -839,7 +881,7 @@ typedef enum Tox_Err_Group_Join_As {
 
     /**
      * Failed to set password. This usually occurs if the password exceeds
-     * TOX_GROUP_MAX_PASSWORD_SIZE.
+     * TOX_GROUP_MAX_PASSWORD_LENGTH.
      */
     TOX_ERR_GROUP_JOIN_AS_PASSWORD,
 
@@ -886,7 +928,7 @@ typedef enum Tox_Err_Group_Join_As {
  *   zero and no larger than TOX_MAX_NAME_LENGTH.
  * @param password The password of the group. Set to NULL if it has none.
  * @param password_length The length of the password, at most
- *   TOX_GROUP_MAX_PASSWORD_SIZE.
+ *   TOX_GROUP_MAX_PASSWORD_LENGTH.
  * @param state The group state, or NULL.
  *
  * @return group_number on success, UINT32_MAX on failure.
@@ -902,5 +944,21 @@ uint32_t tox_group_join_as(Tox *_Nonnull tox, const uint8_t chat_id[_Nonnull TOX
 #ifdef __cplusplus
 } /* extern "C" */
 #endif
+
+//!TOKSTYLE-
+#ifndef DOXYGEN_IGNORE
+
+/* The 0.2 form: see the start of this header. */
+#ifdef __cplusplus
+extern "C" {
+#endif
+bool tox_group_peer_get_ip_address(const Tox *_Nonnull tox, Tox_Group_Number group_number, Tox_Group_Peer_Number peer_number, uint8_t *_Nullable ip_addr,
+                                   Tox_Err_Group_Peer_Query *_Nullable error);
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
+#endif
+//!TOKSTYLE+
 
 #endif /* C_TOXCORE_TOXCORE_TOX_PRIVATE_H */

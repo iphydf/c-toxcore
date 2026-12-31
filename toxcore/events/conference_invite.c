@@ -153,7 +153,7 @@ static bool tox_event_conference_invite_unpack_into(Tox_Event_Conference_Invite 
 
 const Tox_Event_Conference_Invite *tox_event_get_conference_invite(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_CONFERENCE_INVITE ? event->data.conference_invite : nullptr;
+    return event->type == TOX_EVENT_TYPE_CONFERENCE_INVITE ? event->data.conference_invite : nullptr;
 }
 
 Tox_Event_Conference_Invite *tox_event_conference_invite_new(const Memory *mem)
@@ -185,7 +185,7 @@ static void tox_events_add_conference_invite(Tox_Events_State *_Nonnull state, T
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_CONFERENCE_INVITE;
+    event.type = TOX_EVENT_TYPE_CONFERENCE_INVITE;
     event.data.conference_invite = conference_invite;
 
     if (!tox_events_add(state->events, &event)) {

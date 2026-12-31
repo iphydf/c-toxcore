@@ -166,7 +166,7 @@ static bool tox_event_group_custom_private_packet_unpack_into(Tox_Event_Group_Cu
 
 const Tox_Event_Group_Custom_Private_Packet *tox_event_get_group_custom_private_packet(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_GROUP_CUSTOM_PRIVATE_PACKET ? event->data.group_custom_private_packet : nullptr;
+    return event->type == TOX_EVENT_TYPE_GROUP_CUSTOM_PRIVATE_PACKET ? event->data.group_custom_private_packet : nullptr;
 }
 
 Tox_Event_Group_Custom_Private_Packet *tox_event_group_custom_private_packet_new(const Memory *mem)
@@ -198,7 +198,7 @@ static void tox_events_add_group_custom_private_packet(Tox_Events_State *_Nonnul
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_GROUP_CUSTOM_PRIVATE_PACKET;
+    event.type = TOX_EVENT_TYPE_GROUP_CUSTOM_PRIVATE_PACKET;
     event.data.group_custom_private_packet = group_custom_private_packet;
 
     if (!tox_events_add(state->events, &event)) {

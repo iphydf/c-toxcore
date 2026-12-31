@@ -64,7 +64,8 @@ sh_test(
     ],
 )
 
-# The public headers.
+# The public headers, held to the API's standards (see hs-apigen's
+# Apigen.Check).
 API_HEADERS = [
     "//c-toxcore:tox/tox.h",
     "//c-toxcore:tox/tox_attributes.h",
@@ -77,6 +78,23 @@ API_HEADERS = [
     "//c-toxcore:tox/toxav.h",
     "//c-toxcore:tox/toxencryptsave.h",
 ]
+
+sh_test(
+    name = "apigen_test",
+    size = "small",
+    srcs = ["//hs-apigen/tools:apigen"],
+    args = [
+        "--check",
+        # Read for the callbacks of private events, not checked.
+        "--context",
+        "$(rootpath //c-toxcore:tox/tox_private.h)",
+    ] + ["$(rootpath %s)" % h for h in API_HEADERS],
+    data = API_HEADERS + ["//c-toxcore:tox/tox_private.h"],
+    tags = [
+        "haskell",
+        "no-cross",
+    ],
+)
 
 # Checks buffer sizes, null pointers, integers and lifetimes in all of toxcore
 # and toxav. The known reports are in hic_known.txt. The list should only get

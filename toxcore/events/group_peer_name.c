@@ -166,7 +166,7 @@ static bool tox_event_group_peer_name_unpack_into(Tox_Event_Group_Peer_Name *_No
 
 const Tox_Event_Group_Peer_Name *tox_event_get_group_peer_name(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_GROUP_PEER_NAME ? event->data.group_peer_name : nullptr;
+    return event->type == TOX_EVENT_TYPE_GROUP_PEER_NAME ? event->data.group_peer_name : nullptr;
 }
 
 Tox_Event_Group_Peer_Name *tox_event_group_peer_name_new(const Memory *mem)
@@ -198,7 +198,7 @@ static void tox_events_add_group_peer_name(Tox_Events_State *_Nonnull state, Tox
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_GROUP_PEER_NAME;
+    event.type = TOX_EVENT_TYPE_GROUP_PEER_NAME;
     event.data.group_peer_name = group_peer_name;
 
     if (!tox_events_add(state->events, &event)) {

@@ -106,7 +106,7 @@ static bool tox_event_group_voice_state_unpack_into(Tox_Event_Group_Voice_State 
 
 const Tox_Event_Group_Voice_State *tox_event_get_group_voice_state(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_GROUP_VOICE_STATE ? event->data.group_voice_state : nullptr;
+    return event->type == TOX_EVENT_TYPE_GROUP_VOICE_STATE ? event->data.group_voice_state : nullptr;
 }
 
 Tox_Event_Group_Voice_State *tox_event_group_voice_state_new(const Memory *mem)
@@ -138,7 +138,7 @@ static void tox_events_add_group_voice_state(Tox_Events_State *_Nonnull state, T
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_GROUP_VOICE_STATE;
+    event.type = TOX_EVENT_TYPE_GROUP_VOICE_STATE;
     event.data.group_voice_state = group_voice_state;
 
     if (!tox_events_add(state->events, &event)) {

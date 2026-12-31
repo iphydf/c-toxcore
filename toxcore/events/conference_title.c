@@ -166,7 +166,7 @@ static bool tox_event_conference_title_unpack_into(Tox_Event_Conference_Title *_
 
 const Tox_Event_Conference_Title *tox_event_get_conference_title(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_CONFERENCE_TITLE ? event->data.conference_title : nullptr;
+    return event->type == TOX_EVENT_TYPE_CONFERENCE_TITLE ? event->data.conference_title : nullptr;
 }
 
 Tox_Event_Conference_Title *tox_event_conference_title_new(const Memory *mem)
@@ -198,7 +198,7 @@ static void tox_events_add_conference_title(Tox_Events_State *_Nonnull state, To
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_CONFERENCE_TITLE;
+    event.type = TOX_EVENT_TYPE_CONFERENCE_TITLE;
     event.data.conference_title = conference_title;
 
     if (!tox_events_add(state->events, &event)) {

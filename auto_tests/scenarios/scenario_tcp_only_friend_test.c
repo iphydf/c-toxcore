@@ -38,8 +38,8 @@ static void peer_script(ToxNode *self, void *ctx)
     Tox_Err_Friend_Send_Message err;
     tox_friend_send_message(tox, 0, TOX_MESSAGE_TYPE_NORMAL, message, sizeof(message) - 1, &err);
     ck_assert(err == TOX_ERR_FRIEND_SEND_MESSAGE_OK);
-    WAIT_FOR_EVENT(TOX_EVENT_FRIEND_MESSAGE);
-    WAIT_FOR_EVENT(TOX_EVENT_FRIEND_READ_RECEIPT);
+    WAIT_FOR_EVENT(TOX_EVENT_TYPE_FRIEND_MESSAGE);
+    WAIT_FOR_EVENT(TOX_EVENT_TYPE_FRIEND_READ_RECEIPT);
 }
 
 static void relay_script(ToxNode *self, void *ctx)

@@ -39,6 +39,8 @@ public:
             nullptr, tox_machine_kill};
         std::string received;
         bool friend_typing = false;
+        // A firewall stops UDP packets from and to other networks.
+        bool udp_blocked = false;
 
         Tox *tox() const { return tox_machine_get_tox(machine.get()); }
         bool online() const { return tox_self_get_connection_status(tox()) != TOX_CONNECTION_NONE; }
@@ -136,7 +138,8 @@ private:
         World &world = *self(user_data).world;
         ++world.packets_;
         const Ip from = self(user_data).ip;
-        if (Node *to = world.find(ip); to != nullptr && port == kUdpPort) {
+        if (Node *to = world.find(ip); to != nullptr && port == kUdpPort
+            && (from[12] == to->ip[12] || !(self(user_data).udp_blocked || to->udp_blocked))) {
             world.events_.push_back([=, data = std::vector<uint8_t>(packet, packet + size)] {
                 if (to->machine != nullptr) {
                     EXPECT_TRUE(tox_machine_receive(
@@ -290,6 +293,58 @@ TEST(ToxMachine, ReportsUdpWithOnlyLanNodes)
     ASSERT_TRUE(world.run_until([&] { return bob.online(); }));
     ASSERT_EQ(world.streams(), 0);
     EXPECT_EQ(tox_self_get_connection_status(bob.tox()), TOX_CONNECTION_UDP);
+}
+
+// Alice starts without internet. Another client on her phone answers, so she's online and has no
+// reason to bootstrap again. Then the internet comes back. Does she find a friend?
+bool finds_friend_after_starting_in_lan(bool udp_blocked)
+{
+    World world{12345};
+    const Options_Ptr options(tox_options_new(nullptr), tox_options_free);
+    tox_options_set_start_port(options.get(), kUdpPort);
+    tox_options_set_tcp_port(options.get(), kTcpPort);
+    tox_options_set_local_discovery_enabled(options.get(), false);
+    auto &node = world.spawn(options.get(), ip_of(1));
+    Tox_Dht_Id node_id;
+    tox_self_get_dht_id(node.tox(), node_id);
+    for (uint8_t i = 2; i < 7; ++i) {
+        const auto &other = world.spawn(options.get(), ip_of(i));
+        EXPECT_TRUE(tox_bootstrap(other.tox(), "1.2.3.1", kUdpPort, node_id, nullptr));
+    }
+
+    tox_options_set_tcp_port(options.get(), 0);
+    const auto &bob = world.spawn(options.get(), ip_of(7));
+    auto &alice = world.spawn(options.get(), ip_of(1, 10));
+    alice.udp_blocked = udp_blocked;
+    const auto &neighbour = world.spawn(options.get(), ip_of(2, 10));
+    Tox_Dht_Id neighbour_id;
+    tox_self_get_dht_id(neighbour.tox(), neighbour_id);
+
+    auto unreachable = std::move(node.machine);
+    EXPECT_TRUE(tox_bootstrap(alice.tox(), "1.2.3.1", kUdpPort, node_id, nullptr));
+    if (udp_blocked) {
+        EXPECT_TRUE(tox_add_tcp_relay(alice.tox(), "1.2.3.1", kTcpPort, node_id, nullptr));
+    }
+    EXPECT_TRUE(tox_bootstrap(alice.tox(), "10.2.3.2", kUdpPort, neighbour_id, nullptr));
+    EXPECT_TRUE(world.run_until([&] { return alice.online(); }));
+    node.machine = std::move(unreachable);
+
+    EXPECT_TRUE(tox_bootstrap(bob.tox(), "1.2.3.1", kUdpPort, node_id, nullptr));
+    Scenario::befriend(alice, bob);
+    Scenario::befriend(bob, alice);
+    return world.run_until([&] {
+        return tox_friend_get_connection_status(alice.tox(), 0, nullptr) != TOX_CONNECTION_NONE;
+    });
+}
+
+TEST(ToxMachine, AsksNodesAgainWithOnlyLanNodes)
+{
+    EXPECT_TRUE(finds_friend_after_starting_in_lan(false));
+}
+
+TEST(ToxMachine, AsksRelaysAgainWithOnlyLanNodes)
+{
+    EXPECT_TRUE(finds_friend_after_starting_in_lan(true));
 }
 
 TEST(ToxMachine, TypingStopsWhenFriendGoesOffline)
@@ -543,7 +598,8 @@ TEST(ToxMachine, LastOnlineTracksSimulatedTimeAndSavedataIsDeterministic)
         EXPECT_TRUE(scenario->talk());
         const uint64_t before = tox_friend_get_last_online(scenario->alice->tox(), 0, nullptr);
         std::vector<uint8_t> savedata(tox_get_savedata_size(scenario->alice->tox()));
-        tox_get_savedata(scenario->alice->tox(), savedata.data());
+        EXPECT_TRUE(
+            tox_get_savedata(scenario->alice->tox(), savedata.data(), savedata.size(), nullptr));
 
         const uint64_t target = scenario->world.now() + 600000;
         // Run in two 300s steps because World::run_until caps each call at 5 minutes.

@@ -104,7 +104,7 @@ static bool tox_event_friend_typing_unpack_into(Tox_Event_Friend_Typing *_Nonnul
 
 const Tox_Event_Friend_Typing *tox_event_get_friend_typing(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_FRIEND_TYPING ? event->data.friend_typing : nullptr;
+    return event->type == TOX_EVENT_TYPE_FRIEND_TYPING ? event->data.friend_typing : nullptr;
 }
 
 Tox_Event_Friend_Typing *tox_event_friend_typing_new(const Memory *mem)
@@ -136,7 +136,7 @@ static void tox_events_add_friend_typing(Tox_Events_State *_Nonnull state, Tox_E
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_FRIEND_TYPING;
+    event.type = TOX_EVENT_TYPE_FRIEND_TYPING;
     event.data.friend_typing = friend_typing;
 
     if (!tox_events_add(state->events, &event)) {

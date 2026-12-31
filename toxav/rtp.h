@@ -23,7 +23,7 @@ extern "C" {
 
 /**
  * The largest packet RTP sends: the largest Tox custom packet,
- * @ref TOX_MAX_CUSTOM_PACKET_SIZE.
+ * @ref TOX_MAX_CUSTOM_PACKET_LENGTH.
  */
 #define RTP_MAX_PACKET_SIZE 1373
 

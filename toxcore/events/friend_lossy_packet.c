@@ -137,7 +137,7 @@ static bool tox_event_friend_lossy_packet_unpack_into(Tox_Event_Friend_Lossy_Pac
 
 const Tox_Event_Friend_Lossy_Packet *tox_event_get_friend_lossy_packet(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_FRIEND_LOSSY_PACKET ? event->data.friend_lossy_packet : nullptr;
+    return event->type == TOX_EVENT_TYPE_FRIEND_LOSSY_PACKET ? event->data.friend_lossy_packet : nullptr;
 }
 
 Tox_Event_Friend_Lossy_Packet *tox_event_friend_lossy_packet_new(const Memory *mem)
@@ -169,7 +169,7 @@ static void tox_events_add_friend_lossy_packet(Tox_Events_State *_Nonnull state,
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_FRIEND_LOSSY_PACKET;
+    event.type = TOX_EVENT_TYPE_FRIEND_LOSSY_PACKET;
     event.data.friend_lossy_packet = friend_lossy_packet;
 
     if (!tox_events_add(state->events, &event)) {

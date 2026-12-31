@@ -71,7 +71,7 @@ static bool tox_event_self_connection_status_unpack_into(Tox_Event_Self_Connecti
 
 const Tox_Event_Self_Connection_Status *tox_event_get_self_connection_status(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_SELF_CONNECTION_STATUS ? event->data.self_connection_status : nullptr;
+    return event->type == TOX_EVENT_TYPE_SELF_CONNECTION_STATUS ? event->data.self_connection_status : nullptr;
 }
 
 Tox_Event_Self_Connection_Status *tox_event_self_connection_status_new(const Memory *mem)
@@ -103,7 +103,7 @@ static void tox_events_add_self_connection_status(Tox_Events_State *_Nonnull sta
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_SELF_CONNECTION_STATUS;
+    event.type = TOX_EVENT_TYPE_SELF_CONNECTION_STATUS;
     event.data.self_connection_status = self_connection_status;
 
     if (!tox_events_add(state->events, &event)) {

@@ -164,7 +164,7 @@ static bool tox_event_group_moderation_unpack_into(Tox_Event_Group_Moderation *_
 
 const Tox_Event_Group_Moderation *tox_event_get_group_moderation(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_GROUP_MODERATION ? event->data.group_moderation : nullptr;
+    return event->type == TOX_EVENT_TYPE_GROUP_MODERATION ? event->data.group_moderation : nullptr;
 }
 
 Tox_Event_Group_Moderation *tox_event_group_moderation_new(const Memory *mem)
@@ -196,7 +196,7 @@ static void tox_events_add_group_moderation(Tox_Events_State *_Nonnull state, To
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_GROUP_MODERATION;
+    event.type = TOX_EVENT_TYPE_GROUP_MODERATION;
     event.data.group_moderation = group_moderation;
 
     if (!tox_events_add(state->events, &event)) {

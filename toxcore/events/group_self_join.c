@@ -90,7 +90,7 @@ static bool tox_event_group_self_join_unpack_into(Tox_Event_Group_Self_Join *_No
 
 const Tox_Event_Group_Self_Join *tox_event_get_group_self_join(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_GROUP_SELF_JOIN ? event->data.group_self_join : nullptr;
+    return event->type == TOX_EVENT_TYPE_GROUP_SELF_JOIN ? event->data.group_self_join : nullptr;
 }
 
 Tox_Event_Group_Self_Join *tox_event_group_self_join_new(const Memory *mem)
@@ -122,7 +122,7 @@ static void tox_events_add_group_self_join(Tox_Events_State *_Nonnull state, Tox
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_GROUP_SELF_JOIN;
+    event.type = TOX_EVENT_TYPE_GROUP_SELF_JOIN;
     event.data.group_self_join = group_self_join;
 
     if (!tox_events_add(state->events, &event)) {

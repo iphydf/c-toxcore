@@ -96,11 +96,12 @@ TEST(Group, OwnNameChangesInASoloConference)
     tox_iterate(tox.get(), nullptr);
 
     uint8_t name[TOX_MAX_NAME_LENGTH];
-    tox_self_get_name(tox.get(), name);
+    ASSERT_TRUE(tox_self_get_name(tox.get(), name, sizeof(name), nullptr));
     ASSERT_EQ(std::string(name, name + tox_self_get_name_size(tox.get())), "Carol");
     uint8_t peer_name[TOX_MAX_NAME_LENGTH] = {};
     const auto size = tox_conference_peer_get_name_size(tox.get(), conference, 0, nullptr);
-    ASSERT_TRUE(tox_conference_peer_get_name(tox.get(), conference, 0, peer_name, nullptr));
+    ASSERT_TRUE(tox_conference_peer_get_name(
+        tox.get(), conference, 0, peer_name, sizeof(peer_name), nullptr));
     EXPECT_EQ(std::string(peer_name, peer_name + size), "Carol");
 }
 
@@ -195,8 +196,8 @@ TEST(Group, JoinedPeerUpdatesOwnNameWhenConnected)
     uint8_t peer_name[TOX_MAX_NAME_LENGTH] = {};
     const auto size
         = tox_conference_peer_get_name_size(bob.get(), bob_conference, our_peer, nullptr);
-    ASSERT_TRUE(
-        tox_conference_peer_get_name(bob.get(), bob_conference, our_peer, peer_name, nullptr));
+    ASSERT_TRUE(tox_conference_peer_get_name(
+        bob.get(), bob_conference, our_peer, peer_name, sizeof(peer_name), nullptr));
     EXPECT_EQ(std::string(peer_name, peer_name + size), "Bobby");
 }
 

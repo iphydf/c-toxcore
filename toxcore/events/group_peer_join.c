@@ -119,7 +119,7 @@ static bool tox_event_group_peer_join_unpack_into(Tox_Event_Group_Peer_Join *_No
 
 const Tox_Event_Group_Peer_Join *tox_event_get_group_peer_join(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_GROUP_PEER_JOIN ? event->data.group_peer_join : nullptr;
+    return event->type == TOX_EVENT_TYPE_GROUP_PEER_JOIN ? event->data.group_peer_join : nullptr;
 }
 
 Tox_Event_Group_Peer_Join *tox_event_group_peer_join_new(const Memory *mem)
@@ -151,7 +151,7 @@ static void tox_events_add_group_peer_join(Tox_Events_State *_Nonnull state, Tox
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_GROUP_PEER_JOIN;
+    event.type = TOX_EVENT_TYPE_GROUP_PEER_JOIN;
     event.data.group_peer_join = group_peer_join;
 
     if (!tox_events_add(state->events, &event)) {

@@ -106,7 +106,7 @@ static bool tox_event_group_topic_lock_unpack_into(Tox_Event_Group_Topic_Lock *_
 
 const Tox_Event_Group_Topic_Lock *tox_event_get_group_topic_lock(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_GROUP_TOPIC_LOCK ? event->data.group_topic_lock : nullptr;
+    return event->type == TOX_EVENT_TYPE_GROUP_TOPIC_LOCK ? event->data.group_topic_lock : nullptr;
 }
 
 Tox_Event_Group_Topic_Lock *tox_event_group_topic_lock_new(const Memory *mem)
@@ -138,7 +138,7 @@ static void tox_events_add_group_topic_lock(Tox_Events_State *_Nonnull state, To
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_GROUP_TOPIC_LOCK;
+    event.type = TOX_EVENT_TYPE_GROUP_TOPIC_LOCK;
     event.data.group_topic_lock = group_topic_lock;
 
     if (!tox_events_add(state->events, &event)) {

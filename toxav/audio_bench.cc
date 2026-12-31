@@ -84,8 +84,8 @@ BENCHMARK_DEFINE_F(AudioBench, EncodeSilentSequence)(benchmark::State &state)
     std::vector<std::uint8_t> encoded(2000);
 
     for (auto _ : state) {
-        int encoded_size
-            = ac_encode(ac, silent_pcm.data(), sample_count, encoded.data(), encoded.size());
+        int encoded_size = ac_encode(
+            ac, silent_pcm.data(), sample_count, channels, encoded.data(), encoded.size());
         benchmark::DoNotOptimize(encoded_size);
     }
 }
@@ -110,8 +110,8 @@ BENCHMARK_DEFINE_F(AudioBench, EncodeSequence)(benchmark::State &state)
 
     for (auto _ : state) {
         int idx = frame_index % num_prefilled;
-        int encoded_size
-            = ac_encode(ac, pcms[idx].data(), sample_count, encoded.data(), encoded.size());
+        int encoded_size = ac_encode(
+            ac, pcms[idx].data(), sample_count, channels, encoded.data(), encoded.size());
         benchmark::DoNotOptimize(encoded_size);
         frame_index++;
     }
@@ -134,7 +134,8 @@ BENCHMARK_DEFINE_F(AudioBench, DecodeSequence)(benchmark::State &state)
     std::vector<std::uint8_t> encoded_tmp(2000);
     for (int i = 0; i < num_frames; ++i) {
         fill_audio_frame(sampling_rate, channels, i, sample_count, pcm);
-        int size = ac_encode(ac, pcm.data(), sample_count, encoded_tmp.data(), encoded_tmp.size());
+        int size = ac_encode(
+            ac, pcm.data(), sample_count, channels, encoded_tmp.data(), encoded_tmp.size());
 
         encoded_frames[i].resize(4 + size);
         std::uint32_t net_sr = net_htonl(sampling_rate);
@@ -174,8 +175,8 @@ BENCHMARK_DEFINE_F(AudioBench, FullSequence)(benchmark::State &state)
 
     for (auto _ : state) {
         int idx = frame_index % num_prefilled;
-        int size
-            = ac_encode(ac, pcms[idx].data(), sample_count, encoded_tmp.data(), encoded_tmp.size());
+        int size = ac_encode(
+            ac, pcms[idx].data(), sample_count, channels, encoded_tmp.data(), encoded_tmp.size());
         if (size <= 0) {
             return;
         }

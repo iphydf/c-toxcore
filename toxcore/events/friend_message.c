@@ -153,7 +153,7 @@ static bool tox_event_friend_message_unpack_into(Tox_Event_Friend_Message *_Nonn
 
 const Tox_Event_Friend_Message *tox_event_get_friend_message(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_FRIEND_MESSAGE ? event->data.friend_message : nullptr;
+    return event->type == TOX_EVENT_TYPE_FRIEND_MESSAGE ? event->data.friend_message : nullptr;
 }
 
 Tox_Event_Friend_Message *tox_event_friend_message_new(const Memory *mem)
@@ -185,7 +185,7 @@ static void tox_events_add_friend_message(Tox_Events_State *_Nonnull state, Tox_
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_FRIEND_MESSAGE;
+    event.type = TOX_EVENT_TYPE_FRIEND_MESSAGE;
     event.data.friend_message = friend_message;
 
     if (!tox_events_add(state->events, &event)) {

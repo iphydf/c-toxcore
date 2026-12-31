@@ -71,7 +71,7 @@ static void on_bob_friend_connection_status(const Tox_Event_Friend_Connection_St
 static void bob_script(ToxNode *self, void *ctx)
 {
     const BobState *state = (const BobState *)ctx;
-    tox_events_callback_friend_connection_status(tox_node_get_dispatch(self), on_bob_friend_connection_status);
+    tox_dispatch_callback_friend_connection_status(tox_node_get_dispatch(self), on_bob_friend_connection_status);
 
     tox_node_wait_for_self_connected(self);
     WAIT_UNTIL(state->alice_connected);
@@ -87,7 +87,7 @@ static void bob_script(ToxNode *self, void *ctx)
     tox_node_log(self, "Alice went offline as expected!");
     tox_scenario_barrier_wait(self);
     tox_node_wait_for_friend_connected(self, 0);
-    WAIT_FOR_EVENT(TOX_EVENT_FRIEND_MESSAGE);
+    WAIT_FOR_EVENT(TOX_EVENT_TYPE_FRIEND_MESSAGE);
 }
 
 int main(int argc, char *argv[])

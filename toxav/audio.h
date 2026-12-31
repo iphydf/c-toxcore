@@ -51,7 +51,13 @@ int ac_reconfigure_encoder(ACSession *_Nullable ac, uint32_t bit_rate, uint32_t 
 
 uint32_t ac_get_lp_frame_duration(const ACSession *_Nonnull ac);
 
-int ac_encode(ACSession *_Nonnull ac, const int16_t *_Nonnull pcm, size_t sample_count, uint8_t *_Nonnull dest, size_t dest_max);
+/** @brief Encode audio with the channels from the last `ac_reconfigure_encoder`.
+ *
+ * @return the number of bytes written to `dest`.
+ * @retval -1 or another negative number on failure, such as another number of channels.
+ */
+int ac_encode(ACSession *_Nonnull ac, const int16_t pcm[_Nonnull /*! sample_count * channels */], size_t sample_count, uint8_t channels,
+              uint8_t *_Nonnull dest, size_t dest_max);
 
 #ifdef __cplusplus
 } /* extern "C" */

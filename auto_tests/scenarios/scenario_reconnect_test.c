@@ -28,7 +28,7 @@ static void alice_script(ToxNode *self, void *ctx)
     tox_node_log(self, "Waiting for Bob to reconnect...");
     WAIT_UNTIL(tox_node_is_friend_connected(self, 0));
     AliceState *state = (AliceState *)ctx;
-    tox_events_callback_friend_read_receipt(tox_node_get_dispatch(self), on_receipt);
+    tox_dispatch_callback_friend_read_receipt(tox_node_get_dispatch(self), on_receipt);
     const uint8_t message[] = "Welcome back";
     Tox_Err_Friend_Send_Message error;
     state->message_id = tox_friend_send_message(tox_node_get_tox(self), 0, TOX_MESSAGE_TYPE_NORMAL,
@@ -55,7 +55,7 @@ static void bob_script(ToxNode *self, void *ctx)
     tox_node_set_offline(self, false);
 
     // Bob hasn't iterated while offline. His old connection may still look live.
-    WAIT_FOR_EVENT(TOX_EVENT_FRIEND_MESSAGE);
+    WAIT_FOR_EVENT(TOX_EVENT_TYPE_FRIEND_MESSAGE);
     ck_assert(tox_node_is_friend_connected(self, 0));
 }
 

@@ -4601,7 +4601,17 @@ TEST(GroupRestoreValidation, RejectsFounderKeyMismatchAndDropsUnauthorizedTopic)
     ASSERT_NE(g, UINT32_MAX);
     ASSERT_TRUE(tox_group_set_topic_lock(alice.get(), g, TOX_GROUP_TOPIC_LOCK_ENABLED, nullptr));
 
+    // Verify empty password and empty topic getters work safely with size == 0.
     Tox_Err_Group_Get_State get_err;
+    std::unique_ptr<Tox_Group_State, decltype(&tox_group_state_free)> empty_state(
+        tox_group_get_state(alice.get(), g, &get_err), tox_group_state_free);
+    ASSERT_EQ(get_err, TOX_ERR_GROUP_GET_STATE_OK);
+    ASSERT_NE(empty_state, nullptr);
+    EXPECT_EQ(tox_group_state_get_password_size(empty_state.get()), 0u);
+    EXPECT_EQ(tox_group_state_get_topic_size(empty_state.get()), 0u);
+    EXPECT_TRUE(tox_group_state_get_password(empty_state.get(), nullptr, 0, nullptr));
+    EXPECT_TRUE(tox_group_state_get_topic(empty_state.get(), nullptr, 0, nullptr));
+
     const uint8_t topic[] = "legit";
     ASSERT_TRUE(tox_group_set_topic(alice.get(), g, topic, sizeof(topic) - 1, nullptr));
 
@@ -4646,7 +4656,8 @@ TEST(GroupRestoreValidation, RejectsFounderKeyMismatchAndDropsUnauthorizedTopic)
     // Tamper serialized state: replace topic with one signed by an unauthorized key (topic_lock ON)
     // and also test a topic with trailing bytes; only the second must fail tox_group_state_load.
     std::vector<uint8_t> raw_state(tox_group_state_bytes_size(state.get()));
-    ASSERT_TRUE(tox_group_state_get_bytes(state.get(), raw_state.data()));
+    ASSERT_TRUE(
+        tox_group_state_get_bytes(state.get(), raw_state.data(), raw_state.size(), nullptr));
     ASSERT_FALSE(raw_state.empty());
     ASSERT_EQ(raw_state[0], 0x95);  // fixarray(5)
 
@@ -4809,7 +4820,8 @@ TEST(GroupRestoreValidation, FounderRestoringOlderStateSyncsNewerModList)
         tox_group_get_state(alice.get(), ag, &get_err), tox_group_state_free);
     ASSERT_EQ(get_err, TOX_ERR_GROUP_GET_STATE_OK);
     std::vector<uint8_t> old_state_bytes(tox_group_state_bytes_size(old_state.get()));
-    ASSERT_TRUE(tox_group_state_get_bytes(old_state.get(), old_state_bytes.data()));
+    ASSERT_TRUE(tox_group_state_get_bytes(
+        old_state.get(), old_state_bytes.data(), old_state_bytes.size(), nullptr));
     old_state.reset();
 
     // Promote Bob to moderator and let Bob receive the updated state + mod list.

@@ -353,8 +353,13 @@ uint32_t ac_get_lp_frame_duration(const ACSession *ac)
     return ac->lp_frame_duration;
 }
 
-int ac_encode(ACSession *ac, const int16_t *pcm, size_t sample_count, uint8_t *dest, size_t dest_max)
+int ac_encode(ACSession *ac, const int16_t *pcm, size_t sample_count, uint8_t channels, uint8_t *dest, size_t dest_max)
 {
+    if (channels != ac->le_channel_count) {
+        LOGGER_WARNING(ac->log, "Encoder has %u channels, not %u", ac->le_channel_count, channels);
+        return -1;
+    }
+
     const int vrc = opus_encode(ac->encoder, pcm, (int)sample_count, dest, (int)dest_max);
 
     if (vrc < 0) {
@@ -577,7 +582,10 @@ FAILURE:
 
 static bool reconfigure_audio_encoder(ACSession *ac, uint32_t bit_rate, uint32_t sampling_rate, uint8_t channels)
 {
-    /* Values are checked in toxav.c */
+    if (sampling_rate > AUDIO_MAX_SAMPLE_RATE) {
+        return false;
+    }
+
     if (ac->le_sample_rate != sampling_rate || ac->le_channel_count != channels) {
         OpusEncoder *new_encoder = create_audio_encoder(ac->log, bit_rate, sampling_rate, channels);
 
@@ -587,6 +595,8 @@ static bool reconfigure_audio_encoder(ACSession *ac, uint32_t bit_rate, uint32_t
 
         opus_encoder_destroy(ac->encoder);
         ac->encoder = new_encoder;
+        ac->le_sample_rate = sampling_rate;
+        ac->le_channel_count = channels;
     } else if (ac->le_bit_rate == bit_rate) {
         return true; /* Nothing changed */
     }
@@ -599,8 +609,6 @@ static bool reconfigure_audio_encoder(ACSession *ac, uint32_t bit_rate, uint32_t
     }
 
     ac->le_bit_rate = bit_rate;
-    ac->le_sample_rate = sampling_rate;
-    ac->le_channel_count = channels;
 
     LOGGER_DEBUG(ac->log, "Reconfigured audio encoder br: %u sr: %u cc:%d", bit_rate, sampling_rate, channels);
     return true;

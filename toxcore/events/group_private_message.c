@@ -196,7 +196,7 @@ static bool tox_event_group_private_message_unpack_into(Tox_Event_Group_Private_
 
 const Tox_Event_Group_Private_Message *tox_event_get_group_private_message(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_GROUP_PRIVATE_MESSAGE ? event->data.group_private_message : nullptr;
+    return event->type == TOX_EVENT_TYPE_GROUP_PRIVATE_MESSAGE ? event->data.group_private_message : nullptr;
 }
 
 Tox_Event_Group_Private_Message *tox_event_group_private_message_new(const Memory *mem)
@@ -228,7 +228,7 @@ static void tox_events_add_group_private_message(Tox_Events_State *_Nonnull stat
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_GROUP_PRIVATE_MESSAGE;
+    event.type = TOX_EVENT_TYPE_GROUP_PRIVATE_MESSAGE;
     event.data.group_private_message = group_private_message;
 
     if (!tox_events_add(state->events, &event)) {

@@ -46,6 +46,12 @@ extern "C" {
 #define MAX_STATUSMESSAGE_LENGTH 1007
 /* Used for TCP relays in Messenger struct (may need to be `% 2 == 0`)*/
 #define NUM_SAVED_TCP_RELAYS 8
+
+/** We remember this many bootstrap nodes and relays from the client. */
+#define MAX_BOOTSTRAP_NODES 64
+
+/** We ask bootstrap nodes again after this many seconds if we only know local nodes. */
+#define BOOTSTRAP_INTERVAL 10
 /* This cannot be bigger than 256 */
 #define MAX_CONCURRENT_FILE_PIPES 256
 
@@ -65,8 +71,10 @@ typedef struct Messenger Messenger;
 // Returns the size of the data
 typedef uint32_t m_state_size_cb(const Messenger *_Nonnull m);
 
-// Returns the new pointer to data
-typedef uint8_t *m_state_save_cb(const Messenger *_Nonnull m, uint8_t *_Nonnull data);
+// Writes the plugin's section, header included, at the start of data, which
+// has length bytes of room. Returns how many bytes it wrote: 0 where it wrote
+// none.
+typedef uint32_t m_state_save_cb(const Messenger *_Nonnull m, uint8_t *_Nonnull data, uint32_t length);
 
 // Returns if there were any erros during loading
 typedef State_Load_Status m_state_load_cb(Messenger *_Nonnull m, const uint8_t *_Nonnull data, uint32_t length);
@@ -302,6 +310,11 @@ struct Messenger {
     uint16_t num_loaded_relays;
     Node_format loaded_relays[NUM_SAVED_TCP_RELAYS]; // Relays loaded from config
 
+    uint16_t num_bootstrap_nodes;
+    Node_format bootstrap_nodes[MAX_BOOTSTRAP_NODES]; // The last nodes and relays from the client
+    uint16_t next_bootstrap_node; // Modulo the maximum, this is the index for the next one
+    uint64_t last_bootstrap;
+
     m_friend_request_cb *_Nullable friend_request;
     m_friend_message_cb *_Nullable friend_message;
     m_friend_name_cb *_Nullable friend_namechange;
@@ -474,24 +487,20 @@ int setfriendname(Messenger *_Nonnull m, int32_t friendnumber, const uint8_t *_N
 int setname(Messenger *_Nonnull m, const uint8_t *_Nullable name, uint16_t length);
 
 /**
- * @brief Get your nickname.
+ * @brief Copy your nickname into name, which has name_size bytes of room.
  *
- * m - The messenger context to use.
- * name needs to be a valid memory location with a size of at least MAX_NAME_LENGTH bytes.
- *
- * @return length of the name.
- * @retval 0 on error.
+ * @return the length of the name.
+ * @retval -1 if it doesn't fit.
  */
-uint16_t getself_name(const Messenger *_Nonnull m, uint8_t *_Nonnull name);
+int getself_name(const Messenger *_Nonnull m, uint8_t name[_Nullable], uint32_t name_size);
 
-/** @brief Get name of friendnumber and put it in name.
+/** @brief Copy the name of friendnumber into name, which has name_size bytes of room.
  *
- * name needs to be a valid memory location with a size of at least MAX_NAME_LENGTH (128) bytes.
- *
- * @return length of name if success.
- * @retval -1 if failure.
+ * @return the length of the name.
+ * @retval -1 if there is no such friend.
+ * @retval -2 if it doesn't fit.
  */
-int getname(const Messenger *_Nonnull m, int32_t friendnumber, uint8_t *_Nonnull name);
+int getname(const Messenger *_Nonnull m, int32_t friendnumber, uint8_t name[_Nullable], uint32_t name_size);
 
 /** @return the length of name, including null on success.
  * @retval -1 on failure.
@@ -517,16 +526,20 @@ int m_set_userstatus(Messenger *_Nonnull m, uint8_t status);
 int m_get_statusmessage_size(const Messenger *_Nonnull m, int32_t friendnumber);
 int m_get_self_statusmessage_size(const Messenger *_Nonnull m);
 
-/** @brief Copy friendnumber's status message into buf, truncating if size is over maxlen.
+/** @brief Copy friendnumber's status message into buf, which has buf_size bytes of room.
  *
- * Get the size you need to allocate from m_get_statusmessage_size.
- * The self variant will copy our own status message.
- *
- * @return the length of the copied data on success
- * @retval -1 on failure.
+ * @return the length of the status message.
+ * @retval -1 if there is no such friend.
+ * @retval -2 if it doesn't fit.
  */
-int m_copy_statusmessage(const Messenger *_Nonnull m, int32_t friendnumber, uint8_t *_Nonnull buf, uint32_t maxlen);
-int m_copy_self_statusmessage(const Messenger *_Nonnull m, uint8_t *_Nonnull buf);
+int m_copy_statusmessage(const Messenger *_Nonnull m, int32_t friendnumber, uint8_t buf[_Nullable], uint32_t buf_size);
+
+/** @brief Copy your status message into buf, which has buf_size bytes of room.
+ *
+ * @return the length of the status message.
+ * @retval -1 if it doesn't fit.
+ */
+int m_copy_self_statusmessage(const Messenger *_Nonnull m, uint8_t buf[_Nullable], uint32_t buf_size);
 
 /** @brief return one of Userstatus values.
  *
@@ -781,6 +794,19 @@ Messenger *_Nullable new_messenger(
  * Free all datastructures.
  */
 void kill_messenger(Messenger *_Nullable m);
+/** @brief Ask a node for other nodes, and remember it.
+ *
+ * Nodes that don't answer are asked again as long as we only know nodes in our own network.
+ *
+ * @param public_key The DHT public key of the node.
+ *
+ * @return true if the request was sent.
+ */
+bool m_bootstrap(Messenger *_Nonnull m, const IP_Port *_Nonnull ip_port, const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE]);
+
+/** @brief Connect to a TCP relay, and remember it like a node in `m_bootstrap`. */
+void m_add_tcp_relay(Messenger *_Nonnull m, const IP_Port *_Nonnull ip_port, const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE]);
+
 /** @brief The main loop that needs to be run at least 20 times per second. */
 void do_messenger(Messenger *_Nonnull m, void *_Nullable userdata);
 /**
@@ -803,8 +829,11 @@ bool m_register_state_plugin(Messenger *_Nonnull m, State_Type type, m_state_siz
 /** return size of the messenger data (for saving). */
 uint32_t messenger_size(const Messenger *_Nonnull m);
 
-/** Save the messenger in data (must be allocated memory of size at least `Messenger_size()`) */
-uint8_t *_Nonnull messenger_save(const Messenger *_Nonnull m, uint8_t *_Nonnull data);
+/** @brief Save the messenger in data, which has length bytes of room (`messenger_size()` is enough).
+ *
+ * @return how many bytes it wrote: at most length.
+ */
+uint32_t messenger_save(const Messenger *_Nonnull m, uint8_t data[_Nonnull], uint32_t length);
 
 /** @brief Load a state section.
  *

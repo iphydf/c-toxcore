@@ -106,7 +106,7 @@ static bool tox_event_group_privacy_state_unpack_into(Tox_Event_Group_Privacy_St
 
 const Tox_Event_Group_Privacy_State *tox_event_get_group_privacy_state(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_GROUP_PRIVACY_STATE ? event->data.group_privacy_state : nullptr;
+    return event->type == TOX_EVENT_TYPE_GROUP_PRIVACY_STATE ? event->data.group_privacy_state : nullptr;
 }
 
 Tox_Event_Group_Privacy_State *tox_event_group_privacy_state_new(const Memory *mem)
@@ -138,7 +138,7 @@ static void tox_events_add_group_privacy_state(Tox_Events_State *_Nonnull state,
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_GROUP_PRIVACY_STATE;
+    event.type = TOX_EVENT_TYPE_GROUP_PRIVACY_STATE;
     event.data.group_privacy_state = group_privacy_state;
 
     if (!tox_events_add(state->events, &event)) {

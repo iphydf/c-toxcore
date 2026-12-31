@@ -718,18 +718,15 @@ int setname(Messenger *m, const uint8_t *name, uint16_t length)
 }
 
 /**
- * @brief Get your nickname.
+ * @brief Copy your nickname into name, which has name_size bytes of room.
  *
- * m - The messenger context to use.
- * name needs to be a valid memory location with a size of at least MAX_NAME_LENGTH bytes.
- *
- * @return length of the name.
- * @retval 0 on error.
+ * @return the length of the name.
+ * @retval -1 if it doesn't fit.
  */
-uint16_t getself_name(const Messenger *m, uint8_t *name)
+int getself_name(const Messenger *m, uint8_t *name, uint32_t name_size)
 {
-    if (name == nullptr) {
-        return 0;
+    if (name == nullptr || name_size < m->name_length) {
+        return m->name_length == 0 ? 0 : -1;
     }
 
     memcpy(name, m->name, m->name_length);
@@ -737,21 +734,26 @@ uint16_t getself_name(const Messenger *m, uint8_t *name)
     return m->name_length;
 }
 
-/** @brief Get name of friendnumber and put it in name.
+/** @brief Copy the name of friendnumber into name, which has name_size bytes of room.
  *
- * name needs to be a valid memory location with a size of at least MAX_NAME_LENGTH (128) bytes.
- *
- * @return length of name if success.
- * @retval -1 if failure.
+ * @return the length of the name.
+ * @retval -1 if there is no such friend.
+ * @retval -2 if it doesn't fit.
  */
-int getname(const Messenger *m, int32_t friendnumber, uint8_t *name)
+int getname(const Messenger *m, int32_t friendnumber, uint8_t *name, uint32_t name_size)
 {
     if (!m_friend_exists(m, friendnumber)) {
         return -1;
     }
 
-    memcpy(name, m->friends[friendnumber].name, m->friends[friendnumber].name_length);
-    return m->friends[friendnumber].name_length;
+    const Friend *const f = &m->friends[friendnumber];
+
+    if (name == nullptr || name_size < f->name_length) {
+        return f->name_length == 0 ? 0 : -2;
+    }
+
+    memcpy(name, f->name, f->name_length);
+    return f->name_length;
 }
 
 int m_get_name_size(const Messenger *m, int32_t friendnumber)
@@ -855,27 +857,26 @@ int m_get_statusmessage_size(const Messenger *m, int32_t friendnumber)
     return m->friends[friendnumber].statusmessage_length;
 }
 
-/** @brief Copy friendnumber's status message into buf, truncating if size is over maxlen.
+/** @brief Copy friendnumber's status message into buf, which has buf_size bytes of room.
  *
- * Get the size you need to allocate from m_get_statusmessage_size.
- * The self variant will copy our own status message.
- *
- * @return the length of the copied data on success
- * @retval -1 on failure.
+ * @return the length of the status message.
+ * @retval -1 if there is no such friend.
+ * @retval -2 if it doesn't fit.
  */
-int m_copy_statusmessage(const Messenger *m, int32_t friendnumber, uint8_t *buf, uint32_t maxlen)
+int m_copy_statusmessage(const Messenger *m, int32_t friendnumber, uint8_t *buf, uint32_t buf_size)
 {
     if (!m_friend_exists(m, friendnumber)) {
         return -1;
     }
 
-    // TODO(iphydf): This should be uint16_t and min_u16. If maxlen exceeds
-    // uint16_t's range, it won't affect the result.
-    const uint32_t msglen = min_u32(maxlen, m->friends[friendnumber].statusmessage_length);
+    const Friend *const f = &m->friends[friendnumber];
 
-    memcpy(buf, m->friends[friendnumber].statusmessage, msglen);
-    memzero(buf + msglen, maxlen - msglen);
-    return msglen;
+    if (buf == nullptr || buf_size < f->statusmessage_length) {
+        return f->statusmessage_length == 0 ? 0 : -2;
+    }
+
+    memcpy(buf, f->statusmessage, f->statusmessage_length);
+    return f->statusmessage_length;
 }
 
 /** @return the size of friendnumber's user status.
@@ -886,8 +887,12 @@ int m_get_self_statusmessage_size(const Messenger *m)
     return m->statusmessage_length;
 }
 
-int m_copy_self_statusmessage(const Messenger *m, uint8_t *buf)
+int m_copy_self_statusmessage(const Messenger *m, uint8_t *buf, uint32_t buf_size)
 {
+    if (buf == nullptr || buf_size < m->statusmessage_length) {
+        return m->statusmessage_length == 0 ? 0 : -1;
+    }
+
     memcpy(buf, m->statusmessage, m->statusmessage_length);
     return m->statusmessage_length;
 }
@@ -2611,6 +2616,71 @@ static void do_gc_onion_friends(const Messenger *_Nonnull m)
     }
 }
 
+static void remember_bootstrap_node(Messenger *_Nonnull m, const IP_Port *_Nonnull ip_port,
+                                    const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE], Transport transport)
+{
+    // Wait a while after the last call of the client.
+    m->last_bootstrap = mono_time_get(m->mono_time);
+
+    for (uint16_t i = 0; i < m->num_bootstrap_nodes; ++i) {
+        const Node_format *node = &m->bootstrap_nodes[i];
+
+        if (node->transport == transport && ipport_equal(&node->ip_port, ip_port) && pk_equal(node->public_key, public_key)) {
+            return;
+        }
+    }
+
+    Node_format *node = &m->bootstrap_nodes[m->next_bootstrap_node % MAX_BOOTSTRAP_NODES];
+    node->ip_port = *ip_port;
+    node->transport = transport;
+    memcpy(node->public_key, public_key, CRYPTO_PUBLIC_KEY_SIZE);
+    ++m->next_bootstrap_node;
+
+    if (m->num_bootstrap_nodes < MAX_BOOTSTRAP_NODES) {
+        ++m->num_bootstrap_nodes;
+    }
+}
+
+bool m_bootstrap(Messenger *m, const IP_Port *ip_port, const uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE])
+{
+    remember_bootstrap_node(m, ip_port, public_key, TRANSPORT_UDP);
+    return dht_bootstrap(m->dht, ip_port, public_key);
+}
+
+void m_add_tcp_relay(Messenger *m, const IP_Port *ip_port, const uint8_t public_key[CRYPTO_PUBLIC_KEY_SIZE])
+{
+    remember_bootstrap_node(m, ip_port, public_key, TRANSPORT_TCP);
+    add_tcp_relay(m->net_crypto, ip_port, public_key);
+}
+
+/** @brief Bootstrap again if we only know nodes in our own network.
+ *
+ * Another client on the same device answers even without a network. Then we're connected, so our client has no reason to
+ * bootstrap when the network comes back.
+ */
+static void do_bootstrap(Messenger *_Nonnull m)
+{
+    if (!mono_time_is_timeout(m->mono_time, m->last_bootstrap, BOOTSTRAP_INTERVAL)) {
+        return;
+    }
+
+    m->last_bootstrap = mono_time_get(m->mono_time);
+
+    if (dht_non_lan_connected(m->dht) || tcp_has_non_lan_connected_relay(nc_get_tcp_c(m->net_crypto))) {
+        return;
+    }
+
+    for (uint16_t i = 0; i < m->num_bootstrap_nodes; ++i) {
+        const Node_format *node = &m->bootstrap_nodes[i];
+
+        if (node->transport == TRANSPORT_UDP) {
+            dht_bootstrap(m->dht, &node->ip_port, node->public_key);
+        } else {
+            add_tcp_relay(m->net_crypto, &node->ip_port, node->public_key);
+        }
+    }
+}
+
 /** @brief The main loop that needs to be run at least 20 times per second. */
 void do_messenger(Messenger *m, void *userdata)
 {
@@ -2633,6 +2703,8 @@ void do_messenger(Messenger *m, void *userdata)
             add_tcp_relay(m->net_crypto, &local_ip_port, tcp_server_public_key(m->tcp_server));
         }
     }
+
+    do_bootstrap(m);
 
     if (!m->options.udp_disabled) {
         networking_poll(m->net, userdata);
@@ -2934,36 +3006,39 @@ bool m_register_state_plugin(Messenger *m, State_Type type, m_state_size_cb *siz
     return true;
 }
 
-static uint32_t m_plugin_size(const Messenger *_Nonnull m, State_Type type)
-{
-    for (uint8_t i = 0; i < m->options.state_plugins_count; ++i) {
-        const Messenger_State_Plugin plugin = m->options.state_plugins[i];
-
-        if (plugin.type == type) {
-            return plugin.size(m);
-        }
-    }
-
-    LOGGER_ERROR(m->log, "Unknown type encountered: %u", type);
-
-    return UINT32_MAX;
-}
-
 /** return size of the messenger data (for saving). */
 uint32_t messenger_size(const Messenger *m)
 {
     return m_state_plugins_size(m);
 }
 
-/** Save the messenger in data (must be allocated memory of size at least `Messenger_size()`) */
-uint8_t *messenger_save(const Messenger *m, uint8_t *data)
+/** @brief Save the messenger in data, which has length bytes of room (`messenger_size()` is enough).
+ *
+ * @return how many bytes it wrote: at most length.
+ */
+uint32_t messenger_save(const Messenger *m, uint8_t data[], uint32_t length)
 {
+    uint32_t written = 0;
+
     for (uint8_t i = 0; i < m->options.state_plugins_count; ++i) {
         const Messenger_State_Plugin plugin = m->options.state_plugins[i];
-        data = plugin.save(m, data);
+        const uint32_t section = plugin.save(m, data + written, length - written);
+
+        if (section > length - written) {
+            LOGGER_ERROR(m->log, "state plugin %u wrote past the end of its buffer", plugin.type);
+            break;
+        }
+
+        written += section;
     }
 
-    return data;
+    return written;
+}
+
+/** Whether a section of len bytes and its header fit in length bytes. */
+static bool section_fits(uint32_t length, uint32_t len)
+{
+    return length >= STATE_SECTION_HEADER_SIZE && length - STATE_SECTION_HEADER_SIZE >= len;
 }
 
 // nospam state plugin
@@ -2974,7 +3049,7 @@ static uint32_t nospam_keys_size(const Messenger *_Nonnull m)
 
 static State_Load_Status load_nospam_keys(Messenger *_Nonnull m, const uint8_t *_Nonnull data, uint32_t length)
 {
-    if (length != m_plugin_size(m, STATE_TYPE_NOSPAMKEYS)) {
+    if (length != nospam_keys_size(m)) {
         return STATE_LOAD_STATUS_ERROR;
     }
 
@@ -2991,16 +3066,20 @@ static State_Load_Status load_nospam_keys(Messenger *_Nonnull m, const uint8_t *
     return STATE_LOAD_STATUS_CONTINUE;
 }
 
-static uint8_t *_Nonnull save_nospam_keys(const Messenger *_Nonnull m, uint8_t *_Nonnull data)
+static uint32_t save_nospam_keys(const Messenger *_Nonnull m, uint8_t *_Nonnull data, uint32_t length)
 {
-    const uint32_t len = m_plugin_size(m, STATE_TYPE_NOSPAMKEYS);
+    const uint32_t len = nospam_keys_size(m);
+
+    if (!section_fits(length, len)) {
+        return 0;
+    }
+
     static_assert(sizeof(get_nospam(m->fr)) == sizeof(uint32_t), "nospam doesn't fit in a 32 bit int");
-    data = state_write_section_header(data, STATE_COOKIE_TYPE, len, STATE_TYPE_NOSPAMKEYS);
+    uint8_t *const section = state_write_section_header(data, STATE_COOKIE_TYPE, len, STATE_TYPE_NOSPAMKEYS);
     const uint32_t nospam = get_nospam(m->fr);
-    host_to_lendian_bytes32(data, nospam);
-    save_keys(m->net_crypto, data + sizeof(uint32_t));
-    data += len;
-    return data;
+    host_to_lendian_bytes32(section, nospam);
+    save_keys(m->net_crypto, section + sizeof(uint32_t));
+    return STATE_SECTION_HEADER_SIZE + len;
 }
 
 // DHT state plugin
@@ -3009,17 +3088,19 @@ static uint32_t m_dht_size(const Messenger *_Nonnull m)
     return dht_size(m->dht);
 }
 
-static uint8_t *_Nonnull save_dht(const Messenger *_Nonnull m, uint8_t *_Nonnull data)
+static uint32_t save_dht(const Messenger *_Nonnull m, uint8_t *_Nonnull data, uint32_t length)
 {
-    const uint32_t len = m_plugin_size(m, STATE_TYPE_DHT);
-    data = state_write_section_header(data, STATE_COOKIE_TYPE, len, STATE_TYPE_DHT);
+    const uint32_t len = m_dht_size(m);
 
-    if (!dht_save(m->dht, data, len)) {
+    if (!section_fits(length, len)) {
+        return 0;
+    }
+
+    if (!dht_save(m->dht, state_write_section_header(data, STATE_COOKIE_TYPE, len, STATE_TYPE_DHT), len)) {
         LOGGER_ERROR(m->log, "could not save the DHT nodes");
     }
 
-    data += len;
-    return data;
+    return STATE_SECTION_HEADER_SIZE + len;
 }
 
 static State_Load_Status m_dht_load(Messenger *_Nonnull m, const uint8_t *_Nonnull data, uint32_t length)
@@ -3034,15 +3115,26 @@ static uint32_t saved_friendslist_size(const Messenger *_Nonnull m)
     return count_friendlist(m) * friend_size();
 }
 
-static uint8_t *_Nonnull friends_list_save(const Messenger *_Nonnull m, uint8_t *_Nonnull data)
+static uint32_t friends_list_save(const Messenger *_Nonnull m, uint8_t *_Nonnull data, uint32_t length)
 {
-    const uint32_t len = m_plugin_size(m, STATE_TYPE_FRIENDS);
+    const uint32_t count = count_friendlist(m);
+
+    if (count > UINT32_MAX / friend_size()) {
+        return 0;
+    }
+
+    const uint32_t len = count * friend_size();
+
+    if (!section_fits(length, len)) {
+        return 0;
+    }
+
     data = state_write_section_header(data, STATE_COOKIE_TYPE, len, STATE_TYPE_FRIENDS);
 
     uint32_t num = 0;
     uint8_t *cur_data = data;
 
-    for (uint32_t i = 0; i < m->num_friends; ++i) {
+    for (uint32_t i = 0; i < m->num_friends && num < count; ++i) {
         if (m->friends[i].status > 0) {
             struct Saved_Friend temp = { 0 };
             temp.status = m->friends[i].status;
@@ -3076,9 +3168,8 @@ static uint8_t *_Nonnull friends_list_save(const Messenger *_Nonnull m, uint8_t 
     }
 
     assert(cur_data >= data && (size_t)(cur_data - data) == (size_t)num * friend_size());
-    data += len;
 
-    return data;
+    return STATE_SECTION_HEADER_SIZE + len;
 }
 
 static State_Load_Status friends_list_load(Messenger *_Nonnull m, const uint8_t *_Nonnull data, uint32_t length)
@@ -3153,34 +3244,32 @@ static uint32_t saved_groups_size(const Messenger *_Nonnull m)
     return bin_pack_obj_size(pack_groupchats_handler, session, m->log);
 }
 
-static uint8_t *_Nonnull groups_save(const Messenger *_Nonnull m, uint8_t *_Nonnull data)
+static uint32_t groups_save(const Messenger *_Nonnull m, uint8_t *_Nonnull data, uint32_t length)
 {
     const GC_Session *c = m->group_handler;
 
     const uint32_t num_groups = gc_count_groups(c);
 
     if (num_groups == 0) {
-        return data;
+        return 0;
     }
 
-    const uint32_t len = m_plugin_size(m, STATE_TYPE_GROUPS);
+    const uint32_t len = saved_groups_size(m);
 
-    if (len == 0) {
-        return data;
+    if (len == 0 || !section_fits(length, len)) {
+        return 0;
     }
 
-    data = state_write_section_header(data, STATE_COOKIE_TYPE, len, STATE_TYPE_GROUPS);
+    uint8_t *const section = state_write_section_header(data, STATE_COOKIE_TYPE, len, STATE_TYPE_GROUPS);
 
-    if (!bin_pack_obj(pack_groupchats_handler, c, m->log, data, len)) {
+    if (!bin_pack_obj(pack_groupchats_handler, c, m->log, section, len)) {
         LOGGER_FATAL(m->log, "failed to pack group chats into buffer of length %u", len);
-        return data;
+        return STATE_SECTION_HEADER_SIZE;
     }
-
-    data += len;
 
     LOGGER_DEBUG(m->log, "Saved %u groups (length %u)", num_groups, len);
 
-    return data;
+    return STATE_SECTION_HEADER_SIZE + len;
 }
 
 static bool handle_groups_load(void *_Nonnull obj, Bin_Unpack *_Nonnull bu)
@@ -3226,13 +3315,16 @@ static uint32_t name_size(const Messenger *_Nonnull m)
     return m->name_length;
 }
 
-static uint8_t *_Nonnull save_name(const Messenger *_Nonnull m, uint8_t *_Nonnull data)
+static uint32_t save_name(const Messenger *_Nonnull m, uint8_t *_Nonnull data, uint32_t length)
 {
-    const uint32_t len = m_plugin_size(m, STATE_TYPE_NAME);
-    data = state_write_section_header(data, STATE_COOKIE_TYPE, len, STATE_TYPE_NAME);
-    memcpy(data, m->name, len);
-    data += len;
-    return data;
+    const uint32_t len = m->name_length;
+
+    if (!section_fits(length, len)) {
+        return 0;
+    }
+
+    memcpy(state_write_section_header(data, STATE_COOKIE_TYPE, len, STATE_TYPE_NAME), m->name, len);
+    return STATE_SECTION_HEADER_SIZE + len;
 }
 
 static State_Load_Status load_name(Messenger *_Nonnull m, const uint8_t *_Nonnull data, uint32_t length)
@@ -3250,13 +3342,16 @@ static uint32_t status_message_size(const Messenger *_Nonnull m)
     return m->statusmessage_length;
 }
 
-static uint8_t *_Nonnull save_status_message(const Messenger *_Nonnull m, uint8_t *_Nonnull data)
+static uint32_t save_status_message(const Messenger *_Nonnull m, uint8_t *_Nonnull data, uint32_t length)
 {
-    const uint32_t len = m_plugin_size(m, STATE_TYPE_STATUSMESSAGE);
-    data = state_write_section_header(data, STATE_COOKIE_TYPE, len, STATE_TYPE_STATUSMESSAGE);
-    memcpy(data, m->statusmessage, len);
-    data += len;
-    return data;
+    const uint32_t len = m->statusmessage_length;
+
+    if (!section_fits(length, len)) {
+        return 0;
+    }
+
+    memcpy(state_write_section_header(data, STATE_COOKIE_TYPE, len, STATE_TYPE_STATUSMESSAGE), m->statusmessage, len);
+    return STATE_SECTION_HEADER_SIZE + len;
 }
 
 static State_Load_Status load_status_message(Messenger *_Nonnull m, const uint8_t *_Nonnull data, uint32_t length)
@@ -3274,13 +3369,17 @@ static uint32_t status_size(const Messenger *_Nonnull m)
     return 1;
 }
 
-static uint8_t *_Nonnull save_status(const Messenger *_Nonnull m, uint8_t *_Nonnull data)
+static uint32_t save_status(const Messenger *_Nonnull m, uint8_t *_Nonnull data, uint32_t length)
 {
-    const uint32_t len = m_plugin_size(m, STATE_TYPE_STATUS);
-    data = state_write_section_header(data, STATE_COOKIE_TYPE, len, STATE_TYPE_STATUS);
-    *data = m->userstatus;
-    data += len;
-    return data;
+    const uint32_t len = status_size(m);
+
+    if (!section_fits(length, len)) {
+        return 0;
+    }
+
+    uint8_t *const section = state_write_section_header(data, STATE_COOKIE_TYPE, len, STATE_TYPE_STATUS);
+    *section = m->userstatus;
+    return STATE_SECTION_HEADER_SIZE + len;
 }
 
 static State_Load_Status load_status(Messenger *_Nonnull m, const uint8_t *_Nonnull data, uint32_t length)
@@ -3298,11 +3397,14 @@ static uint32_t tcp_relay_size(const Messenger *_Nonnull m)
     return NUM_SAVED_TCP_RELAYS * PACKED_NODE_SIZE_IP6;
 }
 
-static uint8_t *_Nonnull save_tcp_relays(const Messenger *_Nonnull m, uint8_t *_Nonnull data)
+static uint32_t save_tcp_relays(const Messenger *_Nonnull m, uint8_t *_Nonnull data, uint32_t length)
 {
+    if (!section_fits(length, tcp_relay_size(m))) {
+        return 0;
+    }
+
     Node_format relays[NUM_SAVED_TCP_RELAYS] = {{{0}}};
-    uint8_t *temp_data = data;
-    data = state_write_section_header(temp_data, STATE_COOKIE_TYPE, 0, STATE_TYPE_TCP_RELAY);
+    uint8_t *const section = state_write_section_header(data, STATE_COOKIE_TYPE, 0, STATE_TYPE_TCP_RELAY);
 
     if (m->num_loaded_relays > 0) {
         memcpy(relays, m->loaded_relays, sizeof(Node_format) * m->num_loaded_relays);
@@ -3311,15 +3413,15 @@ static uint8_t *_Nonnull save_tcp_relays(const Messenger *_Nonnull m, uint8_t *_
     uint32_t num = m->num_loaded_relays;
     num += copy_connected_tcp_relays(m->net_crypto, relays + num, NUM_SAVED_TCP_RELAYS - num);
 
-    const int l = pack_nodes(m->log, data, tcp_relay_size(m), relays, num);
+    const int l = pack_nodes(m->log, section, tcp_relay_size(m), relays, num);
 
-    if (l > 0) {
-        const uint32_t len = l;
-        data = state_write_section_header(temp_data, STATE_COOKIE_TYPE, len, STATE_TYPE_TCP_RELAY);
-        data += len;
+    if (l <= 0) {
+        return STATE_SECTION_HEADER_SIZE;
     }
 
-    return data;
+    const uint32_t len = l;
+    state_write_section_header(data, STATE_COOKIE_TYPE, len, STATE_TYPE_TCP_RELAY);
+    return STATE_SECTION_HEADER_SIZE + len;
 }
 
 static State_Load_Status load_tcp_relays(Messenger *_Nonnull m, const uint8_t *_Nonnull data, uint32_t length)
@@ -3345,21 +3447,24 @@ static uint32_t path_node_size(const Messenger *_Nonnull m)
     return NUM_SAVED_PATH_NODES * PACKED_NODE_SIZE_IP6;
 }
 
-static uint8_t *_Nonnull save_path_nodes(const Messenger *_Nonnull m, uint8_t *_Nonnull data)
+static uint32_t save_path_nodes(const Messenger *_Nonnull m, uint8_t *_Nonnull data, uint32_t length)
 {
-    Node_format nodes[NUM_SAVED_PATH_NODES] = {{{0}}};
-    uint8_t *temp_data = data;
-    data = state_write_section_header(data, STATE_COOKIE_TYPE, 0, STATE_TYPE_PATH_NODE);
-    const unsigned int num = onion_backup_nodes(m->onion_c, nodes, NUM_SAVED_PATH_NODES);
-    const int l = pack_nodes(m->log, data, path_node_size(m), nodes, num);
-
-    if (l > 0) {
-        const uint32_t len = l;
-        data = state_write_section_header(temp_data, STATE_COOKIE_TYPE, len, STATE_TYPE_PATH_NODE);
-        data += len;
+    if (!section_fits(length, path_node_size(m))) {
+        return 0;
     }
 
-    return data;
+    Node_format nodes[NUM_SAVED_PATH_NODES] = {{{0}}};
+    uint8_t *const section = state_write_section_header(data, STATE_COOKIE_TYPE, 0, STATE_TYPE_PATH_NODE);
+    const unsigned int num = onion_backup_nodes(m->onion_c, nodes, NUM_SAVED_PATH_NODES);
+    const int l = pack_nodes(m->log, section, path_node_size(m), nodes, num);
+
+    if (l <= 0) {
+        return STATE_SECTION_HEADER_SIZE;
+    }
+
+    const uint32_t len = l;
+    state_write_section_header(data, STATE_COOKIE_TYPE, len, STATE_TYPE_PATH_NODE);
+    return STATE_SECTION_HEADER_SIZE + len;
 }
 
 static State_Load_Status load_path_nodes(Messenger *_Nonnull m, const uint8_t *_Nonnull data, uint32_t length)

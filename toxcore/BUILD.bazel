@@ -1631,7 +1631,6 @@ cc_library(
     name = "tox_options",
     srcs = ["tox_options.c"],
     hdrs = ["tox_options.h"],
-    copts = ["-UTOX_HIDE_DEPRECATED"],
     visibility = ["//c-toxcore:__subpackages__"],
     deps = [
         ":ccompat",
@@ -1748,7 +1747,7 @@ cc_test(
 
 cc_test(
     name = "tox_machine_test",
-    size = "small",
+    size = "medium",
     srcs = ["tox_machine_test.cc"],
     deps = [
         ":tox",

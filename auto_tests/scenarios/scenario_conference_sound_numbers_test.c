@@ -111,9 +111,9 @@ static void wait_ticks(ToxNode *self, uint32_t ticks)
 static void alice_script(ToxNode *self, void *ctx)
 {
     const State *state = (const State *)ctx;
-    tox_events_callback_conference_invite(tox_node_get_dispatch(self), on_conference_invite);
-    tox_events_callback_conference_peer_list_changed(tox_node_get_dispatch(self), on_peer_list_changed);
-    tox_events_callback_friend_lossless_packet(tox_node_get_dispatch(self), on_lossless_packet);
+    tox_dispatch_callback_conference_invite(tox_node_get_dispatch(self), on_conference_invite);
+    tox_dispatch_callback_conference_peer_list_changed(tox_node_get_dispatch(self), on_peer_list_changed);
+    tox_dispatch_callback_friend_lossless_packet(tox_node_get_dispatch(self), on_lossless_packet);
 
     const ToxNode *bob = tox_scenario_get_node(tox_node_get_scenario(self), 1);
     WAIT_UNTIL(tox_node_is_finished(bob));

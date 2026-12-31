@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "audio.h"
 #include "group_jitter_buffer.h"
 
 #include "../toxcore/Messenger.h"
@@ -24,9 +25,8 @@ typedef struct Group_AV {
     Group_Chats *_Nonnull g_c;
     OpusEncoder *_Nullable audio_encoder;
 
-    unsigned int audio_channels;
-    unsigned int audio_sample_rate;
-    unsigned int audio_bitrate;
+    uint8_t audio_channels;
+    uint32_t audio_sample_rate;
 
     uint16_t audio_sequnum;
 
@@ -39,7 +39,7 @@ typedef struct Group_Peer_AV {
     Group_JitterBuffer *_Nonnull buffer;
 
     OpusDecoder *_Nullable audio_decoder;
-    int decoder_channels;
+    uint8_t decoder_channels;
     unsigned int last_packet_samples;
 } Group_Peer_AV;
 
@@ -52,42 +52,35 @@ static void kill_group_av(Group_AV *_Nonnull group_av)
     free(group_av);
 }
 
-static int recreate_encoder(Group_AV *_Nonnull group_av)
+static OpusEncoder *_Nullable new_encoder(const Logger *_Nonnull log, uint8_t channels, uint32_t sample_rate)
 {
-    if (group_av->audio_encoder != nullptr) {
-        opus_encoder_destroy(group_av->audio_encoder);
-        group_av->audio_encoder = nullptr;
-    }
-
     int rc = OPUS_OK;
-    group_av->audio_encoder = opus_encoder_create(group_av->audio_sample_rate, group_av->audio_channels,
-                              OPUS_APPLICATION_AUDIO, &rc);
+    OpusEncoder *encoder = opus_encoder_create(sample_rate, channels, OPUS_APPLICATION_AUDIO, &rc);
 
-    if (rc != OPUS_OK) {
-        LOGGER_ERROR(group_av->log, "Error while starting audio encoder: %s", opus_strerror(rc));
-        group_av->audio_encoder = nullptr;
-        return -1;
+    if (encoder == nullptr) {
+        LOGGER_ERROR(log, "Error while starting audio encoder: %s", opus_strerror(rc));
+        return nullptr;
     }
 
-    rc = opus_encoder_ctl(group_av->audio_encoder, OPUS_SET_BITRATE(group_av->audio_bitrate));
+    // TODO(mannol): add way of adjusting bitrate
+    const int32_t bitrate = channels == 1 ? 32000 : 64000;
+    rc = opus_encoder_ctl(encoder, OPUS_SET_BITRATE(bitrate));
 
     if (rc != OPUS_OK) {
-        LOGGER_ERROR(group_av->log, "Error while setting encoder ctl: %s", opus_strerror(rc));
-        opus_encoder_destroy(group_av->audio_encoder);
-        group_av->audio_encoder = nullptr;
-        return -1;
+        LOGGER_ERROR(log, "Error while setting encoder ctl: %s", opus_strerror(rc));
+        opus_encoder_destroy(encoder);
+        return nullptr;
     }
 
-    rc = opus_encoder_ctl(group_av->audio_encoder, OPUS_SET_COMPLEXITY(10));
+    rc = opus_encoder_ctl(encoder, OPUS_SET_COMPLEXITY(10));
 
     if (rc != OPUS_OK) {
-        LOGGER_ERROR(group_av->log, "Error while setting encoder ctl: %s", opus_strerror(rc));
-        opus_encoder_destroy(group_av->audio_encoder);
-        group_av->audio_encoder = nullptr;
-        return -1;
+        LOGGER_ERROR(log, "Error while setting encoder ctl: %s", opus_strerror(rc));
+        opus_encoder_destroy(encoder);
+        return nullptr;
     }
 
-    return 0;
+    return encoder;
 }
 
 static Group_AV *_Nullable new_group_av(const Logger *_Nonnull log, Tox *_Nonnull tox, Group_Chats *_Nonnull g_c, audio_data_cb *_Nullable audio_callback,
@@ -194,22 +187,22 @@ static int decode_audio_packet(Group_AV *_Nonnull group_av, Group_Peer_AV *_Nonn
             return -1;
         }
 
-        if (channels != peer_av->decoder_channels) {
-            if (peer_av->audio_decoder != nullptr) {
-                opus_decoder_destroy(peer_av->audio_decoder);
-                peer_av->audio_decoder = nullptr;
-            }
-
+        if (peer_av->audio_decoder == nullptr || channels != peer_av->decoder_channels) {
             int rc;
-            peer_av->audio_decoder = opus_decoder_create(sample_rate, channels, &rc);
+            OpusDecoder *decoder = opus_decoder_create(sample_rate, channels, &rc);
 
-            if (rc != OPUS_OK) {
+            if (decoder == nullptr) {
                 LOGGER_ERROR(group_av->log, "Error while starting audio decoder: %s", opus_strerror(rc));
                 group_audio_packet_free(pk);
                 return -1;
             }
 
-            peer_av->decoder_channels = channels;
+            if (peer_av->audio_decoder != nullptr) {
+                opus_decoder_destroy(peer_av->audio_decoder);
+            }
+
+            peer_av->audio_decoder = decoder;
+            peer_av->decoder_channels = (uint8_t)channels;
         }
 
         const int num_samples = opus_decoder_get_nb_samples(peer_av->audio_decoder, pk->data, pk->length);
@@ -263,7 +256,7 @@ static int decode_audio_packet(Group_AV *_Nonnull group_av, Group_Peer_AV *_Nonn
 
         if (group_av->audio_data != nullptr) {
             group_av->audio_data(group_av->tox, conference_number, peer_number, out_audio, (uint32_t)out_audio_samples,
-                                 (uint8_t)peer_av->decoder_channels, sample_rate, group_av->userdata);
+                                 peer_av->decoder_channels, sample_rate, group_av->userdata);
         }
 
         free(out_audio);
@@ -520,20 +513,25 @@ int group_send_audio(const Group_Chats *g_c, Tox_Conference_Number conference_nu
         return -1;
     }
 
+    if (samples > AUDIO_MAX_BUFFER_SIZE_PCM16) {
+        return -1;
+    }
+
     if (group_av->audio_encoder == nullptr || group_av->audio_channels != channels
             || group_av->audio_sample_rate != sample_rate) {
-        group_av->audio_channels = channels;
-        group_av->audio_sample_rate = sample_rate;
+        OpusEncoder *encoder = new_encoder(group_av->log, channels, sample_rate);
 
-        if (channels == 1) {
-            group_av->audio_bitrate = 32000; // TODO(mannol): add way of adjusting bitrate
-        } else {
-            group_av->audio_bitrate = 64000; // TODO(mannol): add way of adjusting bitrate
-        }
-
-        if (recreate_encoder(group_av) == -1) {
+        if (encoder == nullptr) {
             return -1;
         }
+
+        if (group_av->audio_encoder != nullptr) {
+            opus_encoder_destroy(group_av->audio_encoder);
+        }
+
+        group_av->audio_encoder = encoder;
+        group_av->audio_channels = channels;
+        group_av->audio_sample_rate = sample_rate;
     }
 
     uint8_t encoded[1024];

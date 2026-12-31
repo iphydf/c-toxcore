@@ -104,7 +104,7 @@ static bool tox_event_group_peer_limit_unpack_into(Tox_Event_Group_Peer_Limit *_
 
 const Tox_Event_Group_Peer_Limit *tox_event_get_group_peer_limit(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_GROUP_PEER_LIMIT ? event->data.group_peer_limit : nullptr;
+    return event->type == TOX_EVENT_TYPE_GROUP_PEER_LIMIT ? event->data.group_peer_limit : nullptr;
 }
 
 Tox_Event_Group_Peer_Limit *tox_event_group_peer_limit_new(const Memory *mem)
@@ -136,7 +136,7 @@ static void tox_events_add_group_peer_limit(Tox_Events_State *_Nonnull state, To
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_GROUP_PEER_LIMIT;
+    event.type = TOX_EVENT_TYPE_GROUP_PEER_LIMIT;
     event.data.group_peer_limit = group_peer_limit;
 
     if (!tox_events_add(state->events, &event)) {

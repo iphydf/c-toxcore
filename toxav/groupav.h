@@ -16,7 +16,7 @@
 // TODO(iphydf): Use this better typed one instead of the void-pointer one below.
 // typedef void audio_data_cb(Tox *tox, uint32_t conference_number, uint32_t peer_number, const int16_t *pcm,
 //                            uint32_t samples, uint8_t channels, uint32_t sample_rate, void *userdata);
-typedef void audio_data_cb(void *_Nullable tox, Tox_Conference_Number conference_number, Tox_Conference_Peer_Number peer_number, const int16_t pcm[_Nullable],
+typedef void audio_data_cb(void *_Nullable tox, Tox_Conference_Number conference_number, Tox_Conference_Peer_Number peer_number, const int16_t pcm[_Nullable /*! samples * channels */],
                            uint32_t samples, uint8_t channels, uint32_t sample_rate, void *_Nullable userdata);
 
 /** @brief Create and connect to a new toxav group.
@@ -39,7 +39,7 @@ int join_av_groupchat(const Logger *_Nonnull log, Tox *_Nonnull tox, Group_Chats
  * @retval 0 on success.
  * @retval -1 on failure.
  */
-int group_send_audio(const Group_Chats *_Nonnull g_c, Tox_Conference_Number conference_number, const int16_t pcm[_Nonnull], uint32_t samples,
+int group_send_audio(const Group_Chats *_Nonnull g_c, Tox_Conference_Number conference_number, const int16_t pcm[_Nonnull /*! samples * channels */], uint32_t samples,
                      uint8_t channels,
                      uint32_t sample_rate);
 

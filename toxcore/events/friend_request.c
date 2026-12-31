@@ -125,7 +125,7 @@ static bool tox_event_friend_request_unpack_into(Tox_Event_Friend_Request *_Nonn
 
 const Tox_Event_Friend_Request *tox_event_get_friend_request(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_FRIEND_REQUEST ? event->data.friend_request : nullptr;
+    return event->type == TOX_EVENT_TYPE_FRIEND_REQUEST ? event->data.friend_request : nullptr;
 }
 
 Tox_Event_Friend_Request *tox_event_friend_request_new(const Memory *mem)
@@ -157,7 +157,7 @@ static void tox_events_add_friend_request(Tox_Events_State *_Nonnull state, Tox_
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_FRIEND_REQUEST;
+    event.type = TOX_EVENT_TYPE_FRIEND_REQUEST;
     event.data.friend_request = friend_request;
 
     if (!tox_events_add(state->events, &event)) {

@@ -179,7 +179,7 @@ static bool tox_event_file_recv_chunk_unpack_into(Tox_Event_File_Recv_Chunk *_No
 
 const Tox_Event_File_Recv_Chunk *tox_event_get_file_recv_chunk(const Tox_Event *event)
 {
-    return event->type == TOX_EVENT_FILE_RECV_CHUNK ? event->data.file_recv_chunk : nullptr;
+    return event->type == TOX_EVENT_TYPE_FILE_RECV_CHUNK ? event->data.file_recv_chunk : nullptr;
 }
 
 Tox_Event_File_Recv_Chunk *tox_event_file_recv_chunk_new(const Memory *mem)
@@ -211,7 +211,7 @@ static void tox_events_add_file_recv_chunk(Tox_Events_State *_Nonnull state, Tox
     }
 
     Tox_Event event;
-    event.type = TOX_EVENT_FILE_RECV_CHUNK;
+    event.type = TOX_EVENT_TYPE_FILE_RECV_CHUNK;
     event.data.file_recv_chunk = file_recv_chunk;
 
     if (!tox_events_add(state->events, &event)) {

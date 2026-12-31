@@ -551,7 +551,7 @@ void generate_event_impl(const std::string& event_name, const std::vector<EventT
 )";
 
     f << "const Tox_Event_" << event_name << " *tox_event_get_" << event_name_l << "(const Tox_Event *event)\n{\n";
-    f << "    return event->type == TOX_EVENT_" << event_name_u << " ? event->data." << event_name_l << " : nullptr;\n}\n\n";
+    f << "    return event->type == TOX_EVENT_TYPE_" << event_name_u << " ? event->data." << event_name_l << " : nullptr;\n}\n\n";
 
     // new
     f << "Tox_Event_" << event_name << " *tox_event_" << event_name_l << "_new(const Memory *mem)\n{\n";
@@ -573,7 +573,7 @@ void generate_event_impl(const std::string& event_name, const std::vector<EventT
     f << "        tox_event_" << event_name_l << "_free(" << event_name_l << ", state->mem);\n";
     f << "        return;\n    }\n\n";
     f << "    Tox_Event event;\n";
-    f << "    event.type = TOX_EVENT_" << event_name_u << ";\n";
+    f << "    event.type = TOX_EVENT_TYPE_" << event_name_u << ";\n";
     f << "    event.data." << event_name_l << " = " << event_name_l << ";\n\n";
     f << "    if (!tox_events_add(state->events, &event)) {\n";
     f << "        tox_event_" << event_name_l << "_free(" << event_name_l << ", state->mem);\n";

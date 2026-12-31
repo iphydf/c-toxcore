@@ -48,7 +48,7 @@ static void exchange(ToxNode *self, const State *peer_state, uint8_t sequence)
 
 static void peer_script(ToxNode *self, void *ctx)
 {
-    tox_events_callback_friend_message(tox_node_get_dispatch(self), on_message);
+    tox_dispatch_callback_friend_message(tox_node_get_dispatch(self), on_message);
     // The relay is node 0, the peers are nodes 1 and 2.
     ToxNode *peer = tox_scenario_get_node(tox_node_get_scenario(self), 3 - tox_node_get_index(self));
     const State *peer_state = (const State *)tox_node_get_peer_ctx(peer);
