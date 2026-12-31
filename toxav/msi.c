@@ -58,8 +58,6 @@ static void msg_init(MSIMessage *_Nonnull dest, MSIRequest request);
 static void kill_call(const Logger *_Nonnull log, MSISession *_Nonnull session, MSICall *_Nonnull call);
 static void end_call(const Logger *_Nonnull log, MSISession *_Nonnull session, uint32_t friend_number, MSICallbackID cb);
 static int msg_parse_in(const Logger *_Nonnull log, MSIMessage *_Nonnull dest, const uint8_t *_Nonnull data, uint16_t length);
-static uint8_t *_Nonnull msg_parse_header_out(MSIHeaderID id, uint8_t *_Nonnull dest, const uint8_t *_Nonnull value, uint8_t value_len,
-        uint16_t *_Nonnull length);
 static int send_message(const Logger *_Nonnull log, MSISession *_Nonnull session, uint32_t friend_number, const MSIMessage *_Nonnull msg);
 static int send_capabilities(const Logger *_Nonnull log, MSISession *_Nonnull session, uint32_t friend_number, uint8_t capabilities);
 static int send_error(const Logger *_Nonnull log, MSISession *_Nonnull session, uint32_t friend_number, MSIError error);
@@ -302,73 +300,45 @@ static void msg_init(MSIMessage *dest, MSIRequest request)
     dest->request.value = request;
 }
 
-static bool check_size(const Logger *_Nonnull log, const uint8_t *_Nonnull bytes, int *_Nonnull constraint, uint8_t size)
+/** Size of a header. It has an id, the size of the value and the value itself. All values are 1 byte. */
+#define MSI_HEADER_SIZE 3
+
+/** Set the field of the message that the header is for. */
+static bool msg_set_field(const Logger *_Nonnull log, MSIMessage *_Nonnull dest, uint8_t id, uint8_t value)
 {
-    *constraint -= 2 + size;
-
-    if (*constraint < 1) {
-        LOGGER_ERROR(log, "Read over length!");
-        return false;
-    }
-
-    if (bytes[1] != size) {
-        LOGGER_ERROR(log, "Invalid data size!");
-        return false;
-    }
-
-    return true;
-}
-
-/** Assumes size == 1 */
-static bool check_enum_high(const Logger *_Nonnull log, const uint8_t *_Nonnull bytes, uint8_t enum_high)
-{
-    if (bytes[2] > enum_high) {
-        LOGGER_ERROR(log, "Failed enum high limit!");
-        return false;
-    }
-
-    return true;
-}
-
-static const uint8_t *_Nullable msg_parse_one(const Logger *_Nonnull log, MSIMessage *_Nonnull dest, const uint8_t *_Nonnull it, int *_Nonnull size_constraint)
-{
-    switch (*it) {
+    switch (id) {
         case ID_REQUEST: {
-            if (!check_size(log, it, size_constraint, 1) ||
-                    !check_enum_high(log, it, REQU_POP)) {
-                return nullptr;
+            if (value > REQU_POP) {
+                LOGGER_ERROR(log, "Invalid request: %u", value);
+                return false;
             }
 
-            dest->request.value = (MSIRequest)it[2];
+            dest->request.value = (MSIRequest)value;
             dest->request.exists = true;
-            return it + 3;
+            return true;
         }
 
         case ID_ERROR: {
-            if (!check_size(log, it, size_constraint, 1) ||
-                    !check_enum_high(log, it, MSI_E_UNDISCLOSED)) {
-                return nullptr;
+            if (value > MSI_E_UNDISCLOSED) {
+                LOGGER_ERROR(log, "Invalid error: %u", value);
+                return false;
             }
 
-            dest->error.value = (MSIError)it[2];
+            dest->error.value = (MSIError)value;
             dest->error.exists = true;
-            return it + 3;
+            return true;
         }
 
         case ID_CAPABILITIES: {
-            if (!check_size(log, it, size_constraint, 1)) {
-                return nullptr;
-            }
-
             /* Ignore bits that aren't capabilities. They would turn into other call states. */
-            dest->capabilities.value = it[2] & (MSI_CAP_S_AUDIO | MSI_CAP_S_VIDEO | MSI_CAP_R_AUDIO | MSI_CAP_R_VIDEO);
+            dest->capabilities.value = value & (MSI_CAP_S_AUDIO | MSI_CAP_S_VIDEO | MSI_CAP_R_AUDIO | MSI_CAP_R_VIDEO);
             dest->capabilities.exists = true;
-            return it + 3;
+            return true;
         }
 
         default: {
-            LOGGER_ERROR(log, "Invalid id byte: %d", *it);
-            return nullptr;
+            LOGGER_ERROR(log, "Invalid id byte: %u", id);
+            return false;
         }
     }
 }
@@ -385,15 +355,25 @@ static int msg_parse_in(const Logger *log, MSIMessage *dest, const uint8_t *data
 
     memset(dest, 0, sizeof(*dest));
 
-    const uint8_t *it = data;
-    int size_constraint = length;
+    uint16_t pos = 0;
 
-    while (*it != 0) {/* until end byte is hit */
-        it = msg_parse_one(log, dest, it, &size_constraint);
-
-        if (it == nullptr) {
+    while (data[pos] != 0) {/* until end byte is hit */
+        /* The end byte comes after the header. */
+        if (length - pos < MSI_HEADER_SIZE + 1) {
+            LOGGER_ERROR(log, "Read over length!");
             return -1;
         }
+
+        if (data[pos + 1] != 1) {
+            LOGGER_ERROR(log, "Invalid data size!");
+            return -1;
+        }
+
+        if (!msg_set_field(log, dest, data[pos], data[pos + 2])) {
+            return -1;
+        }
+
+        pos += MSI_HEADER_SIZE;
     }
 
     if (!dest->request.exists) {
@@ -404,24 +384,12 @@ static int msg_parse_in(const Logger *log, MSIMessage *dest, const uint8_t *data
     return 0;
 }
 
-static uint8_t *msg_parse_header_out(MSIHeaderID id, uint8_t *dest, const uint8_t *value, uint8_t value_len,
-                                     uint16_t *length)
+/** Write a header for sending. */
+static void msg_pack_header(uint8_t dest[_Nonnull MSI_HEADER_SIZE], MSIHeaderID id, uint8_t value)
 {
-    /* Parse a single header for sending */
-    assert(dest != nullptr);
-    assert(value != nullptr);
-    assert(value_len != 0);
-
-    *dest = id;
-    ++dest;
-    *dest = value_len;
-    ++dest;
-
-    memcpy(dest, value, value_len);
-
-    *length += 2 + value_len;
-
-    return dest + value_len; /* Set to next position ready to be written */
+    dest[0] = id;
+    dest[1] = 1;
+    dest[2] = value;
 }
 
 static int send_message(const Logger *log, MSISession *session, uint32_t friend_number, const MSIMessage *msg)
@@ -429,35 +397,27 @@ static int send_message(const Logger *log, MSISession *session, uint32_t friend_
     /* Parse and send message */
     uint8_t parsed[MSI_MAXMSG_SIZE];
 
-    uint8_t *it = parsed;
     uint16_t size = 0;
 
-    if (msg->request.exists) {
-        const uint8_t cast = msg->request.value;
-        it = msg_parse_header_out(ID_REQUEST, it, &cast,
-                                  sizeof(cast), &size);
-    } else {
+    if (!msg->request.exists) {
         LOGGER_DEBUG(log, "Must have request field");
         return -1;
     }
 
+    msg_pack_header(&parsed[size], ID_REQUEST, (uint8_t)msg->request.value);
+    size += MSI_HEADER_SIZE;
+
     if (msg->error.exists) {
-        const uint8_t cast = msg->error.value;
-        it = msg_parse_header_out(ID_ERROR, it, &cast,
-                                  sizeof(cast), &size);
+        msg_pack_header(&parsed[size], ID_ERROR, (uint8_t)msg->error.value);
+        size += MSI_HEADER_SIZE;
     }
 
     if (msg->capabilities.exists) {
-        it = msg_parse_header_out(ID_CAPABILITIES, it, &msg->capabilities.value,
-                                  sizeof(msg->capabilities.value), &size);
+        msg_pack_header(&parsed[size], ID_CAPABILITIES, msg->capabilities.value);
+        size += MSI_HEADER_SIZE;
     }
 
-    if (it == parsed) {
-        LOGGER_WARNING(log, "Parsing message failed; empty message");
-        return -1;
-    }
-
-    *it = 0;
+    parsed[size] = 0;
     ++size;
 
     if (session->send_packet != nullptr && session->send_packet(session->send_packet_user_data, friend_number, parsed, size) == 0) {

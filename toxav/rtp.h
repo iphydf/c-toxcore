@@ -64,6 +64,8 @@ typedef struct RTPSession RTPSession;
 /* RTPMessage accessors */
 const uint8_t *_Nonnull rtp_message_data(const RTPMessage *_Nonnull msg);
 uint32_t rtp_message_len(const RTPMessage *_Nonnull msg);
+/** Number of bytes allocated for the data. */
+uint32_t rtp_message_data_size(const RTPMessage *_Nonnull msg);
 uint8_t rtp_message_pt(const RTPMessage *_Nonnull msg);
 uint16_t rtp_message_sequnum(const RTPMessage *_Nonnull msg);
 uint32_t rtp_message_timestamp(const RTPMessage *_Nonnull msg);

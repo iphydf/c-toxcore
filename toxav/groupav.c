@@ -121,13 +121,15 @@ static void group_av_peer_new(void *_Nonnull object, Tox_Conference_Number confe
         return;
     }
 
-    peer_av->mono_time = g_mono_time(group_av->g_c);
-    peer_av->buffer = group_jbuf_new(GROUP_JBUF_SIZE);
+    Group_JitterBuffer *const buffer = group_jbuf_new(GROUP_JBUF_SIZE);
 
-    if (peer_av->buffer == nullptr) {
+    if (buffer == nullptr) {
         free(peer_av);
         return;
     }
+
+    peer_av->mono_time = g_mono_time(group_av->g_c);
+    peer_av->buffer = buffer;
 
     if (group_peer_set_object(group_av->g_c, conference_number, peer_number, peer_av) == -1) {
         group_jbuf_kill(peer_av->buffer);
@@ -178,7 +180,7 @@ static int decode_audio_packet(Group_AV *_Nonnull group_av, Group_Peer_AV *_Nonn
 
     const uint32_t sample_rate = 48000;
 
-    if (success == 1) {
+    if (pk != nullptr) {
         const int channels = opus_packet_get_nb_channels(pk->data);
 
         if (channels == OPUS_INVALID_PACKET) {
@@ -210,6 +212,11 @@ static int decode_audio_packet(Group_AV *_Nonnull group_av, Group_Peer_AV *_Nonn
         }
 
         const int num_samples = opus_decoder_get_nb_samples(peer_av->audio_decoder, pk->data, pk->length);
+
+        if (num_samples <= 0) {
+            group_audio_packet_free(pk);
+            return -1;
+        }
 
         out_audio = (int16_t *)malloc(num_samples * peer_av->decoder_channels * sizeof(int16_t));
 
@@ -275,23 +282,25 @@ static int handle_group_audio_packet(void *_Nonnull object, Tox_Conference_Numbe
         return -1;
     }
 
+    const uint16_t data_length = length - sizeof(uint16_t);
+    uint8_t *const data = (uint8_t *)malloc(data_length);
+
+    if (data == nullptr) {
+        return -1;
+    }
+
+    memcpy(data, packet + sizeof(uint16_t), data_length);
+
     Group_Audio_Packet *pk = (Group_Audio_Packet *)calloc(1, sizeof(Group_Audio_Packet));
 
     if (pk == nullptr) {
+        free(data);
         return -1;
     }
 
     net_unpack_u16(packet, &pk->sequnum);
-    pk->length = length - sizeof(uint16_t);
-
-    pk->data = (uint8_t *)malloc(pk->length);
-
-    if (pk->data == nullptr) {
-        group_audio_packet_free(pk);
-        return -1;
-    }
-
-    memcpy(pk->data, packet + sizeof(uint16_t), pk->length);
+    pk->length = data_length;
+    pk->data = data;
 
     if (group_jbuf_write(peer_av->buffer, peer_av->mono_time, pk) == -1) {
         group_audio_packet_free(pk);
@@ -386,8 +395,10 @@ int groupchat_disable_av(const Group_Chats *g_c, Tox_Conference_Number conferenc
 
     for (uint32_t i = 0; i < (uint32_t)numpeers; ++i) {
         void *peer_object = group_peer_get_object(g_c, conference_number, i);
-        group_peer_set_object(g_c, conference_number, i, nullptr);
-        group_av_peer_delete(group_av, conference_number, peer_object);
+
+        if (group_peer_set_object(g_c, conference_number, i, nullptr) == 0) {
+            group_av_peer_delete(group_av, conference_number, peer_object);
+        }
     }
 
     if (group_set_object(g_c, conference_number, nullptr) == -1

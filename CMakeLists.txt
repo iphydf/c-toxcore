@@ -436,8 +436,6 @@ if(BUILD_TOXAV)
     toxav/groupav.h
     toxav/msi.c
     toxav/msi.h
-    toxav/ring_buffer.c
-    toxav/ring_buffer.h
     toxav/rtp.c
     toxav/rtp.h
     toxav/toxav.c
@@ -630,7 +628,6 @@ if(UNITTEST AND TARGET GTest::gtest AND TARGET GTest::gmock)
     unit_test(toxav bwcontroller)
     unit_test(toxav group_jitter_buffer)
     unit_test(toxav msi)
-    unit_test(toxav ring_buffer)
     unit_test(toxav rtp)
     unit_test(toxav toxav)
     target_link_libraries(unit_toxav_test PRIVATE av_test_support)
