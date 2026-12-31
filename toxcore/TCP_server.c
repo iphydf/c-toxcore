@@ -245,7 +245,7 @@ static int add_accepted(TCP_Server *_Nonnull tcp_server, TCP_Secure_Connection *
         return -1;
     }
 
-    if (!bs_list_add(&tcp_server->accepted_key_list, con->public_key, index)) {
+    if (!bs_list_add(&tcp_server->accepted_key_list, con->public_key, CRYPTO_PUBLIC_KEY_SIZE, index)) {
         return -1;
     }
 

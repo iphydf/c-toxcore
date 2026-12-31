@@ -394,7 +394,8 @@ static void save_pack_mod_list(const GC_Chat *_Nonnull chat, Bin_Pack *_Nonnull 
         return;
     }
 
-    uint8_t *packed_mod_list = (uint8_t *)mem_balloc(chat->mem, num_mods * MOD_LIST_ENTRY_SIZE);
+    const uint16_t packed_size = num_mods * MOD_LIST_ENTRY_SIZE;
+    uint8_t *packed_mod_list = (uint8_t *)mem_balloc(chat->mem, packed_size);
 
     // we can still recover without the mod list
     if (packed_mod_list == nullptr) {
@@ -404,12 +405,15 @@ static void save_pack_mod_list(const GC_Chat *_Nonnull chat, Bin_Pack *_Nonnull 
         return;
     }
 
+    if (!mod_list_pack(&chat->moderation, packed_mod_list, packed_size)) {
+        bin_pack_u16(bp, 0); // 1
+        bin_pack_nil(bp); // 2
+        LOGGER_ERROR(chat->log, "Failed to pack moderation list");
+        mem_delete(chat->mem, packed_mod_list);
+        return;
+    }
+
     bin_pack_u16(bp, num_mods); // 1
-
-    mod_list_pack(&chat->moderation, packed_mod_list);
-
-    const size_t packed_size = num_mods * MOD_LIST_ENTRY_SIZE;
-
     bin_pack_bin(bp, packed_mod_list, packed_size); // 2
 
     mem_delete(chat->mem, packed_mod_list);

@@ -1306,12 +1306,8 @@ static bool prune_gc_mod_list(GC_Chat *_Nonnull chat)
     bool pruned_mod = false;
 
     for (uint16_t i = 0; i < chat->moderation.num_mods; ++i) {
-        if (chat->moderation.mod_list[i] == nullptr) {
-            LOGGER_ERROR(chat->log, "Moderator list contains a null entry at index %u", i);
-            continue;
-        }
-        if (get_peer_number_of_sig_pk(chat, chat->moderation.mod_list[i]) == -1) {
-            memcpy(public_sig_key, chat->moderation.mod_list[i], SIG_PUBLIC_KEY_SIZE);
+        if (get_peer_number_of_sig_pk(chat, chat->moderation.mods[i].public_sig_key) == -1) {
+            memcpy(public_sig_key, chat->moderation.mods[i].public_sig_key, SIG_PUBLIC_KEY_SIZE);
 
             if (!mod_list_remove_index(&chat->moderation, i)) {
                 continue;
@@ -3980,7 +3976,11 @@ static int make_gc_mod_list_packet(const GC_Chat *_Nonnull chat, uint8_t *_Nonnu
             return -1;
         }
 
-        mod_list_pack(&chat->moderation, packed_mod_list);
+        if (!mod_list_pack(&chat->moderation, packed_mod_list, mod_list_size)) {
+            mem_delete(chat->mem, packed_mod_list);
+            return -1;
+        }
+
         memcpy(data + sizeof(uint16_t), packed_mod_list, mod_list_size);
 
         mem_delete(chat->mem, packed_mod_list);

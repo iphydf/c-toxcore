@@ -2199,7 +2199,7 @@ int onion_addfriend(Onion_Client *onion_c, const uint8_t *public_key)
         onion_c->friends_list[onion_c->num_friends] = empty_onion_friend;
     }
 
-    if (!bs_list_add(&onion_c->friends_lookup, public_key, index)) {
+    if (!bs_list_add(&onion_c->friends_lookup, public_key, CRYPTO_PUBLIC_KEY_SIZE, index)) {
         LOGGER_ERROR(onion_c->logger, "Failed to add friend to lookup list (index: %u)", index);
         return -1;
     }

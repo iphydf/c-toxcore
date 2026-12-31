@@ -163,6 +163,10 @@ struct Group_Chats {
 
     Group_c *_Nullable chats;
     uint16_t num_chats;
+    /** How many conferences `chats` has room for. */
+    uint16_t chats_capacity;
+    /** Every slot below this one is in use, so the search for a free one starts here. */
+    uint16_t first_free;
 
     g_conference_invite_cb *_Nullable invite_callback;
     g_conference_connected_cb *_Nullable connected_callback;
@@ -249,26 +253,30 @@ static bool is_groupnumber_valid(const Group_Chats *_Nonnull g_c, uint32_t group
            && g_c->chats[groupnumber].status != GROUPCHAT_STATUS_NONE;
 }
 
-/** @brief Set the size of the groupchat list to num.
+/** @brief Make room for one more conference.
+ *
+ * The array doubles when it's full, so adding conferences one at a time takes
+ * linear time whatever the allocator's realloc does.
  *
  * @retval false if mem_vrealloc fails.
  * @retval true if it succeeds.
  */
-static bool realloc_conferences(Group_Chats *_Nonnull g_c, uint16_t num)
+static bool grow_conferences(Group_Chats *_Nonnull g_c)
 {
-    if (num == 0) {
-        mem_delete(g_c->mem, g_c->chats);
-        g_c->chats = nullptr;
+    if (g_c->num_chats < g_c->chats_capacity) {
         return true;
     }
 
-    Group_c *newgroup_chats = (Group_c *)mem_vrealloc(g_c->mem, g_c->chats, num, sizeof(Group_c));
+    const uint32_t doubled = g_c->chats_capacity == 0 ? 1 : 2 * (uint32_t)g_c->chats_capacity;
+    const uint16_t capacity = doubled > UINT16_MAX ? UINT16_MAX : (uint16_t)doubled;
+    Group_c *newgroup_chats = (Group_c *)mem_vrealloc(g_c->mem, g_c->chats, capacity, sizeof(Group_c));
 
     if (newgroup_chats == nullptr) {
         return false;
     }
 
     g_c->chats = newgroup_chats;
+    g_c->chats_capacity = capacity;
     return true;
 }
 
@@ -285,18 +293,21 @@ static void setup_conference(Group_c *_Nonnull g)
  */
 static int32_t create_group_chat(Group_Chats *_Nonnull g_c)
 {
-    for (uint16_t i = 0; i < g_c->num_chats; ++i) {
+    for (uint16_t i = g_c->first_free; i < g_c->num_chats; ++i) {
         if (g_c->chats[i].status == GROUPCHAT_STATUS_NONE) {
             setup_conference(&g_c->chats[i]);
+            g_c->first_free = i;
             return i;
         }
     }
+
+    g_c->first_free = g_c->num_chats;
 
     if (g_c->num_chats == UINT16_MAX) {
         return -1;
     }
 
-    if (realloc_conferences(g_c, g_c->num_chats + 1)) {
+    if (grow_conferences(g_c)) {
         const uint16_t id = g_c->num_chats;
         ++g_c->num_chats;
         setup_conference(&g_c->chats[id]);
@@ -325,6 +336,10 @@ static bool wipe_group_chat(Group_Chats *_Nonnull g_c, uint32_t groupnumber)
 
     wipe_group_c(g_c->mem, &g_c->chats[groupnumber]);
 
+    if (groupnumber < g_c->first_free) {
+        g_c->first_free = groupnumber;
+    }
+
     uint16_t i;
 
     for (i = g_c->num_chats; i != 0; --i) {
@@ -333,9 +348,12 @@ static bool wipe_group_chat(Group_Chats *_Nonnull g_c, uint32_t groupnumber)
         }
     }
 
-    if (g_c->num_chats != i) {
-        g_c->num_chats = i;
-        realloc_conferences(g_c, g_c->num_chats);
+    g_c->num_chats = i;
+
+    if (g_c->num_chats == 0) {
+        mem_delete(g_c->mem, g_c->chats);
+        g_c->chats = nullptr;
+        g_c->chats_capacity = 0;
     }
 
     return true;

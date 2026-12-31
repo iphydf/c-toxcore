@@ -80,6 +80,11 @@ typedef struct Mod_Sanction {
     uint8_t     signature[SIGNATURE_SIZE];
 } Mod_Sanction;
 
+/** A moderator, by their public signature key. */
+typedef struct Mod_List_Entry {
+    uint8_t     public_sig_key[SIG_PUBLIC_KEY_SIZE];
+} Mod_List_Entry;
+
 typedef struct Moderation {
     const       Memory *_Nonnull mem;
     const       Logger *_Nullable log;
@@ -89,7 +94,7 @@ typedef struct Moderation {
 
     Mod_Sanction_Creds sanctions_creds;
 
-    uint8_t     *_Nullable *_Nullable mod_list;  // array of public signature keys of all the mods
+    Mod_List_Entry *_Nullable mods;  // array of public signature keys of all the mods
     uint16_t    num_mods;
 
     // copies from parent/sibling chat/shared state objects
@@ -113,8 +118,11 @@ int mod_list_unpack(Moderation *_Nonnull moderation, const uint8_t *_Nonnull dat
 
 /** @brief Packs moderator list into data.
  * @param data must have room for the number of bytes returned by `mod_list_packed_size`.
+ * @param length The size of `data`.
+ *
+ * @retval false if `data` is too small.
  */
-void mod_list_pack(const Moderation *_Nonnull moderation, uint8_t *_Nonnull data);
+bool mod_list_pack(const Moderation *_Nonnull moderation, uint8_t *_Nonnull data, uint16_t length);
 
 /** @brief Creates a new moderator list hash and puts it in `hash`.
  *

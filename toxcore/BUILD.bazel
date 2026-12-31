@@ -1590,6 +1590,7 @@ cc_test(
     srcs = ["group_test.cc"],
     deps = [
         ":group",
+        ":mem",
         ":tox",
         "//c-toxcore/testing/support",
         "@com_google_googletest//:gtest",

@@ -691,22 +691,22 @@ static int add_ip_port_connection(Net_Crypto *_Nonnull c, int crypt_connection_i
     if (ip_port->ip.type == IP_TYPE_V4) {
         if (!ipport_equal(ip_port, &conn->ip_portv4)
                 && (!ip_is_lan(&conn->ip_portv4.ip) || ip_is_lan(&ip_port->ip))) {
-            if (!bs_list_add(&c->ip_port_list, (const uint8_t *)ip_port, crypt_connection_id)) {
+            if (!bs_list_add(&c->ip_port_list, ip_port, sizeof(IP_Port), crypt_connection_id)) {
                 return -1;
             }
 
-            bs_list_remove(&c->ip_port_list, (uint8_t *)&conn->ip_portv4, crypt_connection_id);
+            bs_list_remove(&c->ip_port_list, &conn->ip_portv4, crypt_connection_id);
             conn->ip_portv4 = *ip_port;
             reset_rtt(conn);
             return 0;
         }
     } else if (ip_port->ip.type == IP_TYPE_V6) {
         if (!ipport_equal(ip_port, &conn->ip_portv6)) {
-            if (!bs_list_add(&c->ip_port_list, (const uint8_t *)ip_port, crypt_connection_id)) {
+            if (!bs_list_add(&c->ip_port_list, ip_port, sizeof(IP_Port), crypt_connection_id)) {
                 return -1;
             }
 
-            bs_list_remove(&c->ip_port_list, (uint8_t *)&conn->ip_portv6, crypt_connection_id);
+            bs_list_remove(&c->ip_port_list, &conn->ip_portv6, crypt_connection_id);
             conn->ip_portv6 = *ip_port;
             reset_rtt(conn);
             return 0;
@@ -2604,7 +2604,7 @@ int nc_dht_pk_callback(const Net_Crypto *c, int crypt_connection_id, dht_pk_cb *
  */
 static int crypto_id_ip_port(const Net_Crypto *_Nonnull c, const IP_Port *_Nonnull ip_port)
 {
-    return bs_list_find(&c->ip_port_list, (const uint8_t *)ip_port);
+    return bs_list_find(&c->ip_port_list, ip_port);
 }
 
 #define CRYPTO_MIN_PACKET_SIZE (1 + sizeof(uint16_t) + CRYPTO_MAC_SIZE)
@@ -3142,8 +3142,8 @@ int crypto_kill(Net_Crypto *c, int crypt_connection_id)
 
         kill_tcp_connection_to(c->tcp_c, conn->connection_number_tcp);
 
-        bs_list_remove(&c->ip_port_list, (uint8_t *)&conn->ip_portv4, crypt_connection_id);
-        bs_list_remove(&c->ip_port_list, (uint8_t *)&conn->ip_portv6, crypt_connection_id);
+        bs_list_remove(&c->ip_port_list, &conn->ip_portv4, crypt_connection_id);
+        bs_list_remove(&c->ip_port_list, &conn->ip_portv6, crypt_connection_id);
         clear_temp_packet(c, crypt_connection_id);
         clear_buffer(c->mem, &conn->send_array);
         clear_buffer(c->mem, &conn->recv_array);
