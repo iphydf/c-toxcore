@@ -3370,8 +3370,22 @@ static void clean_connections(Group_Chats *_Nonnull g_c, Group_c *_Nonnull g)
     squash_connections(g);
 }
 
-/** Send current name (set in messenger) to all online groups. */
-void send_name_all_groups(const Group_Chats *g_c)
+/** Updates our own nick in `g` and sends it to the group. */
+static void flush_group_name(Group_Chats *_Nonnull g_c, uint32_t groupnumber, Group_c *_Nonnull g,
+                             void *_Nullable userdata)
+{
+    const int peer_index = peer_in_group(g, g->real_pk);
+
+    if (peer_index != -1) {
+        setnick(g_c, groupnumber, peer_index, g_c->m->name, g_c->m->name_length, userdata, true);
+    }
+
+    group_name_send(g_c, groupnumber, g_c->m->name, g_c->m->name_length);
+    g->need_send_name = false;
+}
+
+/** Send current name (set in messenger) to all online groups on the next iteration. */
+void send_name_all_groups(Group_Chats *g_c)
 {
     for (uint16_t i = 0; i < g_c->num_chats; ++i) {
         Group_c *g = get_group_c(g_c, i);
@@ -3381,8 +3395,7 @@ void send_name_all_groups(const Group_Chats *g_c)
         }
 
         if (g->status == GROUPCHAT_STATUS_CONNECTED) {
-            group_name_send(g_c, i, g_c->m->name, g_c->m->name_length);
-            g->need_send_name = false;
+            g->need_send_name = true;
         }
     }
 }
@@ -3770,8 +3783,7 @@ void do_groupchats(Group_Chats *g_c, void *userdata)
             clean_connections(g_c, g);
 
             if (g->need_send_name) {
-                group_name_send(g_c, i, g_c->m->name, g_c->m->name_length);
-                g->need_send_name = false;
+                flush_group_name(g_c, i, g, userdata);
             }
         }
     }
