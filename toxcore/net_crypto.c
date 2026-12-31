@@ -379,6 +379,10 @@ static int udp_handle_cookie_request(void *_Nonnull object, const IP_Port *_Nonn
 {
     Net_Crypto *c = (Net_Crypto *)object;
 
+    if (length != COOKIE_REQUEST_LENGTH) {
+        return 1;
+    }
+
     const uint64_t current_time = mono_time_get_ms(c->mono_time);
 
     // Add 1 token every 100ms
@@ -1842,13 +1846,18 @@ static int handle_packet_crypto_hs(const Net_Crypto *_Nonnull c, int crypt_conne
     uint8_t peer_real_pk[CRYPTO_PUBLIC_KEY_SIZE];
     uint8_t dht_public_key[CRYPTO_PUBLIC_KEY_SIZE];
     uint8_t cookie[COOKIE_LENGTH];
+    uint8_t recv_nonce[CRYPTO_NONCE_SIZE];
+    uint8_t peersessionpublic_key[CRYPTO_PUBLIC_KEY_SIZE];
 
-    if (!handle_crypto_handshake(c, conn->recv_nonce, conn->peersessionpublic_key, peer_real_pk, dht_public_key, cookie,
+    if (!handle_crypto_handshake(c, recv_nonce, peersessionpublic_key, peer_real_pk, dht_public_key, cookie,
                                  packet, length, conn->public_key)) {
         return -1;
     }
 
     if (pk_equal(dht_public_key, conn->dht_public_key)) {
+        memcpy(conn->recv_nonce, recv_nonce, CRYPTO_NONCE_SIZE);
+        memcpy(conn->peersessionpublic_key, peersessionpublic_key, CRYPTO_PUBLIC_KEY_SIZE);
+
         if (encrypt_precompute(conn->peersessionpublic_key, conn->sessionsecret_key, conn->shared_key) != 0) {
             return -1;
         }
@@ -3096,14 +3105,14 @@ int send_lossy_cryptpacket(Net_Crypto *c, int crypt_connection_id, const uint8_t
 
     Crypto_Connection *conn = get_crypto_connection(c, crypt_connection_id);
 
-    int ret = -1;
-
-    if (conn != nullptr) {
-        const uint32_t buffer_start = conn->recv_array.buffer_start;
-        const uint32_t buffer_end = conn->send_array.buffer_end;
-        ret = send_data_packet_helper(c, crypt_connection_id, buffer_start, buffer_end, data, length);
-        c->last_lossy_sent = current_time_monotonic(c->mono_time);
+    if (conn == nullptr || conn->status != CRYPTO_CONN_ESTABLISHED) {
+        return -1;
     }
+
+    const uint32_t buffer_start = conn->recv_array.buffer_start;
+    const uint32_t buffer_end = conn->send_array.buffer_end;
+    const int ret = send_data_packet_helper(c, crypt_connection_id, buffer_start, buffer_end, data, length);
+    c->last_lossy_sent = current_time_monotonic(c->mono_time);
 
     return ret;
 }

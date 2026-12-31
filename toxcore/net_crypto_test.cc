@@ -26,6 +26,8 @@ namespace {
 
 using namespace tox::test;
 
+using Messages = std::vector<std::vector<std::uint8_t>>;
+
 // --- Helper Class ---
 
 template <typename DHTWrapper>
@@ -132,6 +134,11 @@ public:
         return connections_[conn_id].received_data;
     }
 
+    const Messages &received_lossy(int conn_id) const
+    {
+        return connections_.at(conn_id).received_lossy_data;
+    }
+
     // Helper to get the ID assigned to a peer by Public Key (for the acceptor side)
     int get_connection_id_by_pk(const std::uint8_t *pk) { return last_accepted_id_; }
 
@@ -143,6 +150,7 @@ private:
     struct ConnectionState {
         bool connected = false;
         std::vector<std::uint8_t> received_data;
+        Messages received_lossy_data;
     };
 
     // We map connection IDs to state. connection IDs are small ints.
@@ -159,6 +167,8 @@ private:
             net_crypto_.get(), id, &TestNode::static_connection_status_cb, this, id);
         connection_data_handler(
             net_crypto_.get(), id, &TestNode::static_connection_data_cb, this, id);
+        connection_lossy_data_handler(
+            net_crypto_.get(), id, &TestNode::static_connection_lossy_data_cb, this, id);
     }
 
     // -- Static Callbacks --
@@ -190,6 +200,16 @@ private:
         auto *self = static_cast<TestNode *>(object);
         if (id < static_cast<int>(self->connections_.size())) {
             self->connections_[id].received_data.assign(data, data + length);
+        }
+        return 0;
+    }
+
+    static int static_connection_lossy_data_cb(void *_Nonnull object, int id,
+        const std::uint8_t *_Nonnull data, std::uint16_t length, void *_Nullable /*userdata*/)
+    {
+        auto *self = static_cast<TestNode *>(object);
+        if (id < static_cast<int>(self->connections_.size())) {
+            self->connections_[id].received_lossy_data.emplace_back(data, data + length);
         }
         return 0;
     }
@@ -625,6 +645,31 @@ TEST_F(NetCryptoTest, CookieRequestRateLimiting)
         << "Should accept packet after 100ms refill";
 }
 
+// Wrong-length UDP cookie requests must be rejected before consuming
+// rate-limit tokens, so 1-byte packets cannot starve legitimate requests.
+TEST_F(NetCryptoTest, MalformedCookieRequestsDoNotSpendRateLimitTokens)
+{
+    NetCryptoNode victim(env, 33445);
+    NetCryptoNode attacker(env, 33446);
+    NetCryptoNode legit(env, 33447);
+
+    const std::vector<std::uint8_t> short_packet = {NET_PACKET_COOKIE_REQUEST};
+    for (int i = 0; i < 20; ++i) {
+        attacker.send_direct_packet(victim.get_ip_port(), short_packet);
+        env.advance_time(1);
+        victim.poll();
+    }
+    EXPECT_EQ(victim.dht_computation_count(), 0);
+
+    // Immediately send a valid cookie request (total elapsed 20 ms < 100 ms refill).
+    ASSERT_NE(legit.connect_to(victim), -1);
+    legit.poll();
+    env.advance_time(1);
+    victim.poll();
+    EXPECT_EQ(victim.dht_computation_count(), 1)
+        << "Valid cookie request was starved by 1-byte malformed cookie requests";
+}
+
 TEST_F(NetCryptoTest, HandleRequestPacketOOB)
 {
     NetCryptoNode alice(env, 33445);
@@ -902,6 +947,91 @@ TEST_F(NetCryptoTest, EndToEndDataExchange_RealDHT)
     }
 
     EXPECT_TRUE(data_received) << "Bob did not receive the correct data";
+}
+
+// Helper: run until both sides are connected, return true on success.
+template <typename NodeA, typename NodeB>
+bool wait_for_connection(SimulatedEnvironment &env, NodeA &a, int a_conn_id, NodeB &b,
+    int &b_conn_id, std::uint64_t timeout_ms = 5000)
+{
+    auto start = env.clock().current_time_ms();
+    while ((env.clock().current_time_ms() - start) < timeout_ms) {
+        a.poll();
+        b.poll();
+        env.advance_time(10);
+
+        b_conn_id = b.get_connection_id_by_pk(a.real_public_key());
+        if (a.is_connected(a_conn_id) && b_conn_id != -1 && b.is_connected(b_conn_id)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// send_lossy_cryptpacket() must reject sends until the connection reaches
+// CRYPTO_CONN_ESTABLISHED, preventing transmission under uninitialized keys.
+TEST_F(NetCryptoTest, SendLossyPacketRejectedBeforeEstablished)
+{
+    bool drop_handshake = true;
+    bool drop_cookie_resp = true;
+
+    NetCryptoNode alice(env, 33445);
+    NetCryptoNode bob(env, 33446);
+
+    env.simulation().net().add_filter([&drop_cookie_resp, &drop_handshake](Packet &p) {
+        if (p.data.empty()) {
+            return true;
+        }
+        if (drop_cookie_resp && p.data[0] == NET_PACKET_COOKIE_RESPONSE) {
+            return false;
+        }
+        if (drop_handshake && p.data[0] == NET_PACKET_CRYPTO_HS) {
+            return false;
+        }
+        return true;
+    });
+
+    const int alice_conn_id = alice.connect_to(bob);
+    ASSERT_NE(alice_conn_id, -1);
+
+    const std::vector<std::uint8_t> lossy_msg = {PACKET_ID_RANGE_LOSSY_CUSTOM_START, 'A', 'V'};
+
+    // Phase 1: CRYPTO_CONN_COOKIE_REQUESTING -> must reject.
+    for (int i = 0; i < 5; ++i) {
+        alice.poll();
+        bob.poll();
+        env.advance_time(10);
+    }
+    EXPECT_EQ(send_lossy_cryptpacket(
+                  alice.get_net_crypto(), alice_conn_id, lossy_msg.data(), lossy_msg.size()),
+        -1);
+
+    // Phase 2: CRYPTO_CONN_HANDSHAKE_SENT -> must reject.
+    drop_cookie_resp = false;
+    for (int i = 0; i < 120; ++i) {
+        alice.poll();
+        bob.poll();
+        env.advance_time(10);
+    }
+    EXPECT_FALSE(alice.is_connected(alice_conn_id));
+    EXPECT_EQ(send_lossy_cryptpacket(
+                  alice.get_net_crypto(), alice_conn_id, lossy_msg.data(), lossy_msg.size()),
+        -1);
+
+    // Phase 3: CRYPTO_CONN_ESTABLISHED -> must succeed and deliver to Bob.
+    drop_handshake = false;
+    int bob_conn_id = -1;
+    ASSERT_TRUE(wait_for_connection(env, alice, alice_conn_id, bob, bob_conn_id, 5000));
+    ASSERT_EQ(send_lossy_cryptpacket(
+                  alice.get_net_crypto(), alice_conn_id, lossy_msg.data(), lossy_msg.size()),
+        0);
+
+    for (int i = 0; i < 50 && bob.received_lossy(bob_conn_id).empty(); ++i) {
+        alice.poll();
+        bob.poll();
+        env.advance_time(10);
+    }
+    EXPECT_THAT(bob.received_lossy(bob_conn_id), ::testing::ElementsAre(lossy_msg));
 }
 
 }  // namespace
