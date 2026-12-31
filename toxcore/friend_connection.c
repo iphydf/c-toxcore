@@ -400,7 +400,7 @@ static void change_dht_pk(Friend_Connections *_Nonnull fr_c, int friendcon_id, c
 static int handle_status(void *_Nonnull object, int id, bool status, void *_Nullable userdata)
 {
     Friend_Connections *const fr_c = (Friend_Connections *)object;
-    Friend_Conn *const friend_con = get_conn(fr_c, id);
+    Friend_Conn *friend_con = get_conn(fr_c, id);
 
     if (friend_con == nullptr) {
         return -1;
@@ -439,6 +439,13 @@ static int handle_status(void *_Nonnull object, int id, bool status, void *_Null
         }
 
         for (unsigned i = 0; i < MAX_FRIEND_CONNECTION_CALLBACKS; ++i) {
+            /* The callback before might have killed the connection. */
+            friend_con = get_conn(fr_c, id);
+
+            if (friend_con == nullptr) {
+                return -1;
+            }
+
             if (friend_con->callbacks[i].status_callback != nullptr) {
                 friend_con->callbacks[i].status_callback(
                     friend_con->callbacks[i].callback_object,
@@ -834,6 +841,30 @@ int new_friend_connection(Friend_Connections *fr_c, const uint8_t *real_public_k
     return friendcon_id;
 }
 
+/** @brief Remove a friend connection, however many times it's locked.
+ *
+ * @retval -1 on failure.
+ * @retval 0 on success.
+ */
+static int remove_friend_conn(Friend_Connections *_Nonnull fr_c, int friendcon_id)
+{
+    Friend_Conn *const friend_con = get_conn(fr_c, friendcon_id);
+
+    if (friend_con == nullptr) {
+        return -1;
+    }
+
+    onion_delfriend(fr_c->onion_c, friend_con->onion_friendnum);
+    crypto_kill(fr_c->net_crypto, friend_con->crypt_connection_id);
+
+    if (friend_con->dht_lock_token > 0) {
+        dht_delfriend(fr_c->dht, friend_con->dht_temp_pk, friend_con->dht_lock_token);
+        friend_con->dht_lock_token = 0;
+    }
+
+    return wipe_friend_conn(fr_c, friendcon_id);
+}
+
 /** @brief Kill a friend connection.
  *
  * @retval -1 on failure.
@@ -852,15 +883,7 @@ int kill_friend_connection(Friend_Connections *fr_c, int friendcon_id)
         return 0;
     }
 
-    onion_delfriend(fr_c->onion_c, friend_con->onion_friendnum);
-    crypto_kill(fr_c->net_crypto, friend_con->crypt_connection_id);
-
-    if (friend_con->dht_lock_token > 0) {
-        dht_delfriend(fr_c->dht, friend_con->dht_temp_pk, friend_con->dht_lock_token);
-        friend_con->dht_lock_token = 0;
-    }
-
-    return wipe_friend_conn(fr_c, friendcon_id);
+    return remove_friend_conn(fr_c, friendcon_id);
 }
 
 /** @brief Set friend request callback.
@@ -1055,8 +1078,10 @@ void kill_friend_connections(Friend_Connections *fr_c)
         return;
     }
 
+    new_connection_handler(fr_c->net_crypto, nullptr, nullptr);
+
     for (uint32_t i = 0; i < fr_c->num_cons; ++i) {
-        kill_friend_connection(fr_c, i);
+        remove_friend_conn(fr_c, i);
     }
 
     // there might be allocated NONE connections

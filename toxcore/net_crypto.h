@@ -177,7 +177,7 @@ typedef int new_connection_cb(void *_Nonnull object, const New_Connection *_Nonn
  *
  * n_c is only valid for the duration of the function call.
  */
-void new_connection_handler(Net_Crypto *_Nonnull c, new_connection_cb *_Nonnull new_connection_callback, void *_Nonnull object);
+void new_connection_handler(Net_Crypto *_Nonnull c, new_connection_cb *_Nullable new_connection_callback, void *_Nullable object);
 
 /** @brief Accept a crypto connection.
  *

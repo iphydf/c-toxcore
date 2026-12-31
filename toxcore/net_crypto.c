@@ -2152,6 +2152,12 @@ static int handle_new_connection_handshake(Net_Crypto *_Nonnull c, const Destina
         }
     }
 
+    if (c->new_connection_callback == nullptr) {
+        LOGGER_DEBUG(c->log, "no handler for new connections");
+        mem_delete(c->mem, n_c.cookie);
+        return -1;
+    }
+
     const int ret = c->new_connection_callback(c->new_connection_callback_object, &n_c);
     mem_delete(c->mem, n_c.cookie);
     return ret;

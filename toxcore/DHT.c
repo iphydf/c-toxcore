@@ -1589,8 +1589,10 @@ static uint32_t dht_friend_lock(DHT_Friend *_Nonnull dht_friend, dht_ip_cb *_Nul
 
 static void dht_friend_unlock(DHT_Friend *_Nonnull dht_friend, uint32_t lock_token)
 {
-    // If this triggers, there was a double free
-    assert((lock_token & dht_friend->lock_flags) > 0);
+    if ((lock_token & dht_friend->lock_flags) == 0) {
+        // The lock was released before.
+        return;
+    }
 
     // find used slot
     uint8_t lock_num;
@@ -1626,6 +1628,7 @@ int dht_addfriend(DHT *dht, const uint8_t *public_key, dht_ip_cb *ip_callback,
             return -1;
         }
 
+        *lock_token = tmp_lock_token;
         return 0;
     }
 
