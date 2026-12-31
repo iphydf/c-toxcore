@@ -167,14 +167,19 @@ bool tox_event_friend_lossless_packet_unpack(
     Tox_Event_Friend_Lossless_Packet **event, Bin_Unpack *bu, const Memory *mem)
 {
     assert(event != nullptr);
-    assert(*event == nullptr);
-    *event = tox_event_friend_lossless_packet_new(mem);
+    Tox_Event_Friend_Lossless_Packet *const unpacked = tox_event_friend_lossless_packet_new(mem);
 
-    if (*event == nullptr) {
+    if (unpacked == nullptr) {
         return false;
     }
 
-    return tox_event_friend_lossless_packet_unpack_into(*event, bu);
+    if (!tox_event_friend_lossless_packet_unpack_into(unpacked, bu)) {
+        tox_event_friend_lossless_packet_free(unpacked, mem);
+        return false;
+    }
+
+    *event = unpacked;
+    return true;
 }
 
 /*****************************************************
@@ -207,11 +212,17 @@ void tox_events_handle_friend_lossless_packet(
 
 void tox_events_handle_friend_lossless_packet_dispatch(Tox *tox, const Tox_Event_Friend_Lossless_Packet *event, void *user_data)
 {
-    if (event->data_length == 0 || tox->friend_lossless_packet_callback_per_pktid[event->data[0]] == nullptr) {
+    if (event->data_length == 0) {
+        return;
+    }
+
+    tox_friend_lossless_packet_cb *const callback = tox->friend_lossless_packet_callback_per_pktid[event->data[0]];
+
+    if (callback == nullptr) {
         return;
     }
 
     tox_unlock(tox);
-    tox->friend_lossless_packet_callback_per_pktid[event->data[0]](tox, event->friend_number, event->data, event->data_length, user_data);
+    callback(tox, event->friend_number, event->data, event->data_length, user_data);
     tox_lock(tox);
 }

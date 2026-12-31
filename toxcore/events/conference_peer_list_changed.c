@@ -114,14 +114,19 @@ bool tox_event_conference_peer_list_changed_unpack(
     Tox_Event_Conference_Peer_List_Changed **event, Bin_Unpack *bu, const Memory *mem)
 {
     assert(event != nullptr);
-    assert(*event == nullptr);
-    *event = tox_event_conference_peer_list_changed_new(mem);
+    Tox_Event_Conference_Peer_List_Changed *const unpacked = tox_event_conference_peer_list_changed_new(mem);
 
-    if (*event == nullptr) {
+    if (unpacked == nullptr) {
         return false;
     }
 
-    return tox_event_conference_peer_list_changed_unpack_into(*event, bu);
+    if (!tox_event_conference_peer_list_changed_unpack_into(unpacked, bu)) {
+        tox_event_conference_peer_list_changed_free(unpacked, mem);
+        return false;
+    }
+
+    *event = unpacked;
+    return true;
 }
 
 /*****************************************************
@@ -148,11 +153,13 @@ void tox_events_handle_conference_peer_list_changed(
 
 void tox_events_handle_conference_peer_list_changed_dispatch(Tox *tox, const Tox_Event_Conference_Peer_List_Changed *event, void *user_data)
 {
-    if (tox->conference_peer_list_changed_callback == nullptr) {
+    tox_conference_peer_list_changed_cb *const callback = tox->conference_peer_list_changed_callback;
+
+    if (callback == nullptr) {
         return;
     }
 
     tox_unlock(tox);
-    tox->conference_peer_list_changed_callback(tox, event->conference_number, user_data);
+    callback(tox, event->conference_number, user_data);
     tox_lock(tox);
 }

@@ -125,6 +125,10 @@ int create_gca_announce_request(
     const int len = encrypt_data(mem, dest_client_id, secret_key, packet + 1, plain,
                                  encrypted_size, packet + 1 + CRYPTO_NONCE_SIZE + CRYPTO_PUBLIC_KEY_SIZE);
 
+    if (len < 0) {
+        return -1;
+    }
+
     const uint32_t full_length = (uint32_t)len + 1 + CRYPTO_NONCE_SIZE + CRYPTO_PUBLIC_KEY_SIZE;
 
     if (full_length != ONION_ANNOUNCE_REQUEST_MIN_SIZE + gc_data_length) {

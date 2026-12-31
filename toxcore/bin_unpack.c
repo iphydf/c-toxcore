@@ -4,7 +4,6 @@
 
 #include "bin_unpack.h"
 
-#include <assert.h>
 #include <string.h>
 
 #include "../third_party/cmp/cmp.h"
@@ -32,7 +31,9 @@ static bool buf_reader(cmp_ctx_t *_Nonnull ctx, void *_Nullable data, size_t lim
         return false;
     }
     Bin_Unpack *const reader = (Bin_Unpack *)ctx->buf;
-    assert(reader != nullptr && reader->bytes != nullptr);
+    if (reader == nullptr || reader->bytes == nullptr) {
+        return false;
+    }
     if (limit > reader->bytes_size) {
         return false;
     }
@@ -48,7 +49,9 @@ static bool buf_skipper(cmp_ctx_t *_Nonnull ctx, size_t count)
         return true;
     }
     Bin_Unpack *const reader = (Bin_Unpack *)ctx->buf;
-    assert(reader != nullptr && reader->bytes != nullptr);
+    if (reader == nullptr || reader->bytes == nullptr) {
+        return false;
+    }
     if (count > reader->bytes_size) {
         return false;
     }
@@ -59,7 +62,6 @@ static bool buf_skipper(cmp_ctx_t *_Nonnull ctx, size_t count)
 
 static size_t null_writer(cmp_ctx_t *_Nonnull ctx, const void *_Nullable data, size_t count)
 {
-    assert(count == 0);
     return 0;
 }
 
@@ -190,9 +192,13 @@ bool bin_unpack_bin_max(Bin_Unpack *bu, uint8_t *data, uint16_t *data_length_ptr
         return false;
     }
 
+    if (!bin_unpack_bin_b(bu, data, bin_size)) {
+        return false;
+    }
+
     *data_length_ptr = bin_size;
 
-    return bin_unpack_bin_b(bu, data, bin_size);
+    return true;
 }
 
 bool bin_unpack_bin_fixed(Bin_Unpack *bu, uint8_t *data, uint32_t data_length)

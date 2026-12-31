@@ -500,8 +500,6 @@ static bool tox_event_data_pack(const Tox_Event *_Nonnull event, Bin_Pack *_Nonn
 
 bool tox_event_pack(const Tox_Event *event, Bin_Pack *bp)
 {
-    assert(event->type != TOX_EVENT_INVALID);
-
     return bin_pack_array(bp, 2)
            && tox_event_type_pack(event->type, bp)
            && tox_event_data_pack(event, bp);

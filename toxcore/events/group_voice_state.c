@@ -135,14 +135,19 @@ bool tox_event_group_voice_state_unpack(
     Tox_Event_Group_Voice_State **event, Bin_Unpack *bu, const Memory *mem)
 {
     assert(event != nullptr);
-    assert(*event == nullptr);
-    *event = tox_event_group_voice_state_new(mem);
+    Tox_Event_Group_Voice_State *const unpacked = tox_event_group_voice_state_new(mem);
 
-    if (*event == nullptr) {
+    if (unpacked == nullptr) {
         return false;
     }
 
-    return tox_event_group_voice_state_unpack_into(*event, bu);
+    if (!tox_event_group_voice_state_unpack_into(unpacked, bu)) {
+        tox_event_group_voice_state_free(unpacked, mem);
+        return false;
+    }
+
+    *event = unpacked;
+    return true;
 }
 
 /*****************************************************
@@ -171,11 +176,13 @@ void tox_events_handle_group_voice_state(
 
 void tox_events_handle_group_voice_state_dispatch(Tox *tox, const Tox_Event_Group_Voice_State *event, void *user_data)
 {
-    if (tox->group_voice_state_callback == nullptr) {
+    tox_group_voice_state_cb *const callback = tox->group_voice_state_callback;
+
+    if (callback == nullptr) {
         return;
     }
 
     tox_unlock(tox);
-    tox->group_voice_state_callback(tox, event->group_number, event->voice_state, user_data);
+    callback(tox, event->group_number, event->voice_state, user_data);
     tox_lock(tox);
 }

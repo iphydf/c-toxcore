@@ -554,7 +554,7 @@ static int sys_getaddrinfo(void *_Nullable obj, const Memory *_Nonnull mem, cons
     }
 
     int i = 0;
-    for (struct addrinfo *walker = infos; walker != nullptr; walker = walker->ai_next) {
+    for (struct addrinfo *walker = infos; walker != nullptr && i < result; walker = walker->ai_next) {
         if (walker->ai_family == hints.ai_family || hints.ai_family == AF_UNSPEC) {
             Network_Addr naddr;
             naddr.size = walker->ai_addrlen;
@@ -826,6 +826,7 @@ static const char *_Nonnull net_strerror_r(int error, char *_Nonnull tmp, size_t
 #endif /* GNU */
 char *net_strerror(int error, Net_Strerror *buf)
 {
+    const int saved_errno = errno;
     errno = 0;
 
     const char *retstr = net_strerror_r(error, buf->data, NET_STRERROR_SIZE);
@@ -833,6 +834,7 @@ char *net_strerror(int error, Net_Strerror *buf)
     assert(retstr_len < NET_STRERROR_SIZE);
     buf->size = (uint16_t)retstr_len;
 
+    errno = saved_errno;
     return buf->data;
 }
 #endif /* OS_WIN32 */

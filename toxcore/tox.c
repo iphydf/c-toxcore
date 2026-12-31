@@ -91,9 +91,8 @@ static void tox_log_handler(void *context, Logger_Level level, const char *file,
                             const char *message, void *userdata)
 {
     Tox *tox = (Tox *)context;
-    assert(tox != nullptr);
 
-    if (tox->log_callback != nullptr) {
+    if (tox != nullptr && tox->log_callback != nullptr) {
         tox->log_callback(tox, (Tox_Log_Level)level, file, line, func, message, userdata);
     }
 }
@@ -914,7 +913,7 @@ void tox_get_savedata(const Tox *tox, uint8_t *savedata)
 
 static int32_t resolve_bootstrap_node(Tox *_Nullable tox, const char *_Nullable host, uint16_t port,
                                       const Tox_Dht_Id _Nullable public_key,
-                                      IP_Port *_Nonnull *root, Tox_Err_Bootstrap *_Nullable error)
+                                      IP_Port *_Nullable *_Nonnull root, Tox_Err_Bootstrap *_Nullable error)
 {
     assert(tox != nullptr);
     assert(root != nullptr);
@@ -934,6 +933,7 @@ static int32_t resolve_bootstrap_node(Tox *_Nullable tox, const char *_Nullable 
     if (count < 1) {
         LOGGER_DEBUG(tox->m->log, "could not resolve bootstrap node '%s'", host);
         net_freeipport(tox->sys.mem, *root);
+        *root = nullptr;
         SET_ERROR_PARAMETER(error, TOX_ERR_BOOTSTRAP_BAD_HOST);
         return -1;
     }
@@ -2872,7 +2872,7 @@ Tox_Port tox_self_get_udp_port(const Tox *tox, Tox_Err_Get_Port *error)
 {
     assert(tox != nullptr);
     tox_lock(tox);
-    const uint16_t port = tox->m == nullptr || tox->m->net == nullptr ? 0 : net_htons(net_port(tox->m->net));
+    const uint16_t port = tox->m == nullptr || tox->m->net == nullptr ? 0 : net_ntohs(net_port(tox->m->net));
     tox_unlock(tox);
 
     if (port == 0) {

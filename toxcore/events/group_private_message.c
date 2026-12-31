@@ -211,14 +211,19 @@ bool tox_event_group_private_message_unpack(
     Tox_Event_Group_Private_Message **event, Bin_Unpack *bu, const Memory *mem)
 {
     assert(event != nullptr);
-    assert(*event == nullptr);
-    *event = tox_event_group_private_message_new(mem);
+    Tox_Event_Group_Private_Message *const unpacked = tox_event_group_private_message_new(mem);
 
-    if (*event == nullptr) {
+    if (unpacked == nullptr) {
         return false;
     }
 
-    return tox_event_group_private_message_unpack_into(*event, bu);
+    if (!tox_event_group_private_message_unpack_into(unpacked, bu)) {
+        tox_event_group_private_message_free(unpacked, mem);
+        return false;
+    }
+
+    *event = unpacked;
+    return true;
 }
 
 /*****************************************************
@@ -257,11 +262,13 @@ void tox_events_handle_group_private_message(
 
 void tox_events_handle_group_private_message_dispatch(Tox *tox, const Tox_Event_Group_Private_Message *event, void *user_data)
 {
-    if (tox->group_private_message_callback == nullptr) {
+    tox_group_private_message_cb *const callback = tox->group_private_message_callback;
+
+    if (callback == nullptr) {
         return;
     }
 
     tox_unlock(tox);
-    tox->group_private_message_callback(tox, event->group_number, event->peer_id, event->message_type, event->message, event->message_length, event->message_id, user_data);
+    callback(tox, event->group_number, event->peer_id, event->message_type, event->message, event->message_length, event->message_id, user_data);
     tox_lock(tox);
 }

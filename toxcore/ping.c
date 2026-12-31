@@ -66,6 +66,11 @@ void ping_send_request(Ping *ping, const IP_Port *ipp, const uint8_t *public_key
 
     // generate key to encrypt ping_id with recipient privkey
     const uint8_t *shared_key = dht_get_shared_key_sent(ping->dht, public_key);
+
+    if (shared_key == nullptr) {
+        return;
+    }
+
     // Generate random ping_id.
     uint8_t data[PING_DATA_SIZE];
     pk_copy(data, public_key);
@@ -148,6 +153,10 @@ static int handle_ping_request(void *_Nonnull object, const IP_Port *_Nonnull so
 
     const uint8_t *shared_key = dht_get_shared_key_recv(dht, packet + 1);
 
+    if (shared_key == nullptr) {
+        return 1;
+    }
+
     uint8_t ping_plain[PING_PLAIN_SIZE];
 
     // Decrypt ping_id
@@ -191,6 +200,10 @@ static int handle_ping_response(void *_Nonnull object, const IP_Port *_Nonnull s
 
     // generate key to encrypt ping_id with recipient privkey
     const uint8_t *shared_key = dht_get_shared_key_sent(ping->dht, packet + 1);
+
+    if (shared_key == nullptr) {
+        return 1;
+    }
 
     uint8_t ping_plain[PING_PLAIN_SIZE];
     // Decrypt ping_id

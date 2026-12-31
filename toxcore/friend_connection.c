@@ -116,7 +116,7 @@ const IP_Port *friend_conn_get_dht_ip_port(const Friend_Conn *fc)
  */
 static bool friendconn_id_valid(const Friend_Connections *_Nonnull fr_c, int friendcon_id)
 {
-    return (unsigned int)friendcon_id < fr_c->num_cons &&
+    return friendcon_id >= 0 && (unsigned int)friendcon_id < fr_c->num_cons &&
            fr_c->conns != nullptr &&
            fr_c->conns[friendcon_id].status != FRIENDCONN_STATUS_NONE;
 }
@@ -155,6 +155,10 @@ static int create_friend_conn(Friend_Connections *_Nonnull fr_c)
         if (fr_c->conns[i].status == FRIENDCONN_STATUS_NONE) {
             return i;
         }
+    }
+
+    if (fr_c->num_cons >= INT32_MAX) {
+        return -1;
     }
 
     if (!realloc_friendconns(fr_c, fr_c->num_cons + 1)) {

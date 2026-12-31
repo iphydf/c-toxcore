@@ -191,6 +191,10 @@ uint32_t onion_get_friend_count(const Onion_Client *const onion_c)
 
 Onion_Friend *onion_get_friend(const Onion_Client *const onion_c, uint32_t friend_num)
 {
+    if (friend_num >= onion_c->num_friends) {
+        return nullptr;
+    }
+
     return &onion_c->friends_list[friend_num];
 }
 
@@ -1739,7 +1743,7 @@ static int handle_data_response(void *_Nonnull object, const IP_Port *_Nonnull s
                            packet + 1 + CRYPTO_NONCE_SIZE + CRYPTO_PUBLIC_KEY_SIZE,
                            length - (1 + CRYPTO_NONCE_SIZE + CRYPTO_PUBLIC_KEY_SIZE), temp_plain);
 
-    if ((uint32_t)len != temp_plain_size) {
+    if (len < 0 || (uint32_t)len != temp_plain_size) {
         return 1;
     }
 
@@ -1749,7 +1753,7 @@ static int handle_data_response(void *_Nonnull object, const IP_Port *_Nonnull s
                        packet + 1, temp_plain + CRYPTO_PUBLIC_KEY_SIZE,
                        temp_plain_size - CRYPTO_PUBLIC_KEY_SIZE, plain);
 
-    if ((uint32_t)len != plain_size) {
+    if (len < 0 || (uint32_t)len != plain_size) {
         return 1;
     }
 
@@ -1866,7 +1870,7 @@ static int handle_tcp_onion(void *_Nonnull object, const uint8_t *_Nonnull data,
  */
 int send_onion_data(Onion_Client *onion_c, int friend_num, const uint8_t *data, uint16_t length)
 {
-    if ((uint32_t)friend_num >= onion_c->num_friends) {
+    if (friend_num < 0 || (uint32_t)friend_num >= onion_c->num_friends) {
         return -1;
     }
 
@@ -1915,7 +1919,7 @@ int send_onion_data(Onion_Client *onion_c, int friend_num, const uint8_t *data, 
                            nc_get_self_secret_key(onion_c->c), nonce, data,
                            length, packet + CRYPTO_PUBLIC_KEY_SIZE);
 
-    if ((uint32_t)len + CRYPTO_PUBLIC_KEY_SIZE != packet_size) {
+    if (len < 0 || (uint32_t)len + CRYPTO_PUBLIC_KEY_SIZE != packet_size) {
         return -1;
     }
 
@@ -1954,7 +1958,7 @@ int send_onion_data(Onion_Client *onion_c, int friend_num, const uint8_t *data, 
  */
 static int send_dht_dhtpk(const Onion_Client *_Nonnull onion_c, int friend_num, const uint8_t *_Nonnull data, uint16_t length)
 {
-    if ((uint32_t)friend_num >= onion_c->num_friends) {
+    if (friend_num < 0 || (uint32_t)friend_num >= onion_c->num_friends) {
         return -1;
     }
 
@@ -1977,7 +1981,7 @@ static int send_dht_dhtpk(const Onion_Client *_Nonnull onion_c, int friend_num, 
                            nc_get_self_secret_key(onion_c->c), nonce, data,
                            length, temp + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_NONCE_SIZE);
 
-    if ((uint32_t)len + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_NONCE_SIZE != temp_size) {
+    if (len < 0 || (uint32_t)len + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_NONCE_SIZE != temp_size) {
         return -1;
     }
 
@@ -1985,12 +1989,13 @@ static int send_dht_dhtpk(const Onion_Client *_Nonnull onion_c, int friend_num, 
     len = create_request(
               onion_c->mem, onion_c->rng, dht_get_self_public_key(onion_c->dht), dht_get_self_secret_key(onion_c->dht), packet_data,
               onion_c->friends_list[friend_num].dht_public_key, temp, temp_size, CRYPTO_PACKET_DHTPK);
-    assert(len <= UINT16_MAX);
-    const Net_Packet packet = {packet_data, (uint16_t)len};
 
-    if (len == -1) {
+    if (len < 0) {
         return -1;
     }
+
+    assert(len <= UINT16_MAX);
+    const Net_Packet packet = {packet_data, (uint16_t)len};
 
     return route_to_friend(onion_c->dht, onion_c->friends_list[friend_num].dht_public_key, &packet);
 }
@@ -2149,7 +2154,11 @@ int onion_addfriend(Onion_Client *onion_c, const uint8_t *public_key)
         }
     }
 
-    if (index == (uint32_t) -1) {
+    if (index == UINT32_MAX) {
+        if (onion_c->num_friends >= INT32_MAX) {
+            return -1;
+        }
+
         if (realloc_onion_friends(onion_c, onion_c->num_friends + 1) == -1) {
             return -1;
         }
@@ -2182,7 +2191,7 @@ int onion_addfriend(Onion_Client *onion_c, const uint8_t *public_key)
  */
 int onion_delfriend(Onion_Client *onion_c, int friend_num)
 {
-    if ((uint32_t)friend_num >= onion_c->num_friends) {
+    if (friend_num < 0 || (uint32_t)friend_num >= onion_c->num_friends) {
         return -1;
     }
 
@@ -2223,7 +2232,7 @@ int onion_delfriend(Onion_Client *onion_c, int friend_num)
 int recv_tcp_relay_handler(Onion_Client *onion_c, int friend_num,
                            recv_tcp_relay_cb *callback, void *object, uint32_t number)
 {
-    if ((uint32_t)friend_num >= onion_c->num_friends) {
+    if (friend_num < 0 || (uint32_t)friend_num >= onion_c->num_friends) {
         return -1;
     }
 
@@ -2244,7 +2253,7 @@ int recv_tcp_relay_handler(Onion_Client *onion_c, int friend_num,
 int onion_dht_pk_callback(Onion_Client *onion_c, int friend_num,
                           onion_dht_pk_cb *function, void *object, uint32_t number)
 {
-    if ((uint32_t)friend_num >= onion_c->num_friends) {
+    if (friend_num < 0 || (uint32_t)friend_num >= onion_c->num_friends) {
         return -1;
     }
 
@@ -2261,7 +2270,7 @@ int onion_dht_pk_callback(Onion_Client *onion_c, int friend_num,
  */
 int onion_set_friend_dht_pubkey(Onion_Client *onion_c, int friend_num, const uint8_t *dht_key)
 {
-    if ((uint32_t)friend_num >= onion_c->num_friends) {
+    if (friend_num < 0 || (uint32_t)friend_num >= onion_c->num_friends) {
         return -1;
     }
 
@@ -2288,7 +2297,7 @@ int onion_set_friend_dht_pubkey(Onion_Client *onion_c, int friend_num, const uin
  */
 unsigned int onion_getfriend_dht_pubkey(const Onion_Client *onion_c, int friend_num, uint8_t *dht_key)
 {
-    if ((uint32_t)friend_num >= onion_c->num_friends) {
+    if (friend_num < 0 || (uint32_t)friend_num >= onion_c->num_friends) {
         return 0;
     }
 
@@ -2331,7 +2340,7 @@ int onion_getfriendip(const Onion_Client *onion_c, int friend_num, IP_Port *ip_p
  */
 int onion_set_friend_online(Onion_Client *onion_c, int friend_num, bool is_online)
 {
-    if ((uint32_t)friend_num >= onion_c->num_friends) {
+    if (friend_num < 0 || (uint32_t)friend_num >= onion_c->num_friends) {
         return -1;
     }
 

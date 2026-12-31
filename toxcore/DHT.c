@@ -9,6 +9,7 @@
 #include "DHT.h"
 
 #include <assert.h>
+#include <limits.h>
 #include <string.h>
 
 #include "LAN_discovery.h"
@@ -389,6 +390,11 @@ int dht_create_packet(const Memory *mem, const Random *rng,
                       const uint8_t *plain, size_t plain_length,
                       uint8_t *packet, size_t length)
 {
+    // The packet's length must fit in the return value.
+    if (plain_length > INT_MAX - (1 + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_NONCE_SIZE + CRYPTO_MAC_SIZE)) {
+        return -1;
+    }
+
     uint8_t nonce[CRYPTO_NONCE_SIZE];
     uint8_t *encrypted = (uint8_t *)mem_balloc(mem, plain_length + CRYPTO_MAC_SIZE);
 
@@ -433,10 +439,23 @@ static bool bin_pack_node_handler(const void *_Nonnull arr, uint32_t index, cons
 int pack_nodes(const Logger *logger, uint8_t *data, uint16_t length, const Node_format *nodes, uint16_t number)
 {
     const uint32_t size = bin_pack_obj_array_b_size(bin_pack_node_handler, nodes, number, logger);
+
+    if (size == UINT32_MAX) {
+        // A node that can't be packed (no valid IP): bin_pack_ip_port said why.
+        return -1;
+    }
+
+    if (size > length) {
+        LOGGER_ERROR(logger, "not enough space for packed nodes: %u but need %u", length, size);
+        return -1;
+    }
+
     if (!bin_pack_obj_array_b(bin_pack_node_handler, nodes, number, logger, data, length)) {
         return -1;
     }
-    return size;
+
+    assert(size < INT_MAX);
+    return (int)size;
 }
 
 int unpack_nodes(Node_format *nodes, uint16_t max_num_nodes, uint16_t *processed_data_len, const uint8_t *data,
@@ -465,11 +484,6 @@ int unpack_nodes(Node_format *nodes, uint16_t max_num_nodes, uint16_t *processed
         memcpy(nodes[num].public_key, data + len_processed, CRYPTO_PUBLIC_KEY_SIZE);
         len_processed += CRYPTO_PUBLIC_KEY_SIZE;
         ++num;
-
-#ifndef NDEBUG
-        const uint32_t increment = ipp_size + CRYPTO_PUBLIC_KEY_SIZE;
-        assert(increment == PACKED_NODE_SIZE_IP4 || increment == PACKED_NODE_SIZE_IP6);
-#endif /* NDEBUG */
     }
 
     if (num == 0 && max_num_nodes > 0 && length > 0) {
@@ -817,6 +831,10 @@ static bool send_announce_ping(DHT *_Nonnull dht, const uint8_t *_Nonnull public
 
     const uint8_t *shared_key = dht_get_shared_key_sent(dht, public_key);
 
+    if (shared_key == nullptr) {
+        return false;
+    }
+
     uint8_t request[1 + CRYPTO_PUBLIC_KEY_SIZE + CRYPTO_NONCE_SIZE + sizeof(plain) + CRYPTO_MAC_SIZE];
 
     if (dht_create_packet(dht->mem, dht->rng,
@@ -843,6 +861,10 @@ static int handle_data_search_response(void *_Nonnull object, const IP_Port *_No
     VLA(uint8_t, plain, plain_len);
     const uint8_t *public_key = packet + 1;
     const uint8_t *shared_key = dht_get_shared_key_recv(dht, public_key);
+
+    if (shared_key == nullptr) {
+        return 1;
+    }
 
     if (decrypt_data_symmetric(dht->mem, shared_key,
                                packet + 1 + CRYPTO_PUBLIC_KEY_SIZE,
@@ -1343,6 +1365,10 @@ bool dht_send_nodes_request(DHT *dht, const IP_Port *ip_port, const uint8_t *pub
 
     const uint8_t *shared_key = dht_get_shared_key_sent(dht, public_key);
 
+    if (shared_key == nullptr) {
+        return false;
+    }
+
     const int len = dht_create_packet(dht->mem, dht->rng,
                                       dht->self_public_key, shared_key, NET_PACKET_NODES_REQUEST,
                                       plain, sizeof(plain), data, sizeof(data));
@@ -1421,6 +1447,11 @@ static int handle_nodes_request(void *_Nonnull object, const IP_Port *_Nonnull s
 
     uint8_t plain[CRYPTO_NODE_SIZE];
     const uint8_t *shared_key = dht_get_shared_key_recv(dht, packet + 1);
+
+    if (shared_key == nullptr) {
+        return 1;
+    }
+
     const int len = decrypt_data_symmetric(
                         dht->mem,
                         shared_key,
@@ -1482,6 +1513,11 @@ static bool handle_nodes_response_core(void *_Nonnull object, const IP_Port *_No
     const uint32_t plain_size = 1 + data_size + sizeof(uint64_t);
     VLA(uint8_t, plain, plain_size);
     const uint8_t *shared_key = dht_get_shared_key_sent(dht, packet + 1);
+
+    if (shared_key == nullptr) {
+        return false;
+    }
+
     const int len = decrypt_data_symmetric(
                         dht->mem,
                         shared_key,
@@ -1490,7 +1526,7 @@ static bool handle_nodes_response_core(void *_Nonnull object, const IP_Port *_No
                         1 + data_size + sizeof(uint64_t) + CRYPTO_MAC_SIZE,
                         plain);
 
-    if ((uint32_t)len != plain_size) {
+    if (len < 0 || (uint32_t)len != plain_size) {
         return false;
     }
 
@@ -1644,10 +1680,16 @@ int dht_addfriend(DHT *dht, const uint8_t *public_key, dht_ip_cb *ip_callback,
     memcpy(dht_friend->public_key, public_key, CRYPTO_PUBLIC_KEY_SIZE);
 
     dht_friend->nat.nat_ping_id = random_u64(dht->rng);
-    ++dht->num_friends;
 
-    *lock_token = dht_friend_lock(dht_friend, ip_callback, data, number);
-    assert(*lock_token != 0); // Friend was newly allocated
+    const uint32_t token = dht_friend_lock(dht_friend, ip_callback, data, number);
+
+    if (token == 0) {
+        // A new friend has every lock free. It isn't counted yet.
+        return -1;
+    }
+
+    *lock_token = token;
+    ++dht->num_friends;
 
     dht_friend->num_to_bootstrap = get_close_nodes(dht, dht_friend->public_key, dht_friend->to_bootstrap, IP_TYPE_UNSPEC,
                                    true, false);
@@ -2169,7 +2211,7 @@ static uint32_t routeone_to_friend(const DHT *_Nonnull dht, const uint8_t *_Nonn
     const uint32_t rand_idx = random_range_u32(dht->rng, n);
     const int retval = net_send_packet(dht->net, &ip_list[rand_idx], *packet);
 
-    if ((unsigned int)retval == packet->length) {
+    if (retval >= 0 && (unsigned int)retval == packet->length) {
         return 1;
     }
 
@@ -2516,7 +2558,9 @@ uint16_t randfriends_nodes(const DHT *dht, Node_format *nodes, uint16_t max_num)
     uint16_t count = 0;
     const uint32_t r = random_u32(dht->rng);
 
-    assert(DHT_FAKE_FRIEND_NUMBER <= dht->num_friends);
+    if (dht->num_friends < DHT_FAKE_FRIEND_NUMBER) {
+        return 0;
+    }
 
     // Only gather nodes from the initial 2 fake friends.
     for (uint32_t i = 0; i < DHT_FAKE_FRIEND_NUMBER; ++i) {
@@ -2590,7 +2634,7 @@ static int cryptopacket_handle(void *_Nonnull object, const IP_Port *_Nonnull so
     /* If request is not for us, try routing it. */
     const int retval = route_packet(dht, packet + 1, packet, length);
 
-    if ((unsigned int)retval == length) {
+    if (retval >= 0 && (unsigned int)retval == length) {
         return 0;
     }
 
@@ -2908,54 +2952,63 @@ uint32_t dht_size(const DHT *dht)
 
     dht_save_gather(dht, cb_dht_save_size_only, &nodes_packed_size);
 
-    const uint32_t size_global_cookie = sizeof(uint32_t);
-    const uint32_t size_section_header = sizeof(uint32_t) * 2;
-
-    return size_global_cookie + size_section_header + nodes_packed_size;
+    return sizeof(uint32_t) + STATE_SECTION_HEADER_SIZE + nodes_packed_size;
 }
 
 struct DHT_Save_Gather_Data {
     Node_format *_Nonnull clients;
-    uint32_t clients_num;
+    uint32_t clients_capacity;
+    uint32_t num_clients;
 };
 
 static void cb_dht_save(const uint8_t public_key[_Nonnull CRYPTO_PUBLIC_KEY_SIZE], const IP_Port *_Nonnull ipport, void *_Nullable userdata)
 {
     struct DHT_Save_Gather_Data *cb_ctx = (struct DHT_Save_Gather_Data *)userdata;
 
-    memcpy(cb_ctx->clients[cb_ctx->clients_num].public_key, public_key, CRYPTO_PUBLIC_KEY_SIZE);
-    cb_ctx->clients[cb_ctx->clients_num].ip_port = *ipport;
-    cb_ctx->clients[cb_ctx->clients_num].transport = TRANSPORT_UDP;
-    ++cb_ctx->clients_num;
+    if (cb_ctx->num_clients >= cb_ctx->clients_capacity) {
+        return;
+    }
+
+    memcpy(cb_ctx->clients[cb_ctx->num_clients].public_key, public_key, CRYPTO_PUBLIC_KEY_SIZE);
+    cb_ctx->clients[cb_ctx->num_clients].ip_port = *ipport;
+    cb_ctx->clients[cb_ctx->num_clients].transport = TRANSPORT_UDP;
+    ++cb_ctx->num_clients;
 }
 
-/** Save the DHT in data where data is an array of size `dht_size()`. */
-void dht_save(const DHT *dht, uint8_t *data)
+bool dht_save(const DHT *dht, uint8_t *data, uint32_t length)
 {
-    host_to_lendian_bytes32(data, DHT_STATE_COOKIE_GLOBAL);
-    data += sizeof(uint32_t);
+    const uint32_t headers_size = sizeof(uint32_t) + STATE_SECTION_HEADER_SIZE;
 
-    uint8_t *const data_start = data;
+    if (length < headers_size) {
+        return false;
+    }
+
+    host_to_lendian_bytes32(data, DHT_STATE_COOKIE_GLOBAL);
+    uint8_t *const section = data + sizeof(uint32_t);
 
     /* get right offset. we write the actual header later. */
-    data = state_write_section_header(data, DHT_STATE_COOKIE_TYPE, 0, 0);
+    state_write_section_header(section, DHT_STATE_COOKIE_TYPE, 0, 0);
 
     Node_format *clients = (Node_format *)mem_valloc(dht->mem, MAX_SAVED_DHT_NODES, sizeof(Node_format));
 
     if (clients == nullptr) {
         LOGGER_ERROR(dht->log, "could not allocate %u nodes", (unsigned int)MAX_SAVED_DHT_NODES);
-        return;
+        return false;
     }
 
-    struct DHT_Save_Gather_Data cb_ctx = {clients, 0};
+    struct DHT_Save_Gather_Data cb_ctx = {clients, MAX_SAVED_DHT_NODES, 0};
     dht_save_gather(dht, cb_dht_save, &cb_ctx);
 
-    const int packed_nodes_length = pack_nodes(dht->log, data, sizeof(Node_format) * cb_ctx.clients_num, clients, cb_ctx.clients_num);
-
-    state_write_section_header(
-        data_start, DHT_STATE_COOKIE_TYPE, packed_nodes_length, DHT_STATE_TYPE_NODES);
+    const int packed_nodes_length = pack_nodes(dht->log, section + STATE_SECTION_HEADER_SIZE, length - headers_size, clients, cb_ctx.num_clients);
 
     mem_delete(dht->mem, clients);
+
+    if (packed_nodes_length < 0) {
+        return false;
+    }
+
+    state_write_section_header(section, DHT_STATE_COOKIE_TYPE, packed_nodes_length, DHT_STATE_TYPE_NODES);
+    return true;
 }
 
 /** Bootstrap from this number of nodes every time `dht_connect_after_load()` is called */

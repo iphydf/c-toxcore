@@ -209,14 +209,19 @@ bool tox_event_file_recv_unpack(
     Tox_Event_File_Recv **event, Bin_Unpack *bu, const Memory *mem)
 {
     assert(event != nullptr);
-    assert(*event == nullptr);
-    *event = tox_event_file_recv_new(mem);
+    Tox_Event_File_Recv *const unpacked = tox_event_file_recv_new(mem);
 
-    if (*event == nullptr) {
+    if (unpacked == nullptr) {
         return false;
     }
 
-    return tox_event_file_recv_unpack_into(*event, bu);
+    if (!tox_event_file_recv_unpack_into(unpacked, bu)) {
+        tox_event_file_recv_free(unpacked, mem);
+        return false;
+    }
+
+    *event = unpacked;
+    return true;
 }
 
 /*****************************************************
@@ -255,11 +260,13 @@ void tox_events_handle_file_recv(
 
 void tox_events_handle_file_recv_dispatch(Tox *tox, const Tox_Event_File_Recv *event, void *user_data)
 {
-    if (tox->file_recv_callback == nullptr) {
+    tox_file_recv_cb *const callback = tox->file_recv_callback;
+
+    if (callback == nullptr) {
         return;
     }
 
     tox_unlock(tox);
-    tox->file_recv_callback(tox, event->friend_number, event->file_number, event->kind, event->file_size, event->filename, event->filename_length, user_data);
+    callback(tox, event->friend_number, event->file_number, event->kind, event->file_size, event->filename, event->filename_length, user_data);
     tox_lock(tox);
 }

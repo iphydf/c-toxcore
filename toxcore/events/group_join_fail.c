@@ -135,14 +135,19 @@ bool tox_event_group_join_fail_unpack(
     Tox_Event_Group_Join_Fail **event, Bin_Unpack *bu, const Memory *mem)
 {
     assert(event != nullptr);
-    assert(*event == nullptr);
-    *event = tox_event_group_join_fail_new(mem);
+    Tox_Event_Group_Join_Fail *const unpacked = tox_event_group_join_fail_new(mem);
 
-    if (*event == nullptr) {
+    if (unpacked == nullptr) {
         return false;
     }
 
-    return tox_event_group_join_fail_unpack_into(*event, bu);
+    if (!tox_event_group_join_fail_unpack_into(unpacked, bu)) {
+        tox_event_group_join_fail_free(unpacked, mem);
+        return false;
+    }
+
+    *event = unpacked;
+    return true;
 }
 
 /*****************************************************
@@ -171,11 +176,13 @@ void tox_events_handle_group_join_fail(
 
 void tox_events_handle_group_join_fail_dispatch(Tox *tox, const Tox_Event_Group_Join_Fail *event, void *user_data)
 {
-    if (tox->group_join_fail_callback == nullptr) {
+    tox_group_join_fail_cb *const callback = tox->group_join_fail_callback;
+
+    if (callback == nullptr) {
         return;
     }
 
     tox_unlock(tox);
-    tox->group_join_fail_callback(tox, event->group_number, event->fail_type, user_data);
+    callback(tox, event->group_number, event->fail_type, user_data);
     tox_lock(tox);
 }

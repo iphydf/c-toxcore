@@ -170,14 +170,19 @@ bool tox_event_friend_request_unpack(
     Tox_Event_Friend_Request **event, Bin_Unpack *bu, const Memory *mem)
 {
     assert(event != nullptr);
-    assert(*event == nullptr);
-    *event = tox_event_friend_request_new(mem);
+    Tox_Event_Friend_Request *const unpacked = tox_event_friend_request_new(mem);
 
-    if (*event == nullptr) {
+    if (unpacked == nullptr) {
         return false;
     }
 
-    return tox_event_friend_request_unpack_into(*event, bu);
+    if (!tox_event_friend_request_unpack_into(unpacked, bu)) {
+        tox_event_friend_request_free(unpacked, mem);
+        return false;
+    }
+
+    *event = unpacked;
+    return true;
 }
 
 /*****************************************************
@@ -210,11 +215,13 @@ void tox_events_handle_friend_request(
 
 void tox_events_handle_friend_request_dispatch(Tox *tox, const Tox_Event_Friend_Request *event, void *user_data)
 {
-    if (tox->friend_request_callback == nullptr) {
+    tox_friend_request_cb *const callback = tox->friend_request_callback;
+
+    if (callback == nullptr) {
         return;
     }
 
     tox_unlock(tox);
-    tox->friend_request_callback(tox, event->public_key, event->message, event->message_length, user_data);
+    callback(tox, event->public_key, event->message, event->message_length, user_data);
     tox_lock(tox);
 }

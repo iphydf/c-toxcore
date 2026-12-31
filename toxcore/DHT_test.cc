@@ -621,6 +621,32 @@ TEST(HolePunching, SlowsDownIfItNeverWorks)
     EXPECT_GT(num_packets, 150);
 }
 
+TEST(PackNodes, NodesHaveThePackedNodeSize)
+{
+    SimulatedEnvironment env{12345};
+    auto c_mem = env.fake_memory().c_memory();
+    Logger *log = logger_new(&c_mem);
+    ASSERT_NE(log, nullptr);
+
+    for (const IP_Type type : {IP_TYPE_V4, IP_TYPE_V6}) {
+        Node_format node{};
+        node.ip_port.ip.type = type;
+        node.ip_port.port = net_htons(33445);
+
+        std::array<std::uint8_t, PACKED_NODE_SIZE_IP6> data{};
+        const int packed = pack_nodes(log, data.data(), data.size(), &node, 1);
+        EXPECT_EQ(packed, packed_node_size(type));
+
+        Node_format unpacked{};
+        std::uint16_t processed = 0;
+        EXPECT_EQ(unpack_nodes(&unpacked, 1, &processed, data.data(), data.size(), false), 1);
+        EXPECT_EQ(processed, packed);
+        EXPECT_EQ(unpacked.ip_port.ip.type, type);
+    }
+
+    logger_kill(log);
+}
+
 TEST(AnnounceNodes, SetAndTest)
 {
     SimulatedEnvironment env{12345};

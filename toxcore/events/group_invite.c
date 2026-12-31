@@ -215,14 +215,19 @@ bool tox_event_group_invite_unpack(
     Tox_Event_Group_Invite **event, Bin_Unpack *bu, const Memory *mem)
 {
     assert(event != nullptr);
-    assert(*event == nullptr);
-    *event = tox_event_group_invite_new(mem);
+    Tox_Event_Group_Invite *const unpacked = tox_event_group_invite_new(mem);
 
-    if (*event == nullptr) {
+    if (unpacked == nullptr) {
         return false;
     }
 
-    return tox_event_group_invite_unpack_into(*event, bu);
+    if (!tox_event_group_invite_unpack_into(unpacked, bu)) {
+        tox_event_group_invite_free(unpacked, mem);
+        return false;
+    }
+
+    *event = unpacked;
+    return true;
 }
 
 /*****************************************************
@@ -261,11 +266,13 @@ void tox_events_handle_group_invite(
 
 void tox_events_handle_group_invite_dispatch(Tox *tox, const Tox_Event_Group_Invite *event, void *user_data)
 {
-    if (tox->group_invite_callback == nullptr) {
+    tox_group_invite_cb *const callback = tox->group_invite_callback;
+
+    if (callback == nullptr) {
         return;
     }
 
     tox_unlock(tox);
-    tox->group_invite_callback(tox, event->friend_number, event->invite_data, event->invite_data_length, event->group_name, event->group_name_length, user_data);
+    callback(tox, event->friend_number, event->invite_data, event->invite_data_length, event->group_name, event->group_name_length, user_data);
     tox_lock(tox);
 }

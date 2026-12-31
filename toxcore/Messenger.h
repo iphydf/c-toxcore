@@ -36,6 +36,10 @@
 #include "onion_client.h"
 #include "state.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define MAX_NAME_LENGTH 128
 /* TODO(irungentoo): this must depend on other variable. */
 #define MAX_STATUSMESSAGE_LENGTH 1007
@@ -803,5 +807,9 @@ uint32_t count_friendlist(const Messenger *_Nonnull m);
 uint32_t copy_friendlist(const Messenger *_Nonnull m, uint32_t *_Nonnull out_list, uint32_t list_size);
 
 bool m_is_receiving_file(Messenger *_Nonnull m);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
 
 #endif /* C_TOXCORE_TOXCORE_MESSENGER_H */

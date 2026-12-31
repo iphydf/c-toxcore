@@ -141,7 +141,7 @@ static bool add_priority(TCP_Connection *_Nonnull con, const uint8_t *_Nonnull p
 int write_packet_tcp_secure_connection(const Logger *logger, TCP_Connection *con, const uint8_t *data, uint16_t length,
                                        bool priority)
 {
-    if (length + CRYPTO_MAC_SIZE > MAX_PACKET_SIZE) {
+    if (length == 0 || length + CRYPTO_MAC_SIZE > MAX_PACKET_SIZE) {
         return -1;
     }
 
@@ -262,8 +262,8 @@ static uint16_t read_tcp_length(const Logger *_Nonnull logger, const Network *_N
         uint16_t length;
         net_unpack_u16(length_buf, &length);
 
-        if (length > MAX_PACKET_SIZE) {
-            LOGGER_ERROR(logger, "TCP packet too large: %d > %d", length, MAX_PACKET_SIZE);
+        if (length == 0 || length > MAX_PACKET_SIZE) {
+            LOGGER_ERROR(logger, "invalid TCP packet length: %d", length);
             return -1;
         }
 

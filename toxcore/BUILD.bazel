@@ -460,6 +460,7 @@ cc_library(
     deps = [
         ":attributes",
         ":ccompat",
+        ":logger",
         ":mem",
         ":util",
         "@pthread",
@@ -634,6 +635,7 @@ cc_test(
     deps = [
         ":logger",
         ":net",
+        ":net_profile",
         ":network",
         ":network_test_util",
         "//c-toxcore/testing/support",

@@ -133,14 +133,19 @@ bool tox_event_group_peer_limit_unpack(
     Tox_Event_Group_Peer_Limit **event, Bin_Unpack *bu, const Memory *mem)
 {
     assert(event != nullptr);
-    assert(*event == nullptr);
-    *event = tox_event_group_peer_limit_new(mem);
+    Tox_Event_Group_Peer_Limit *const unpacked = tox_event_group_peer_limit_new(mem);
 
-    if (*event == nullptr) {
+    if (unpacked == nullptr) {
         return false;
     }
 
-    return tox_event_group_peer_limit_unpack_into(*event, bu);
+    if (!tox_event_group_peer_limit_unpack_into(unpacked, bu)) {
+        tox_event_group_peer_limit_free(unpacked, mem);
+        return false;
+    }
+
+    *event = unpacked;
+    return true;
 }
 
 /*****************************************************
@@ -169,11 +174,13 @@ void tox_events_handle_group_peer_limit(
 
 void tox_events_handle_group_peer_limit_dispatch(Tox *tox, const Tox_Event_Group_Peer_Limit *event, void *user_data)
 {
-    if (tox->group_peer_limit_callback == nullptr) {
+    tox_group_peer_limit_cb *const callback = tox->group_peer_limit_callback;
+
+    if (callback == nullptr) {
         return;
     }
 
     tox_unlock(tox);
-    tox->group_peer_limit_callback(tox, event->group_number, event->peer_limit, user_data);
+    callback(tox, event->group_number, event->peer_limit, user_data);
     tox_lock(tox);
 }

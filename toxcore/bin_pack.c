@@ -21,13 +21,11 @@ struct Bin_Pack {
 
 static bool null_reader(cmp_ctx_t *_Nonnull ctx, void *_Nullable data, size_t limit)
 {
-    assert(limit == 0);
     return false;
 }
 
 static bool null_skipper(cmp_ctx_t *_Nonnull ctx, size_t count)
 {
-    assert(count == 0);
     return false;
 }
 
@@ -43,7 +41,9 @@ static size_t buf_writer(cmp_ctx_t *_Nonnull ctx, const void *_Nullable data, si
         return 0;
     }
     Bin_Pack *const bp = (Bin_Pack *)ctx->buf;
-    assert(bp != nullptr);
+    if (bp == nullptr) {
+        return 0;
+    }
     if (count > UINT32_MAX - bp->bytes_pos) {
         // 32 bit overflow.
         return 0;
@@ -80,6 +80,9 @@ uint32_t bin_pack_obj_size(bin_pack_cb *callback, const void *obj, const Logger 
 
 bool bin_pack_obj(bin_pack_cb *callback, const void *obj, const Logger *logger, uint8_t *buf, uint32_t buf_size)
 {
+    if (buf == nullptr) {
+        return false;
+    }
     Bin_Pack bp;
     bin_pack_init(&bp, buf, buf_size);
     return callback(obj, logger, &bp);
@@ -102,11 +105,14 @@ uint32_t bin_pack_obj_array_b_size(bin_pack_array_cb *callback, const void *arr,
 
 bool bin_pack_obj_array_b(bin_pack_array_cb *callback, const void *arr, uint32_t arr_size, const Logger *logger, uint8_t *buf, uint32_t buf_size)
 {
-    Bin_Pack bp;
-    bin_pack_init(&bp, buf, buf_size);
     if (arr == nullptr) {
         assert(arr_size == 0);
     }
+    if (buf == nullptr) {
+        return false;
+    }
+    Bin_Pack bp;
+    bin_pack_init(&bp, buf, buf_size);
     for (uint32_t i = 0; i < arr_size; ++i) {
         if (!callback(arr, i, logger, &bp)) {
             return false;

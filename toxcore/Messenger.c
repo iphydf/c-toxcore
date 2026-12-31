@@ -78,7 +78,7 @@ static const Net_Crypto_DHT_Funcs m_dht_funcs = {
  */
 bool friend_is_valid(const Messenger *m, int32_t friendnumber)
 {
-    return (uint32_t)friendnumber < m->numfriends && m->friendlist[friendnumber].status != 0;
+    return friendnumber >= 0 && (uint32_t)friendnumber < m->numfriends && m->friendlist[friendnumber].status != 0;
 }
 
 /** @brief Set the size of the friend list to numfriends.
@@ -180,8 +180,8 @@ static int m_handle_lossy_packet(void *_Nonnull object, int friendcon_id, const 
                                  void *_Nullable userdata);
 static int32_t init_new_friend(Messenger *_Nonnull m, const uint8_t *_Nonnull real_pk, uint8_t status)
 {
-    if (m->numfriends == UINT32_MAX) {
-        LOGGER_ERROR(m->log, "Friend list full: we have more than 4 billion friends");
+    if (m->numfriends >= INT32_MAX) {
+        LOGGER_ERROR(m->log, "Friend list full: we have more than 2 billion friends");
         /* This is technically incorrect, but close enough. */
         return FAERR_NOMEM;
     }
@@ -415,7 +415,16 @@ bool m_create_group_connection(Messenger *m, GC_Chat *chat)
     }
 
     const int onion_friend_number = friend_conn_get_onion_friendnum(connection);
-    Onion_Friend *onion_friend = onion_get_friend(m->onion_c, (uint16_t)onion_friend_number);
+
+    if (onion_friend_number < 0) {
+        return false;
+    }
+
+    Onion_Friend *onion_friend = onion_get_friend(m->onion_c, (uint32_t)onion_friend_number);
+
+    if (onion_friend == nullptr) {
+        return false;
+    }
 
     onion_friend_set_gc_public_key(onion_friend, get_chat_id(&chat->chat_public_key));
     onion_friend_set_gc_data(onion_friend, nullptr, 0);
@@ -556,7 +565,7 @@ int m_get_friend_connectionstatus(const Messenger *m, int32_t friendnumber)
  */
 bool m_friend_exists(const Messenger *m, int32_t friendnumber)
 {
-    return (unsigned int)friendnumber < m->numfriends && m->friendlist[friendnumber].status != 0;
+    return friendnumber >= 0 && (unsigned int)friendnumber < m->numfriends && m->friendlist[friendnumber].status != 0;
 }
 
 /** @brief Send a message of type to an online friend.
@@ -1499,6 +1508,8 @@ int file_seek(const Messenger *m, int32_t friendnumber, uint32_t filenumber, uin
     return 0;
 }
 
+#define MAX_FILE_DATA_SIZE (MAX_CRYPTO_DATA_SIZE - 2)
+
 /** @return packet number on success.
  * @retval -1 on failure.
  */
@@ -1506,7 +1517,7 @@ static int64_t send_file_data_packet(const Messenger *_Nonnull m, int32_t friend
                                      uint16_t length)
 {
     assert(length == 0 || data != nullptr);
-    if (!m_friend_exists(m, friendnumber)) {
+    if (!m_friend_exists(m, friendnumber) || length > MAX_FILE_DATA_SIZE) {
         return -1;
     }
 
@@ -1523,7 +1534,6 @@ static int64_t send_file_data_packet(const Messenger *_Nonnull m, int32_t friend
                              m->friendlist[friendnumber].friendcon_id), packet, packet_size, true);
 }
 
-#define MAX_FILE_DATA_SIZE (MAX_CRYPTO_DATA_SIZE - 2)
 #define MIN_SLOTS_FREE (CRYPTO_MIN_QUEUE_LENGTH / 4)
 /** @brief Send file data.
  *
@@ -2004,6 +2014,11 @@ static void check_friend_request_timed_out(Messenger *_Nonnull m, uint32_t frien
 static int m_handle_status(void *object, int friendcon_id, bool status, void *userdata)
 {
     Messenger *m = (Messenger *)object;
+
+    if (!m_friend_exists(m, friendcon_id)) {
+        return -1;
+    }
+
     if (status) { /* Went online. */
         send_online_packet(m, m->friendlist[friendcon_id].friendcon_id);
     } else { /* Went offline. */
@@ -2324,6 +2339,11 @@ static int m_handle_packet_invite_groupchat(Messenger *_Nonnull m, const int fri
 static int m_handle_packet(void *object, int friendcon_id, const uint8_t *data, uint16_t length, void *userdata)
 {
     Messenger *m = (Messenger *)object;
+
+    if (!m_friend_exists(m, friendcon_id)) {
+        return -1;
+    }
+
     if (length == 0) {
         return -1;
     }
@@ -2540,7 +2560,7 @@ static void do_gc_onion_friends(const Messenger *_Nonnull m)
     for (uint16_t i = 0; i < num_friends; ++i) {
         Onion_Friend *onion_friend = onion_get_friend(m->onion_c, i);
 
-        if (!onion_friend_is_groupchat(onion_friend)) {
+        if (onion_friend == nullptr || !onion_friend_is_groupchat(onion_friend)) {
             continue;
         }
 
@@ -2856,18 +2876,21 @@ bool m_register_state_plugin(Messenger *m, State_Type type, m_state_size_cb *siz
                              m_state_load_cb *load_callback,
                              m_state_save_cb *save_callback)
 {
-    const uint32_t new_length = m->options.state_plugins_length + 1;
+    if (m->options.state_plugins_length == UINT8_MAX) {
+        return false;
+    }
+
+    const uint8_t index = m->options.state_plugins_length;
     Messenger_State_Plugin *temp = (Messenger_State_Plugin *)mem_vrealloc(
-                                       m->mem, m->options.state_plugins, new_length, sizeof(Messenger_State_Plugin));
+                                       m->mem, m->options.state_plugins, index + 1, sizeof(Messenger_State_Plugin));
 
     if (temp == nullptr) {
         return false;
     }
 
     m->options.state_plugins = temp;
-    m->options.state_plugins_length = new_length;
+    ++m->options.state_plugins_length;
 
-    const uint8_t index = m->options.state_plugins_length - 1;
     m->options.state_plugins[index].type = type;
     m->options.state_plugins[index].size = size_callback;
     m->options.state_plugins[index].load = load_callback;
@@ -2955,7 +2978,11 @@ static uint8_t *_Nonnull save_dht(const Messenger *_Nonnull m, uint8_t *_Nonnull
 {
     const uint32_t len = m_plugin_size(m, STATE_TYPE_DHT);
     data = state_write_section_header(data, STATE_COOKIE_TYPE, len, STATE_TYPE_DHT);
-    dht_save(m->dht, data);
+
+    if (!dht_save(m->dht, data, len)) {
+        LOGGER_ERROR(m->log, "could not save the DHT nodes");
+    }
+
     data += len;
     return data;
 }
@@ -3007,7 +3034,7 @@ static uint8_t *_Nonnull friends_list_save(const Messenger *_Nonnull m, uint8_t 
             }
 
             uint8_t *next_data = friend_save(&temp, cur_data);
-            assert(next_data - cur_data == friend_size());
+            assert(next_data >= cur_data && (size_t)(next_data - cur_data) == friend_size());
 #ifdef __LP64__
             assert(memcmp(cur_data, &temp, friend_size()) == 0);
 #endif /* __LP64__ */
@@ -3016,7 +3043,7 @@ static uint8_t *_Nonnull friends_list_save(const Messenger *_Nonnull m, uint8_t 
         }
     }
 
-    assert(cur_data - data == num * friend_size());
+    assert(cur_data >= data && (size_t)(cur_data - data) == (size_t)num * friend_size());
     data += len;
 
     return data;
@@ -3036,7 +3063,7 @@ static State_Load_Status friends_list_load(Messenger *_Nonnull m, const uint8_t 
     for (uint32_t i = 0; i < num; ++i) {
         struct Saved_Friend temp = { 0 };
         const uint8_t *next_data = friend_load(&temp, cur_data);
-        assert(next_data - cur_data == l_friend_size);
+        assert(next_data >= cur_data && (size_t)(next_data - cur_data) == l_friend_size);
 
         cur_data = next_data;
 
@@ -3408,7 +3435,10 @@ static void m_handle_friend_request(
 {
     Messenger *m = (Messenger *)object;
     assert(m != nullptr);
-    m->friend_request(m, public_key, message, length, user_data);
+
+    if (m->friend_request != nullptr) {
+        m->friend_request(m, public_key, message, length, user_data);
+    }
 }
 
 /** @brief Run this at startup.

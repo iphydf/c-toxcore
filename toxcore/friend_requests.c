@@ -40,7 +40,6 @@ struct Friend_Requests {
 
     uint32_t nospam;
     fr_friend_request_cb *_Nullable handle_friendrequest;
-    uint8_t handle_friendrequest_isset;
     void *_Nullable handle_friendrequest_object;
 
     filter_function_cb *_Nullable filter_function;
@@ -64,7 +63,6 @@ uint32_t get_nospam(const Friend_Requests *fr)
 void callback_friendrequest(Friend_Requests *fr, fr_friend_request_cb *function, void *object)
 {
     fr->handle_friendrequest = function;
-    fr->handle_friendrequest_isset = 1;
     fr->handle_friendrequest_object = object;
 }
 
@@ -132,7 +130,9 @@ static int friendreq_handlepacket(void *_Nonnull object, const uint8_t *_Nonnull
     ++data;
     --length;
 
-    if (fr->handle_friendrequest_isset == 0) {
+    fr_friend_request_cb *const handle_friendrequest = fr->handle_friendrequest;
+
+    if (handle_friendrequest == nullptr) {
         return 1;
     }
 
@@ -157,7 +157,7 @@ static int friendreq_handlepacket(void *_Nonnull object, const uint8_t *_Nonnull
     memcpy(message, data + sizeof(fr->nospam), message_len);
     message[message_len] = 0; /* Be sure the message is null terminated. TODO(iphydf): But why? */
 
-    fr->handle_friendrequest(fr->handle_friendrequest_object, source_pubkey, message, message_len, userdata);
+    handle_friendrequest(fr->handle_friendrequest_object, source_pubkey, message, message_len, userdata);
     return 0;
 }
 

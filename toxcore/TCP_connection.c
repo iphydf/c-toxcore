@@ -561,7 +561,7 @@ int tcp_send_forward_request(const Logger *logger, TCP_Connections *tcp_c, const
         LOGGER_ERROR(tcp_c->logger, "TCP connection is null for connection index %d", index);
         return -1;
     }
-    return create_forward_chain_packet(chain_keys, chain_length, data, data_length, packet)
+    return create_forward_chain_packet(chain_keys, chain_length, data, data_length, packet, len)
            && send_forward_request_tcp(logger, tcp_c->tcp_connections[index].connection, dht_node, packet, len) == 1 ? 0 : -1;
 }
 
@@ -1360,6 +1360,10 @@ static int tcp_relay_set_callbacks(TCP_Connections *_Nonnull tcp_c, int tcp_conn
 
     TCP_Client_Connection *con = tcp_con->connection;
 
+    if (con == nullptr) {
+        return -1;
+    }
+
     tcp_con_set_custom_object(con, tcp_c);
     tcp_con_set_custom_uint(con, tcp_connections_number);
     onion_response_handler(con, &tcp_onion_callback, tcp_c);
@@ -1881,7 +1885,9 @@ static void do_tcp_conns(const Logger *_Nonnull logger, TCP_Connections *_Nonnul
             tcp_con = get_tcp_connection(tcp_c, i);
 
             // Make sure the TCP connection wasn't dropped in any of the callbacks.
-            assert(tcp_con != nullptr);
+            if (tcp_con == nullptr) {
+                continue;
+            }
 
             if (tcp_con->connection == nullptr) {
                 LOGGER_ERROR(logger, "TCP connection is null for tcp_con");

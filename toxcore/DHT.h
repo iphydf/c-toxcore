@@ -419,8 +419,11 @@ void cryptopacket_registerhandler(DHT *_Nonnull dht, uint8_t byte, cryptopacket_
 /** Get the size of the DHT (for saving). */
 uint32_t dht_size(const DHT *_Nonnull dht);
 
-/** Save the DHT in data where data is an array of size `dht_size()`. */
-void dht_save(const DHT *_Nonnull dht, uint8_t *_Nonnull data);
+/** @brief Save the DHT in data, which has length bytes of room (`dht_size()` is enough).
+ *
+ * @retval false if the nodes don't fit.
+ */
+bool dht_save(const DHT *_Nonnull dht, uint8_t *_Nonnull data, uint32_t length);
 
 /** @brief Load the DHT from data of size size.
  *

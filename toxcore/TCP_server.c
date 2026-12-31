@@ -715,6 +715,10 @@ static int handle_tcp_packet(TCP_Server *_Nonnull tcp_server, uint32_t con_id, c
                 return -1;
             }
 
+            if (data[1] < NUM_RESERVED_PORTS) {
+                return -1;
+            }
+
             LOGGER_TRACE(tcp_server->logger, "handling disconnect notification for %u", con_id);
             return rm_connection_index(tcp_server, con, data[1] - NUM_RESERVED_PORTS);
         }
@@ -840,6 +844,11 @@ static int handle_tcp_packet(TCP_Server *_Nonnull tcp_server, uint32_t con_id, c
             }
 
             const uint32_t index = con->connections[c_id].index;
+
+            if (index >= tcp_server->size_accepted_connections) {
+                return -1;
+            }
+
             const uint8_t other_c_id = con->connections[c_id].other_id + NUM_RESERVED_PORTS;
             VLA(uint8_t, new_data, length);
             memcpy(new_data, data, length);
@@ -1157,7 +1166,10 @@ static int do_unconfirmed(TCP_Server *_Nonnull tcp_server, const Mono_Time *_Non
 
 static bool tcp_process_secure_packet(TCP_Server *_Nonnull tcp_server, uint32_t i)
 {
-    assert(i < tcp_server->size_accepted_connections);
+    if (i >= tcp_server->size_accepted_connections) {
+        return false;
+    }
+
     TCP_Secure_Connection *const conn = &tcp_server->accepted_connection_array[i];
 
     uint8_t packet[MAX_PACKET_SIZE];

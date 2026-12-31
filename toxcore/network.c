@@ -238,7 +238,7 @@ int net_send_packet(const Networking_Core *net, const IP_Port *ip_port, Net_Pack
 
     assert(res <= INT_MAX);
 
-    if (res == packet.length && packet.data != nullptr) {
+    if (res > 0 && res == packet.length && packet.data != nullptr) {
         netprof_record_packet(net->udp_net_profile, packet.data[0], packet.length, PACKET_DIRECTION_SEND);
     }
 
@@ -687,7 +687,10 @@ int ipport_cmp_handler(const void *a, const void *b, size_t size)
 {
     const IP_Port *ipp_a = (const IP_Port *)a;
     const IP_Port *ipp_b = (const IP_Port *)b;
-    assert(size == sizeof(IP_Port));
+
+    if (size != sizeof(IP_Port)) {
+        logger_abort();
+    }
 
     const int ip_res = ip_cmp(&ipp_a->ip, &ipp_b->ip);
     if (ip_res != 0) {
@@ -1039,11 +1042,9 @@ static bool addr_resolve(const Network *_Nonnull ns, const Memory *_Nonnull mem,
     const int rc = ns_getaddrinfo(ns, mem, address, ip_type_to_af(type), 0, &addrs);
 
     // Lookup failed / empty.
-    if (rc <= 0) {
+    if (rc <= 0 || addrs == nullptr) {
         return false;
     }
-
-    assert(addrs != nullptr);
 
     IP ip4;
     ip_init(&ip4, false); // ipv6enabled = false
@@ -1199,11 +1200,9 @@ int32_t net_getipport(const Network *ns, const Memory *mem, const char *node, IP
     const int rc = ns_getaddrinfo(ns, mem, node, TOX_AF_UNSPEC, type, &addrs);
 
     // Lookup failed / empty.
-    if (rc <= 0) {
+    if (rc <= 0 || addrs == nullptr) {
         return -1;
     }
-
-    assert(addrs != nullptr);
 
     *res = addrs;
     return rc;

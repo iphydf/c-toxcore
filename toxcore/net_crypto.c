@@ -775,6 +775,10 @@ IP_Port crypto_connection_ip_port(const Net_Crypto *c, int crypt_connection_id)
 static int send_packet_to(const Net_Crypto *_Nonnull c, int crypt_connection_id, const uint8_t *_Nonnull data, uint16_t length)
 {
 // TODO(irungentoo): TCP, etc...
+    if (length == 0) {
+        return -1;
+    }
+
     Crypto_Connection *conn = get_crypto_connection(c, crypt_connection_id);
 
     if (conn == nullptr) {
@@ -2091,7 +2095,8 @@ static int crypto_connection_add_source(Net_Crypto *_Nonnull c, int crypt_connec
  *
  * The set function should return -1 on failure and 0 on success.
  *
- * n_c is only valid for the duration of the function call.
+ * n_c is only valid for the duration of the function call. A null callback
+ * removes the one set.
  */
 void new_connection_handler(Net_Crypto *c, new_connection_cb *new_connection_callback, void *object)
 {
@@ -2130,6 +2135,7 @@ static int handle_new_connection_handshake(Net_Crypto *_Nonnull c, const Destina
         Crypto_Connection *conn = get_crypto_connection(c, crypt_connection_id);
 
         if (conn == nullptr) {
+            mem_delete(c->mem, n_c.cookie);
             return -1;
         }
 

@@ -181,14 +181,19 @@ bool tox_event_group_peer_name_unpack(
     Tox_Event_Group_Peer_Name **event, Bin_Unpack *bu, const Memory *mem)
 {
     assert(event != nullptr);
-    assert(*event == nullptr);
-    *event = tox_event_group_peer_name_new(mem);
+    Tox_Event_Group_Peer_Name *const unpacked = tox_event_group_peer_name_new(mem);
 
-    if (*event == nullptr) {
+    if (unpacked == nullptr) {
         return false;
     }
 
-    return tox_event_group_peer_name_unpack_into(*event, bu);
+    if (!tox_event_group_peer_name_unpack_into(unpacked, bu)) {
+        tox_event_group_peer_name_free(unpacked, mem);
+        return false;
+    }
+
+    *event = unpacked;
+    return true;
 }
 
 /*****************************************************
@@ -223,11 +228,13 @@ void tox_events_handle_group_peer_name(
 
 void tox_events_handle_group_peer_name_dispatch(Tox *tox, const Tox_Event_Group_Peer_Name *event, void *user_data)
 {
-    if (tox->group_peer_name_callback == nullptr) {
+    tox_group_peer_name_cb *const callback = tox->group_peer_name_callback;
+
+    if (callback == nullptr) {
         return;
     }
 
     tox_unlock(tox);
-    tox->group_peer_name_callback(tox, event->group_number, event->peer_id, event->name, event->name_length, user_data);
+    callback(tox, event->group_number, event->peer_id, event->name, event->name_length, user_data);
     tox_lock(tox);
 }

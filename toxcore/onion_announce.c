@@ -81,11 +81,19 @@ void onion_announce_extra_data_callback(Onion_Announce *onion_a, uint16_t extra_
 
 uint8_t *onion_announce_entry_public_key(Onion_Announce *onion_a, uint32_t entry)
 {
+    if (entry >= ONION_ANNOUNCE_MAX_ENTRIES) {
+        return nullptr;
+    }
+
     return onion_a->entries[entry].public_key;
 }
 
 void onion_announce_entry_set_time(Onion_Announce *onion_a, uint32_t entry, uint64_t announce_time)
 {
+    if (entry >= ONION_ANNOUNCE_MAX_ENTRIES) {
+        return;
+    }
+
     onion_a->entries[entry].announce_time = announce_time;
 }
 
@@ -126,7 +134,7 @@ int create_announce_request(const Memory *mem, const Random *rng, uint8_t *packe
     const int len = encrypt_data(mem, dest_client_id, secret_key, packet + 1, plain, sizeof(plain),
                                  packet + 1 + CRYPTO_NONCE_SIZE + CRYPTO_PUBLIC_KEY_SIZE);
 
-    if ((uint32_t)len + 1 + CRYPTO_NONCE_SIZE + CRYPTO_PUBLIC_KEY_SIZE != ONION_ANNOUNCE_REQUEST_MIN_SIZE) {
+    if (len < 0 || (uint32_t)len + 1 + CRYPTO_NONCE_SIZE + CRYPTO_PUBLIC_KEY_SIZE != ONION_ANNOUNCE_REQUEST_MIN_SIZE) {
         return -1;
     }
 
@@ -502,7 +510,7 @@ static int handle_announce_request_common(
     const int decrypted_len = decrypt_data_symmetric(onion_a->mem, shared_key, packet + 1,
                               packet + 1 + CRYPTO_NONCE_SIZE + CRYPTO_PUBLIC_KEY_SIZE, plain_size + CRYPTO_MAC_SIZE, plain);
 
-    if ((uint32_t)decrypted_len != plain_size) {
+    if (decrypted_len < 0 || (uint32_t)decrypted_len != plain_size) {
         mem_delete(onion_a->mem, plain);
         return 1;
     }
@@ -577,7 +585,7 @@ static int handle_announce_request_common(
         response[1 + ONION_PING_ID_SIZE] = (uint8_t)num_nodes;
     }
 
-    const int extra_size = pack_extra_data_callback == nullptr ? 0
+    const int extra_size = pack_extra_data_callback == nullptr || onion_a->extra_data_object == nullptr ? 0
                            : pack_extra_data_callback(onion_a->extra_data_object,
                                onion_a->log, onion_a->mem, onion_a->mono_time, num_nodes,
                                plain + ONION_MINIMAL_SIZE, length - ANNOUNCE_REQUEST_MIN_SIZE_RECV,

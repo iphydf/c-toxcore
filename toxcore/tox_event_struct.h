@@ -200,7 +200,7 @@ bool tox_event_group_moderation_pack(const Tox_Event_Group_Moderation *_Nonnull 
 bool tox_event_dht_nodes_response_pack(const Tox_Event_Dht_Nodes_Response *_Nonnull event, Bin_Pack *_Nonnull bp);
 
 /**
- * Unpack from msgpack.
+ * Unpack from msgpack. Where it fails, nothing it made is left to free.
  */
 bool tox_event_unpack_into(Tox_Event *_Nonnull event, Bin_Unpack *_Nonnull bu, const Memory *_Nonnull mem);
 

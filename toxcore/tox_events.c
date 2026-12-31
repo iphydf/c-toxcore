@@ -145,7 +145,6 @@ static bool tox_events_unpack_handler(void *_Nonnull obj, Bin_Unpack *_Nonnull b
     for (uint32_t i = 0; i < size; ++i) {
         Tox_Event event = {TOX_EVENT_INVALID};
         if (!tox_event_unpack_into(&event, bu, events->mem)) {
-            tox_event_destruct(&event, events->mem);
             return false;
         }
 
@@ -155,13 +154,16 @@ static bool tox_events_unpack_handler(void *_Nonnull obj, Bin_Unpack *_Nonnull b
         }
     }
 
-    // Invariant: if all adds worked, the events size must be the input array size.
-    assert(tox_events_get_size(events) == size);
-    return true;
+    // If all adds worked, the events size must be the input array size.
+    return tox_events_get_size(events) == size;
 }
 
 Tox_Events *tox_events_load(const Tox_System *sys, const uint8_t *bytes, uint32_t bytes_size)
 {
+    if (sys->mem == nullptr) {
+        return nullptr;
+    }
+
     Tox_Events *events = (Tox_Events *)mem_alloc(sys->mem, sizeof(Tox_Events));
 
     if (events == nullptr) {
@@ -403,7 +405,10 @@ void tox_events_dispatch(Tox *tox, Tox_Events *events, void *user_data)
 bool tox_events_equal(const Tox_System *sys, const Tox_Events *a, const Tox_Events *b)
 {
     assert(sys != nullptr);
-    assert(sys->mem != nullptr);
+
+    if (sys->mem == nullptr) {
+        return false;
+    }
 
     const uint32_t a_size = tox_events_bytes_size(a);
     const uint32_t b_size = tox_events_bytes_size(b);
@@ -421,10 +426,9 @@ bool tox_events_equal(const Tox_System *sys, const Tox_Events *a, const Tox_Even
         return false;
     }
 
-    tox_events_get_bytes(a, a_bytes);
-    tox_events_get_bytes(b, b_bytes);
-
-    const bool ret = memcmp(a_bytes, b_bytes, a_size) == 0;
+    const bool ret = tox_events_get_bytes(a, a_bytes)
+                     && tox_events_get_bytes(b, b_bytes)
+                     && memcmp(a_bytes, b_bytes, a_size) == 0;
 
     mem_delete(sys->mem, b_bytes);
     mem_delete(sys->mem, a_bytes);

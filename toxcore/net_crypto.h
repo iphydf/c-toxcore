@@ -175,7 +175,8 @@ typedef int new_connection_cb(void *_Nonnull object, const New_Connection *_Nonn
  *
  * The set function should return -1 on failure and 0 on success.
  *
- * n_c is only valid for the duration of the function call.
+ * n_c is only valid for the duration of the function call. A null callback
+ * removes the one set.
  */
 void new_connection_handler(Net_Crypto *_Nonnull c, new_connection_cb *_Nullable new_connection_callback, void *_Nullable object);
 

@@ -41,10 +41,8 @@ uint8_t announce_response_of_request_type(uint8_t request_type)
         case NET_PACKET_STORE_ANNOUNCE_REQUEST:
             return NET_PACKET_STORE_ANNOUNCE_RESPONSE;
 
-        default: {
-            assert(false);
+        default:
             return NET_PACKET_MAX;
-        }
     }
 }
 
@@ -235,6 +233,8 @@ bool announce_store_data(Announcements *announce, const uint8_t *data_public_key
 
         if (entry_data == nullptr) {
             entry->data = nullptr;  // TODO(iphydf): Is this necessary?
+            entry->length = 0;
+            delete_entry(entry);
             return false;
         }
 
@@ -354,7 +354,13 @@ static int create_reply_plain_data_search_request(Announcements *_Nonnull announ
     *p = num_nodes;
     ++p;
 
-    p += pack_nodes(announce->log, p, nodes_max_length, nodes_list, num_nodes);
+    const int nodes_length = pack_nodes(announce->log, p, nodes_max_length, nodes_list, num_nodes);
+
+    if (nodes_length < 0) {
+        return -1;
+    }
+
+    p += nodes_length;
 
     const uint32_t reply_len = p - reply;
 
@@ -404,7 +410,9 @@ static int create_reply_plain_data_retrieve_request(const Announcements *_Nonnul
 
     memcpy(reply, data_public_key, CRYPTO_PUBLIC_KEY_SIZE);
     reply[CRYPTO_PUBLIC_KEY_SIZE] = 1;
-    memcpy(reply + CRYPTO_PUBLIC_KEY_SIZE + 1, entry->data, entry->length);
+    if (entry->length > 0) {
+        memcpy(reply + CRYPTO_PUBLIC_KEY_SIZE + 1, entry->data, entry->length);
+    }
 
     return reply_len;
 }
@@ -545,8 +553,18 @@ static int create_reply(Announcements *_Nonnull announce, const IP_Port *_Nonnul
         return -1;
     }
 
+    const uint8_t response_type = announce_response_of_request_type(data[0]);
+
+    if (response_type == NET_PACKET_MAX) {
+        return -1;
+    }
+
     VLA(uint8_t, plain, plain_len);
     const uint8_t *shared_key = dht_get_shared_key_recv(announce->dht, data + 1);
+
+    if (shared_key == nullptr) {
+        return -1;
+    }
 
     if (decrypt_data_symmetric(announce->mem, shared_key,
                                data + 1 + CRYPTO_PUBLIC_KEY_SIZE,
@@ -579,8 +597,6 @@ static int create_reply(Announcements *_Nonnull announce, const IP_Port *_Nonnul
            plain + (plain_len - sizeof(uint64_t)), sizeof(uint64_t));
 
     const uint16_t plain_reply_len = plain_reply_noping_len + sizeof(uint64_t);
-
-    const uint8_t response_type = announce_response_of_request_type(data[0]);
 
     return dht_create_packet(announce->mem, announce->rng, announce->public_key, shared_key,
                              response_type, plain_reply, plain_reply_len, reply, reply_max_length);
