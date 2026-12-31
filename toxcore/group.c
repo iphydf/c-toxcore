@@ -287,8 +287,13 @@ static int32_t create_group_chat(Group_Chats *_Nonnull g_c)
 {
     for (uint16_t i = 0; i < g_c->num_chats; ++i) {
         if (g_c->chats[i].status == GROUPCHAT_STATUS_NONE) {
+            setup_conference(&g_c->chats[i]);
             return i;
         }
+    }
+
+    if (g_c->num_chats == UINT16_MAX) {
+        return -1;
     }
 
     if (realloc_conferences(g_c, g_c->num_chats + 1)) {
@@ -2576,8 +2581,11 @@ static unsigned int send_lossy_all_connections(const Group_Chats *_Nonnull g_c, 
         }
 
         if ((g->connections[i].reasons & GROUPCHAT_CONNECTION_REASON_CLOSEST) != 0) {
-            connected_closest[num_connected_closest] = i;
-            ++num_connected_closest;
+            if (num_connected_closest < DESIRED_CLOSEST) {
+                connected_closest[num_connected_closest] = i;
+                ++num_connected_closest;
+            }
+
             continue;
         }
 
@@ -3572,7 +3580,8 @@ static uint32_t load_group(Group_c *_Nonnull g, const Group_Chats *_Nonnull g_c,
     lendian_bytes_to_host16(&g->peer_number, data);
     data += sizeof(uint16_t);
 
-    lendian_bytes_to_host32(&g->numfrozen, data);
+    uint32_t num_frozen;
+    lendian_bytes_to_host32(&num_frozen, data);
     data += sizeof(uint32_t);
 
     g->title_len = *data;
@@ -3592,7 +3601,7 @@ static uint32_t load_group(Group_c *_Nonnull g, const Group_Chats *_Nonnull g_c,
     memcpy(g->title, data, g->title_len);
     data += g->title_len;
 
-    for (uint32_t j = 0; j < g->numfrozen; ++j) {
+    for (uint32_t j = 0; j < num_frozen; ++j) {
 
         assert((data - init_data) < UINT32_MAX);
 
@@ -3642,10 +3651,11 @@ static uint32_t load_group(Group_c *_Nonnull g, const Group_Chats *_Nonnull g_c,
 
         // NOTE: this relies on friends being loaded before conferences.
         peer->is_friend = getfriend_id(g_c->m, peer->real_pk) != -1;
+        ++g->numfrozen;
     }
 
-    if (g->numfrozen > g->maxfrozen) {
-        g->maxfrozen = g->numfrozen;
+    if (num_frozen > g->maxfrozen) {
+        g->maxfrozen = num_frozen;
     }
 
     g->status = GROUPCHAT_STATUS_CONNECTED;
@@ -3663,9 +3673,6 @@ static State_Load_Status load_conferences_helper(Group_Chats *_Nonnull g_c, cons
 
     while (length >= (uint32_t)(data - init_data) + SAVED_CONF_SIZE_CONSTANT) {
         const int groupnumber = create_group_chat(g_c);
-
-        // Helpful for testing
-        assert(groupnumber != -1);
 
         if (groupnumber == -1) {
             // If this fails there's a serious problem, don't bother with cleanup

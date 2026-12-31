@@ -194,4 +194,54 @@ TEST(Group, OwnNameChangeFiresPeerNameCallbackInTwoPeerConference)
     EXPECT_EQ(bob_seen_renames, expected);
 }
 
+TEST(Group, ReusedConferenceSlotKeepsOfflinePeers)
+{
+    tox::test::Simulation sim{1};
+    const auto alice_node = sim.create_node();
+    const auto bob_node = sim.create_node();
+    const auto alice = alice_node->create_tox();
+    const auto bob = bob_node->create_tox();
+    ASSERT_NE(alice, nullptr);
+    ASSERT_NE(bob, nullptr);
+    ASSERT_TRUE(tox::test::connect_friends(sim, *alice_node, alice.get(), *bob_node, bob.get()));
+
+    // Create conferences 0 and 1, delete 0, then create another to reuse slot 0.
+    const uint32_t conf0 = tox_conference_new(alice.get(), nullptr);
+    const uint32_t conf1 = tox_conference_new(alice.get(), nullptr);
+    ASSERT_EQ(conf0, 0u);
+    ASSERT_EQ(conf1, 1u);
+    ASSERT_TRUE(tox_conference_delete(alice.get(), conf0, nullptr));
+    const uint32_t reused = tox_conference_new(alice.get(), nullptr);
+    ASSERT_EQ(reused, 0u);
+
+    uint32_t bob_conference = UINT32_MAX;
+    tox_callback_conference_invite(bob.get(),
+        [](Tox *t, uint32_t friend_number, Tox_Conference_Type, const uint8_t *cookie,
+            size_t length, void *ud) {
+            *static_cast<uint32_t *>(ud)
+                = tox_conference_join(t, friend_number, cookie, length, nullptr);
+        });
+
+    ASSERT_TRUE(tox_conference_invite(alice.get(), 0, reused, nullptr));
+    sim.run_until(
+        [&]() {
+            tox_iterate(alice.get(), nullptr);
+            tox_iterate(bob.get(), &bob_conference);
+            return bob_conference != UINT32_MAX
+                && tox_conference_peer_count(alice.get(), reused, nullptr) == 2
+                && tox_conference_peer_count(bob.get(), bob_conference, nullptr) == 2;
+        },
+        10000);
+    ASSERT_EQ(tox_conference_peer_count(alice.get(), reused, nullptr), 2u);
+
+    // Stop iterating Bob until Alice freezes him as an offline peer.
+    for (int i = 0; i < 400; ++i) {
+        sim.advance_time(500);
+        tox_iterate(alice.get(), nullptr);
+    }
+
+    ASSERT_EQ(tox_conference_peer_count(alice.get(), reused, nullptr), 1u);
+    EXPECT_EQ(tox_conference_offline_peer_count(alice.get(), reused, nullptr), 1u);
+}
+
 }  // namespace
