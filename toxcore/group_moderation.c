@@ -71,6 +71,10 @@ uint16_t mod_list_packed_size(const Moderation *moderation)
 
 int mod_list_unpack(Moderation *moderation, const uint8_t *data, uint16_t length, uint16_t num_mods)
 {
+    if (num_mods > MOD_MAX_NUM_MODERATORS) {
+        return -1;
+    }
+
     if (length != num_mods * MOD_LIST_ENTRY_SIZE) {
         return -1;
     }

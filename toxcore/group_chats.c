@@ -1486,8 +1486,15 @@ static uint16_t unpack_gc_shared_state(GC_SharedState *_Nonnull shared_state, co
     memcpy(&privacy_state, data + len_processed, sizeof(uint8_t));
     len_processed += sizeof(uint8_t);
 
-    net_unpack_u16(data + len_processed, &shared_state->password_length);
+    uint16_t password_length;
+    net_unpack_u16(data + len_processed, &password_length);
     len_processed += sizeof(uint16_t);
+
+    if (password_length > MAX_GC_PASSWORD_SIZE) {
+        return 0;
+    }
+
+    shared_state->password_length = password_length;
     memcpy(shared_state->password, data + len_processed, MAX_GC_PASSWORD_SIZE);
     len_processed += MAX_GC_PASSWORD_SIZE;
     memcpy(shared_state->mod_list_hash, data + len_processed, MOD_MODERATION_HASH_SIZE);
@@ -1550,20 +1557,23 @@ static int unpack_gc_topic_info(GC_TopicInfo *_Nonnull topic_info, const uint8_t
     len_processed += sizeof(uint32_t);
     net_unpack_u16(data + len_processed, &topic_info->checksum);
     len_processed += sizeof(uint16_t);
-    net_unpack_u16(data + len_processed, &topic_info->length);
+    uint16_t topic_len;
+    net_unpack_u16(data + len_processed, &topic_len);
     len_processed += sizeof(uint16_t);
 
-    if (topic_info->length > MAX_GC_TOPIC_SIZE) {
-        topic_info->length = MAX_GC_TOPIC_SIZE;
-    }
-
-    if (length - len_processed < topic_info->length + SIG_PUBLIC_KEY_SIZE) {
+    if (topic_len > MAX_GC_TOPIC_SIZE) {
         return -1;
     }
 
-    if (topic_info->length > 0) {
-        memcpy(topic_info->topic, data + len_processed, topic_info->length);
-        len_processed += topic_info->length;
+    if (length - len_processed < topic_len + SIG_PUBLIC_KEY_SIZE) {
+        return -1;
+    }
+
+    topic_info->length = topic_len;
+
+    if (topic_len > 0) {
+        memcpy(topic_info->topic, data + len_processed, topic_len);
+        len_processed += topic_len;
     }
 
     memcpy(topic_info->public_sig_key, data + len_processed, SIG_PUBLIC_KEY_SIZE);
@@ -1744,7 +1754,13 @@ static int group_packet_unwrap(const Logger *_Nonnull log, const Memory *_Nonnul
         return plain_len == 0 ? -3 : -2;
     }
 
-    const int min_plain_len = message_id != nullptr ? 1 + GC_MESSAGE_ID_BYTES : 1;
+    /* The packet type, and the message id of a lossless packet. */
+    const int header_len = message_id != nullptr ? 1 + GC_MESSAGE_ID_BYTES : 1;
+
+    if (plain_len < header_len) {
+        mem_delete(mem, plain);
+        return -3;
+    }
 
     /* remove padding */
     const uint8_t *real_plain = plain;
@@ -1753,7 +1769,7 @@ static int group_packet_unwrap(const Logger *_Nonnull log, const Memory *_Nonnul
         ++real_plain;
         --plain_len;
 
-        if (plain_len < min_plain_len) {
+        if (plain_len < header_len) {
             mem_delete(mem, plain);
             return -3;
         }
@@ -1779,16 +1795,13 @@ static int group_packet_unwrap(const Logger *_Nonnull log, const Memory *_Nonnul
         }
     }
 
-    uint32_t header_len = sizeof(uint8_t);
     *packet_type = unpacked_type;
-    plain_len -= sizeof(uint8_t);
 
     if (message_id != nullptr) {
         *message_id = unpacked_id;
-        plain_len -= GC_MESSAGE_ID_BYTES;
-        header_len += GC_MESSAGE_ID_BYTES;
     }
 
+    plain_len -= header_len;
     memcpy(data, real_plain + header_len, plain_len);
 
     mem_delete(mem, plain);
@@ -3800,6 +3813,29 @@ static int handle_gc_sanctions_list_error(GC_Chat *_Nonnull chat)
     return 0;
 }
 
+/** @brief Unpacks a sanctions list packet into `sanctions` and validates it against the moderator list.
+ *
+ * @param sanctions must have room for `num_sanctions` entries.
+ */
+static bool unpack_checked_gc_sanctions_list(const GC_Chat *_Nonnull chat, const uint8_t *_Nonnull data, uint16_t length,
+        Mod_Sanction *_Nonnull sanctions, uint16_t num_sanctions, Mod_Sanction_Creds *_Nonnull creds)
+{
+    const int unpacked_num = sanctions_list_unpack(sanctions, creds, num_sanctions, data + sizeof(uint16_t),
+                             length - sizeof(uint16_t), nullptr);
+
+    if (unpacked_num != num_sanctions) {
+        LOGGER_WARNING(chat->log, "Failed to unpack sanctions list: %d", unpacked_num);
+        return false;
+    }
+
+    if (!sanctions_list_check_integrity(&chat->moderation, creds, sanctions, num_sanctions)) {
+        LOGGER_WARNING(chat->log, "Sanctions list failed integrity check");
+        return false;
+    }
+
+    return true;
+}
+
 /** @brief Handles a sanctions list packet.
  *
  * Return 0 if packet is handled correctly.
@@ -3823,46 +3859,58 @@ static int handle_gc_sanctions_list(const GC_Session *_Nonnull c, GC_Chat *_Nonn
 
     Mod_Sanction_Creds creds;
 
-    Mod_Sanction *sanctions = (Mod_Sanction *)mem_valloc(chat->mem, num_sanctions, sizeof(Mod_Sanction));
+    if (num_sanctions == 0) {
+        Mod_Sanction empty_sanction;
 
-    if (sanctions == nullptr) {
-        return -1;
+        if (!unpack_checked_gc_sanctions_list(chat, data, length, &empty_sanction, 0, &creds)) {
+            return handle_gc_sanctions_list_error(chat);
+        }
+
+        const bool ours_counts = sanctions_list_signed_by_mods(&chat->moderation);
+
+        if (ours_counts && creds.version < chat->moderation.sanctions_creds.version) {
+            return 0;
+        }
+
+        if (ours_counts && creds.version == chat->moderation.sanctions_creds.version
+                && creds.checksum <= chat->moderation.sanctions_creds.checksum) {
+            return 0;
+        }
+
+        sanctions_list_cleanup(&chat->moderation);
+        chat->moderation.sanctions_creds = creds;
+    } else {
+        Mod_Sanction *sanctions = (Mod_Sanction *)mem_valloc(chat->mem, num_sanctions, sizeof(Mod_Sanction));
+
+        if (sanctions == nullptr) {
+            return -1;
+        }
+
+        if (!unpack_checked_gc_sanctions_list(chat, data, length, sanctions, num_sanctions, &creds)) {
+            mem_delete(chat->mem, sanctions);
+            return handle_gc_sanctions_list_error(chat);
+        }
+
+        const bool ours_counts = sanctions_list_signed_by_mods(&chat->moderation);
+
+        if (ours_counts && creds.version < chat->moderation.sanctions_creds.version) {
+            mem_delete(chat->mem, sanctions);
+            return 0;
+        }
+
+        // this may occur if two mods change the sanctions list at the exact same time
+        if (ours_counts && creds.version == chat->moderation.sanctions_creds.version
+                && creds.checksum <= chat->moderation.sanctions_creds.checksum) {
+            mem_delete(chat->mem, sanctions);
+            return 0;
+        }
+
+        sanctions_list_cleanup(&chat->moderation);
+
+        chat->moderation.sanctions_creds = creds;
+        chat->moderation.sanctions = sanctions;
+        chat->moderation.num_sanctions = num_sanctions;
     }
-
-    const int unpacked_num = sanctions_list_unpack(sanctions, &creds, num_sanctions, data + sizeof(uint16_t),
-                             length - sizeof(uint16_t), nullptr);
-
-    if (unpacked_num != num_sanctions) {
-        LOGGER_WARNING(chat->log, "Failed to unpack sanctions list: %d", unpacked_num);
-        mem_delete(chat->mem, sanctions);
-        return handle_gc_sanctions_list_error(chat);
-    }
-
-    if (!sanctions_list_check_integrity(&chat->moderation, &creds, sanctions, num_sanctions)) {
-        LOGGER_WARNING(chat->log, "Sanctions list failed integrity check");
-        mem_delete(chat->mem, sanctions);
-        return handle_gc_sanctions_list_error(chat);
-    }
-
-    const bool ours_counts = sanctions_list_signed_by_mods(&chat->moderation);
-
-    if (ours_counts && creds.version < chat->moderation.sanctions_creds.version) {
-        mem_delete(chat->mem, sanctions);
-        return 0;
-    }
-
-    // this may occur if two mods change the sanctions list at the exact same time
-    if (ours_counts && creds.version == chat->moderation.sanctions_creds.version
-            && creds.checksum <= chat->moderation.sanctions_creds.checksum) {
-        mem_delete(chat->mem, sanctions);
-        return 0;
-    }
-
-    sanctions_list_cleanup(&chat->moderation);
-
-    chat->moderation.sanctions_creds = creds;
-    chat->moderation.sanctions = sanctions;
-    chat->moderation.num_sanctions = num_sanctions;
 
     update_gc_peer_roles(chat);
 
@@ -4664,9 +4712,10 @@ static int handle_gc_topic(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat,
 
     const uint16_t old_checksum = chat->topic_info.checksum;
 
+    const uint16_t info_length = length - SIGNATURE_SIZE;
     GC_TopicInfo topic_info;
 
-    if (unpack_gc_topic_info(&topic_info, data + SIGNATURE_SIZE, length - SIGNATURE_SIZE) == -1) {
+    if (unpack_gc_topic_info(&topic_info, data + SIGNATURE_SIZE, info_length) != info_length) {
         LOGGER_WARNING(chat->log, "failed to unpack topic");
         return 0;
     }
@@ -4678,7 +4727,7 @@ static int handle_gc_topic(const GC_Session *_Nonnull c, GC_Chat *_Nonnull chat,
         return 0;
     }
 
-    if (crypto_sign_verify_detached(signature, data + SIGNATURE_SIZE, length - SIGNATURE_SIZE,
+    if (crypto_sign_verify_detached(signature, data + SIGNATURE_SIZE, info_length,
                                     topic_info.public_sig_key) == -1) {
         LOGGER_WARNING(chat->log, "failed to verify topic signature");
         return 0;
@@ -5796,6 +5845,10 @@ static int handle_gc_custom_private_packet(const GC_Session *_Nonnull c, const G
         return -1;
     }
 
+    if (peer->ignore) {
+        return 0;
+    }
+
     if (c->custom_private_packet != nullptr) {
         c->custom_private_packet(c->messenger, chat->group_number, peer->peer_id, data, length, userdata);
     }
@@ -5838,6 +5891,10 @@ static int handle_gc_custom_packet(const GC_Session *_Nonnull c, const GC_Chat *
 
     if (data == nullptr || length == 0) {
         return -1;
+    }
+
+    if (peer->ignore) {
+        return 0;
     }
 
     if (c->custom_packet != nullptr) {
