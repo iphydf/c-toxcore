@@ -4,6 +4,8 @@
 
 set -e
 
+other/analysis/split-analysis.py
+
 run() {
   echo "Running Clang static analyzer in variant '$*'"
   clang++ --analyze amalgamation.cc \
